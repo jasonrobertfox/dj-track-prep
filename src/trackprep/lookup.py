@@ -12,7 +12,13 @@ and a user agent that names the tool.
 `timeout` bounds the whole network part, wall clock. It runs in a daemon worker thread
 that `identify` waits on for at most `timeout` seconds; inside, every request gets only the
 time left before one shared deadline, and every body is read in small pieces with the
-deadline and a size cap checked after each piece.
+deadline and a size cap checked after each piece. Artist, title and year are handed back
+before the cover is asked for, and the cover has a smaller budget of its own, so a slow
+cover costs only the cover.
+
+Requests to MusicBrainz stay at least 1 s apart and to AcoustID a third of a second apart,
+across calls. The wait counts against the deadline; a lookup that would have to wait past
+it gives up instead.
 """
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ import time
 from collections.abc import Callable
 from importlib import metadata as importlib_metadata
 from pathlib import Path
+from urllib.parse import urljoin
 
 import acoustid
 import requests
@@ -56,6 +63,19 @@ WORKER_NAME = "trackprep-lookup"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _clock = time.monotonic
+_sleep = time.sleep
+
+# The cover is extra: it is tried only with this much time left, and must finish this much
+# before the deadline, so the worker normally ends on its own before `identify` stops waiting.
+COVER_MIN_TIME = 2.0
+COVER_MARGIN = 0.5
+MAX_COVER_REDIRECTS = 3
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+# Polite spacing between requests to the same service, across calls (seconds).
+SPACING = {"acoustid": 1 / 3, "musicbrainz": 1.0}
+_last_request: dict[str, float] = {}  # service -> time its latest request was allowed to start
+_spacing_lock = threading.Lock()  # guards _last_request only; never held during network I/O
 
 
 class _GaveUp(Exception):
@@ -89,32 +109,44 @@ def identify(path: Path, timeout: float = DEFAULT_TIMEOUT, *,
     return None
 
 
-def _bounded(ask: Callable[[float], Metadata], timeout: float) -> Metadata:
-    """Run the network part in a daemon thread; give up on it after `timeout` seconds."""
+def _bounded(ask: Callable[[float, Callable[[Metadata], None]], Metadata],
+             timeout: float) -> Metadata:
+    """Run the network part in a daemon thread; give up on it after `timeout` seconds.
+
+    The worker publishes the metadata as soon as it has it, before asking for a cover, so
+    a wait that runs out during the cover still returns artist, title and year.
+    """
     deadline = _clock() + timeout
     outcome: dict[str, object] = {}
 
+    def publish(meta: Metadata) -> None:
+        outcome["metadata"] = meta
+
     def work() -> None:
         try:
-            outcome["result"] = ask(deadline)
+            outcome["result"] = ask(deadline, publish)
         except BaseException as e:  # handed to the caller, never printed by the thread
             outcome["error"] = e
 
     worker = threading.Thread(target=work, name=WORKER_NAME, daemon=True)
     worker.start()
     worker.join(timeout)
+    result = outcome.get("result")  # read once: the worker may still be writing
+    if result is not None:
+        return result  # type: ignore[return-value]
+    if "metadata" in outcome:
+        return outcome["metadata"]  # type: ignore[return-value]
     if worker.is_alive():
         raise TimeoutError(f"no answer within {timeout:g} s")
-    if "error" in outcome:
-        raise outcome["error"]  # type: ignore[misc]
-    return outcome["result"]  # type: ignore[return-value]
+    raise outcome["error"]  # type: ignore[misc]
 
 
 def _ask(key: str, fingerprint: bytes | str, duration: float, name: str,
-         deadline: float) -> Metadata:
+         deadline: float, publish: Callable[[Metadata], None]) -> Metadata:
     """The network part: AcoustID, then MusicBrainz, then the cover."""
     if isinstance(fingerprint, bytes):
         fingerprint = fingerprint.decode("ascii")
+    _wait_turn("acoustid", deadline)
     answer = _json(_fetch("POST", ACOUSTID_URL, deadline, MAX_JSON_BYTES, data={
         "client": key, "duration": str(int(duration)), "fingerprint": fingerprint,
         "meta": "recordingids", "format": "json"}))
@@ -122,6 +154,7 @@ def _ask(key: str, fingerprint: bytes | str, duration: float, name: str,
     if score < MIN_SCORE:
         raise _GaveUp(f"best match scored {score:.2f}, below {MIN_SCORE}")
 
+    _wait_turn("musicbrainz", deadline)
     recording = _json(_fetch("GET", RECORDING_URL.format(id=recording_id), deadline,
                              MAX_JSON_BYTES))
     if not isinstance(recording, dict):
@@ -132,47 +165,79 @@ def _ask(key: str, fingerprint: bytes | str, duration: float, name: str,
     if not artist or not title:
         raise _GaveUp("MusicBrainz has no artist or no title for it")
     year, group_id = _earliest_release(recording.get("releases"))
+    found = Metadata(artist, title, year, None)
+    publish(found)
     artwork = _cover(group_id, deadline, name) if group_id else None
     return Metadata(artist, title, year, artwork)
 
 
+def _wait_turn(service: str, deadline: float) -> None:
+    """Keep requests to `service` SPACING apart, across calls; give up rather than overrun.
+
+    The next free slot is reserved under the lock; the wait itself happens outside it.
+    """
+    with _spacing_lock:
+        now = _clock()
+        slot = max(now, _last_request.get(service, float("-inf")) + SPACING[service])
+        if slot >= deadline:
+            raise TimeoutError(f"waiting for a polite gap before asking {service} "
+                               "would pass the deadline")
+        _last_request[service] = slot
+    if slot > now:
+        _sleep(slot - now)
+
+
 # -- HTTP ----------------------------------------------------------------------------------
 
-def _send(method: str, url: str, *, timeout: float, allow_redirects: bool,
+def _send(method: str, url: str, *, timeout: float,
           data: dict | None = None) -> requests.Response:
-    """One streamed request. The only place that talks to the network; tests replace it."""
+    """One streamed request, redirects not followed. The only place that talks to the
+    network; tests replace it."""
     return requests.request(
         method, url, data=data, timeout=(timeout, timeout), stream=True,
-        allow_redirects=allow_redirects,
+        allow_redirects=False,
         headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
 
 
 def _fetch(method: str, url: str, deadline: float, cap: int, *,
-           allow_redirects: bool = False, data: dict | None = None) -> bytes:
-    """The body of a 200 answer, read before `deadline` and no longer than `cap` bytes."""
-    remaining = deadline - _clock()
-    if remaining <= 0:
-        raise TimeoutError(f"no time left to ask {url}")
-    response = _send(method, url, timeout=remaining, allow_redirects=allow_redirects,
-                     data=data)
-    try:
-        if response.status_code != 200:
-            raise _GaveUp(f"{url} answered HTTP {response.status_code}")
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = _read_some(response)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > cap:
-                raise _GaveUp(f"{url} answer is larger than {cap} bytes")
-            if _clock() > deadline:
-                raise TimeoutError(f"{url} answer was not complete in time")
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        response.close()
+           max_redirects: int = 0, data: dict | None = None) -> bytes:
+    """The body of a 200 answer, read before `deadline` and no longer than `cap` bytes.
+
+    Follows up to `max_redirects` redirects, one hop at a time, each with the time left.
+    """
+    for _ in range(max_redirects + 1):
+        remaining = deadline - _clock()
+        if remaining <= 0:
+            raise TimeoutError(f"no time left to ask {url}")
+        response = _send(method, url, timeout=remaining, data=data)
+        try:
+            location = response.headers.get("Location") if max_redirects else None
+            if response.status_code in _REDIRECTS and location:
+                url = urljoin(url, location)
+                continue
+            if response.status_code != 200:
+                raise _GaveUp(f"{url} answered HTTP {response.status_code}")
+            return _read_body(response, url, deadline, cap)
+        finally:
+            response.close()
+    raise _GaveUp(f"more than {max_redirects} redirects")
+
+
+def _read_body(response: requests.Response, url: str, deadline: float, cap: int) -> bytes:
+    """The body, one socket read at a time, checking size and deadline after each."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = _read_some(response)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > cap:
+            raise _GaveUp(f"{url} answer is larger than {cap} bytes")
+        if _clock() > deadline:
+            raise TimeoutError(f"{url} answer was not complete in time")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _read_some(response: requests.Response) -> bytes:
@@ -255,11 +320,17 @@ def _group_id(release: dict) -> str | None:
 
 
 def _cover(group_id: str, deadline: float, name: str) -> bytes | None:
-    """The release group's front cover if it is a JPEG or PNG of at most 5 MB, else None."""
+    """The release group's front cover if it is a JPEG or PNG of at most 5 MB, else None.
+
+    Tried only with COVER_MIN_TIME left, and done COVER_MARGIN before the deadline.
+    """
+    if deadline - _clock() < COVER_MIN_TIME:
+        log.debug("%s: no time left for a cover", name)
+        return None
     try:
-        # The Cover Art Archive redirects to where the image is stored; follow that one.
-        data = _fetch("GET", COVER_URL.format(id=group_id), deadline, MAX_ART_BYTES,
-                      allow_redirects=True)
+        # The Cover Art Archive redirects to where the image is stored.
+        data = _fetch("GET", COVER_URL.format(id=group_id), deadline - COVER_MARGIN,
+                      MAX_ART_BYTES, max_redirects=MAX_COVER_REDIRECTS)
     except Exception as e:
         log.debug("%s: no cover from the Cover Art Archive: %s: %s", name, type(e).__name__, e)
         return None

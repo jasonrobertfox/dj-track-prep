@@ -20,6 +20,12 @@ KEY = "test-key"
 pytestmark = pytest.mark.usefixtures("no_network")
 
 
+@pytest.fixture(autouse=True)
+def fresh_spacing(monkeypatch):
+    """Each test starts with no earlier requests to space from."""
+    monkeypatch.setattr(lookup, "_last_request", {})
+
+
 def test_network_guard_catches_a_real_connection():
     with pytest.raises(pytest.fail.Exception):
         socket.create_connection(("musicbrainz.org", 443), timeout=1)
@@ -94,10 +100,11 @@ class FakeRaw:
 
 class FakeResponse:
     def __init__(self, body=b"", status=200, piece=1 << 30, clock=None, per_read=0.0,
-                 at_end=0.0):
+                 at_end=0.0, headers=None):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         self.status_code = status
+        self.headers = dict(headers or {})
         self.raw = FakeRaw(body, piece, clock, per_read, at_end)
         self.closed = False
 
@@ -113,10 +120,11 @@ class FakeNet:
                         "coverartarchive": FakeResponse(status=404)}
         self.requests = []
         self.responses = []
+        self.clock = None  # when set, each request records the (fake) time it started
 
-    def send(self, method, url, *, timeout, allow_redirects, data=None):
-        self.requests.append({"method": method, "url": url, "timeout": timeout,
-                              "allow_redirects": allow_redirects, "data": data})
+    def send(self, method, url, *, timeout, data=None):
+        self.requests.append({"method": method, "url": url, "timeout": timeout, "data": data,
+                              "at": self.clock() if self.clock else None})
         service = next(s for s in self.answers if s in url)
         answer = self.answers[service]
         if isinstance(answer, BaseException):
@@ -158,9 +166,18 @@ def net(monkeypatch, fingerprints):
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch, net):
+    """A fake clock for the lookup's deadlines and spacing; its sleep just moves the clock."""
     c = FakeClock()
+    c.sleeps = []
+
+    def sleep(seconds):
+        c.sleeps.append(seconds)
+        c.now += seconds
+
     monkeypatch.setattr(lookup, "_clock", c)
+    monkeypatch.setattr(lookup, "_sleep", sleep)
+    net.clock = c
     return c
 
 
@@ -304,7 +321,6 @@ def test_acoustid_request(track, net):
     assert first["url"] == "https://api.acoustid.org/v2/lookup"
     assert first["data"] == {"client": KEY, "duration": "30", "fingerprint": "AQAAfingerprint",
                              "meta": "recordingids", "format": "json"}
-    assert first["allow_redirects"] is False
 
 
 def test_musicbrainz_request_is_for_the_best_scoring_recording(track, net):
@@ -318,10 +334,9 @@ def test_musicbrainz_request_is_for_the_best_scoring_recording(track, net):
     assert second["method"] == "GET"
     assert second["url"] == ("https://musicbrainz.org/ws/2/recording/rec-b"
                              "?inc=artists+releases+release-groups&fmt=json")
-    assert second["allow_redirects"] is False
 
 
-def test_one_request_per_service_and_only_the_cover_follows_redirects(track, net):
+def test_one_request_per_service(track, net):
     net.answers["coverartarchive"] = FakeResponse(_jpeg())
     identify(track, key=KEY)
     assert net.urls() == [
@@ -329,7 +344,6 @@ def test_one_request_per_service_and_only_the_cover_follows_redirects(track, net
         "https://musicbrainz.org/ws/2/recording/rec-1?inc=artists+releases+release-groups&fmt=json",
         "https://coverartarchive.org/release-group/rg-1/front-500",
     ]
-    assert [r["allow_redirects"] for r in net.requests] == [False, False, True]
     assert all(r.closed for r in net.responses)
 
 
@@ -341,8 +355,7 @@ def test_send_streams_with_the_user_agent_and_timeout(monkeypatch):
         return "response"
 
     monkeypatch.setattr(requests, "request", fake_request)
-    assert lookup._send("GET", "https://example.org/x", timeout=2.5,
-                        allow_redirects=False) == "response"
+    assert lookup._send("GET", "https://example.org/x", timeout=2.5) == "response"
     [(method, url, kwargs)] = calls
     assert (method, url) == ("GET", "https://example.org/x")
     assert kwargs["timeout"] == (2.5, 2.5)
@@ -469,8 +482,9 @@ def test_each_request_gets_only_the_time_left(track, net, clock):
     net.answers["acoustid"] = lambda: FakeResponse(_acoustid(), clock=clock, at_end=1.0)
     net.answers["musicbrainz"] = lambda: FakeResponse(_recording(), clock=clock, at_end=1.0)
     net.answers["coverartarchive"] = lambda: FakeResponse(_jpeg(), clock=clock, at_end=1.0)
-    assert identify(track, timeout=3.5, key=KEY).artwork == _jpeg()
-    assert [r["timeout"] for r in net.requests] == [3.5, 2.5, 1.5]
+    assert identify(track, timeout=5.5, key=KEY).artwork == _jpeg()
+    # The cover gets what is left less its half-second margin.
+    assert [r["timeout"] for r in net.requests] == [5.5, 4.5, 3.0]
 
 
 def test_trickling_answer_is_cut_off_at_the_deadline(track, net, clock):
@@ -544,3 +558,156 @@ def test_factory_binds_the_key(track, net):
     found = make_identify(Settings(acoustid_key=KEY))
     assert found(track) == Metadata("Artist", "Song", "2019", None)
     assert net.requests[0]["data"]["client"] == KEY
+
+
+# -- a slow cover costs only the cover -----------------------------------------------------------
+
+def _join_workers():
+    for worker in threading.enumerate():
+        if worker.name == lookup.WORKER_NAME:
+            worker.join(5)
+
+
+def test_cover_running_past_the_deadline_keeps_the_metadata_every_time(track, net, monkeypatch):
+    # The reviewer's reproduction: AcoustID and MusicBrainz answer at once, the cover's request
+    # runs just past the deadline and then times out. Margin and minimum shrunk so the cover
+    # really is attempted in a short real-time test, racing the wait as closely as possible.
+    monkeypatch.setattr(lookup, "COVER_MIN_TIME", 0.05)
+    monkeypatch.setattr(lookup, "COVER_MARGIN", 0.0)
+    timeout = 0.2
+
+    def slow_cover():
+        time.sleep(timeout + 0.01)
+        raise requests.Timeout("read timed out")
+
+    net.answers["coverartarchive"] = slow_cover
+    try:
+        results = []
+        for _ in range(20):
+            lookup._last_request.clear()
+            results.append(identify(track, timeout=timeout, key=KEY))
+    finally:
+        _join_workers()
+    assert results == [Metadata("Artist", "Song", "2019", None)] * 20
+
+
+def test_cover_that_never_answers_keeps_the_metadata(track, net, monkeypatch):
+    monkeypatch.setattr(lookup, "COVER_MIN_TIME", 0.05)
+    release = threading.Event()
+
+    def hang():
+        release.wait(10)
+        raise requests.Timeout("read timed out")
+
+    net.answers["coverartarchive"] = hang
+    try:
+        started = time.monotonic()
+        assert identify(track, timeout=0.6, key=KEY) == Metadata("Artist", "Song", "2019", None)
+        assert time.monotonic() - started < 1.5
+    finally:
+        release.set()
+        _join_workers()
+
+
+def test_cover_skipped_with_less_than_two_seconds_left(track, net, clock):
+    net.answers["coverartarchive"] = FakeResponse(_jpeg())
+    net.answers["musicbrainz"] = lambda: FakeResponse(_recording(), clock=clock, at_end=3.01)
+    assert identify(track, timeout=5.0, key=KEY) == Metadata("Artist", "Song", "2019", None)
+    assert len(net.requests) == 2
+
+
+def test_cover_tried_with_exactly_two_seconds_left(track, net, clock):
+    net.answers["coverartarchive"] = FakeResponse(_jpeg())
+    net.answers["musicbrainz"] = lambda: FakeResponse(_recording(), clock=clock, at_end=3.0)
+    assert identify(track, timeout=5.0, key=KEY).artwork == _jpeg()
+    assert net.requests[-1]["timeout"] == pytest.approx(1.5)
+
+
+def _redirect(clock, to, takes=1.0):
+    def answer():
+        clock.now += takes
+        return FakeResponse(status=302, headers={"Location": to})
+    return answer
+
+
+def test_cover_redirect_followed_hop_by_hop_with_the_time_left(track, net, clock):
+    net.answers["coverartarchive"] = _redirect(clock, "https://ia800.example/items/x.jpg")
+    net.answers["ia800"] = FakeResponse(_jpeg())
+    assert identify(track, timeout=8.0, key=KEY).artwork == _jpeg()
+    assert net.urls()[2:] == ["https://coverartarchive.org/release-group/rg-1/front-500",
+                              "https://ia800.example/items/x.jpg"]
+    assert [r["timeout"] for r in net.requests[2:]] == [7.5, 6.5]
+
+
+def test_relative_cover_redirect_is_resolved(track, net, clock):
+    net.answers["coverartarchive"] = _redirect(clock, "/release-group/rg-1/other.jpg")
+    net.answers["other.jpg"] = FakeResponse(_jpeg())
+    net.answers = {"other.jpg": net.answers.pop("other.jpg"), **net.answers}  # match it first
+    assert identify(track, timeout=8.0, key=KEY).artwork == _jpeg()
+    assert net.urls()[-1] == "https://coverartarchive.org/release-group/rg-1/other.jpg"
+
+
+def test_cover_redirect_hop_not_started_after_the_deadline(track, net, clock):
+    # The first hop uses up the cover's budget (deadline 8.0 less the 0.5 margin).
+    net.answers["coverartarchive"] = _redirect(clock, "https://ia800.example/x.jpg", takes=7.6)
+    net.answers["ia800"] = FakeResponse(_jpeg())
+    assert identify(track, timeout=8.0, key=KEY) == Metadata("Artist", "Song", "2019", None)
+    assert not any("ia800" in url for url in net.urls())
+
+
+def test_cover_gives_up_after_three_redirects(track, net, clock):
+    net.answers["coverartarchive"] = _redirect(clock, "https://coverartarchive.org/again",
+                                               takes=0.0)
+    assert identify(track, timeout=8.0, key=KEY) == Metadata("Artist", "Song", "2019", None)
+    assert len(net.requests) == 2 + 1 + lookup.MAX_COVER_REDIRECTS
+
+
+@pytest.mark.parametrize("service", ["acoustid", "musicbrainz"])
+def test_json_calls_do_not_follow_redirects(track, net, service):
+    net.answers[service] = FakeResponse(
+        status=302, headers={"Location": "https://elsewhere.example/x"})
+    assert identify(track, key=KEY) is None
+    assert not any("elsewhere" in url for url in net.urls())
+
+
+# -- polite spacing ------------------------------------------------------------------------------
+
+def test_requests_to_each_service_are_spaced_across_calls(track, net, clock):
+    identify(track, key=KEY)
+    identify(track, key=KEY)
+    times = {s: [r["at"] for r in net.requests if s in r["url"]]
+             for s in ("acoustid", "musicbrainz")}
+    assert times["acoustid"][1] - times["acoustid"][0] >= 1 / 3
+    assert times["musicbrainz"][1] - times["musicbrainz"][0] >= 1.0
+    assert times == {"acoustid": [0.0, pytest.approx(1 / 3)], "musicbrainz": [0.0, 1.0]}
+
+
+def test_spacing_wait_counts_against_the_deadline(track, net, clock):
+    identify(track, key=KEY)
+    clock.sleeps.clear()
+    # The next MusicBrainz slot is at 1.0 s, past this call's 0.9 s deadline: give up.
+    assert identify(track, timeout=0.9, key=KEY) is None
+    assert sum("musicbrainz" in url for url in net.urls()) == 1
+    assert sum(clock.sleeps) < 0.9
+
+
+def test_spacing_lock_is_not_held_during_network_io(track, net):
+    inside = threading.Event()
+    release = threading.Event()
+
+    def hang():
+        inside.set()
+        release.wait(10)
+        return FakeResponse(_acoustid())
+
+    net.answers["acoustid"] = hang
+    caller = threading.Thread(target=identify, args=(track,), kwargs={"key": KEY, "timeout": 5})
+    caller.start()
+    try:
+        assert inside.wait(5)
+        assert lookup._spacing_lock.acquire(timeout=0.5)
+        lookup._spacing_lock.release()
+    finally:
+        release.set()
+        caller.join(10)
+        _join_workers()
