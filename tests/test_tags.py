@@ -724,3 +724,28 @@ def test_place_in_undoes_the_copy_when_source_cannot_be_removed(tmp_path, make_m
             place_in(out, src, NAME)
     assert list(out.iterdir()) == []
     assert src.read_bytes() == data
+
+
+def _temp_name_will_not_go(real_unlink):
+    """An os.unlink that refuses to delete the tool's hidden temp files and deletes anything else."""
+
+    def unlink(path, *args, **kwargs):
+        if Path(path).name.startswith(".trackprep-"):
+            raise PermissionError(13, "The process cannot access the file")
+        return real_unlink(path, *args, **kwargs)
+
+    return unlink
+
+
+def test_place_in_counts_a_claimed_name_as_filed_when_the_temp_name_will_not_go(
+        tmp_path, make_mp3, caplog):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+    with mock.patch.object(tags_module.os, "unlink", _temp_name_will_not_go(tags_module.os.unlink)):
+        dest = place_in(out, src, NAME)
+    assert dest == out / "A - B (C Remix).mp3"
+    assert dest.read_bytes() == data
+    assert not src.exists()
+    assert sorted(p.name for p in out.iterdir() if p.suffix == ".mp3") == [dest.name]
+    assert "temp" in caplog.text.lower()

@@ -289,6 +289,16 @@ def test_cues_only_in_the_older_marker_frame_are_refused_untouched(make_mp3):
     assert p.read_bytes() == before
 
 
+def test_fill_treats_a_pad_set_only_in_the_older_frame_as_taken(make_mp3):
+    # Pad 2 is set in the newer frame, pad 1 only in the older one: both are taken.
+    p = _serato_file_with_cue_on_pad_2(make_mp3)
+    _add_geob(p, "Serato Markers_", _markers1_bytes(cue_ms=7000))
+    assert [c.pad for c in empty_pads(p, SAVED)] == [3, 4, 5, 6, 7, 8]
+    assert fill_empty_pads(p, SAVED) == [3, 4, 5, 6, 7, 8]
+    assert 1 not in [c.pad for c in read_cues(p)]
+    assert cue_pads(p) == list(range(1, 9))
+
+
 def test_cue_pads_lists_pads_with_a_cue_in_either_frame(make_mp3):
     p = _serato_file_with_cue_on_pad_2(make_mp3)
     assert cue_pads(p) == [2]

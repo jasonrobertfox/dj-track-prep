@@ -205,6 +205,8 @@ After a minute `http://localhost:8765` should show the review page.
   Pass: it ends up in `Set Bucket` (not `Needs attention`), and plays to its end in Serato at
   the right length.
   If not: tell Claude, with the `.txt` reason and the end of `~/.trackprep/trackprep.log`.
+  Also: `find "$TP/Set Bucket" -name '*.mp3' -size 0` lists any empty `.mp3` there (an
+  interrupted filing can leave one on a drive without hard links); note any it prints.
   Observed:
 
 - [ ] **15. A track open in Serato is not changed under it.**
@@ -216,6 +218,7 @@ After a minute `http://localhost:8765` should show the review page.
   If instead the change went through while Serato had the track loaded: note that, and note
   whether playback glitched. Then, in Serato, check that the track still plays from start to
   end and still shows its cues on pads 1 to 4. Tell Claude either way.
+  Also: run item 14's `find` line again and note any empty `.mp3` it prints.
   Observed:
 
 - [ ] **16. Tapping words while a track plays on the review page does not disturb playback.**

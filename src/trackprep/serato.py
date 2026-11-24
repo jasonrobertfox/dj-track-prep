@@ -57,15 +57,17 @@ def cue_pads(path: Path) -> list[int]:
 
 
 def empty_pads(path: Path, saved: list[Cue]) -> list[Cue]:
-    """The cues in `saved` whose pad holds no hot cue in the file now.
+    """The cues in `saved` whose pad holds no hot cue in the file now, in either frame
+    (the `cue_pads` rule).
 
     Raises OldMarkersOnly when the file's cues are only in the older frame.
     """
     mp3 = _load(path)
     current = _v2_cue_entries(TrackCuesV2(mp3))
-    if not current and _v1_set_cue_slots(TrackCuesV1(mp3)):
+    old_slots = _v1_set_cue_slots(TrackCuesV1(mp3))
+    if not current and old_slots:
         raise OldMarkersOnly(f"{Path(path).name}: its cues are only in Serato's older cue block")
-    taken = {e.index + 1 for e in current}
+    taken = {e.index + 1 for e in current} | {slot + 1 for slot in old_slots}
     return [c for c in saved if c.pad not in taken]
 
 

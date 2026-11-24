@@ -9,6 +9,7 @@ comments under other descriptions, and so on) is left as found.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -24,6 +25,8 @@ from trackprep.titles import MAX_FILENAME_UNITS, cap_length, format_filename
 _UTF8 = 3  # ID3 text encoding
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _SUFFIX = ".mp3"
+
+log = logging.getLogger(__name__)
 
 
 def read_basic_tags(path: Path) -> tuple[str | None, str | None]:
@@ -178,6 +181,7 @@ def _copy_unique(folder: Path, src: Path, base: str, suffix: str) -> tuple[Path,
     """
     folder.mkdir(parents=True, exist_ok=True)
     tmp = make_temp(folder)
+    claimed = False
     try:
         with open(src, "rb") as inp, open(tmp, "wb") as out:
             shutil.copyfileobj(inp, out)
@@ -193,9 +197,18 @@ def _copy_unique(folder: Path, src: Path, base: str, suffix: str) -> tuple[Path,
             except FileExistsError:
                 counter += 1
                 continue
+            claimed = True
             break
     finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as e:
+            if not claimed:
+                raise
+            # The file is already filed under its real name; failing now would make a retry
+            # file it a second time. The hidden temp name is left for the owner to delete.
+            log.warning("%s: filed, but could not remove the temp file %s: %s",
+                        dest.name, tmp.name, e)
     fsync_dir(folder)
     return dest, True
 
