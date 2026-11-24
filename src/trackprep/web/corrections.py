@@ -1,0 +1,268 @@
+"""The changes the review page makes: each writes the mp3 first, then the store.
+
+If the file cannot be written, the store is left as it was, so the two never disagree.
+The one exception is a vocabulary rename or removal, which touches many files: a file that
+cannot be written is skipped, named in the result and flagged in the store as out of date,
+and the word itself still changes. Any later successful write to that file clears the flag;
+"Looks right" on a flagged track writes the file.
+
+Every file write goes through `atomic.save_atomically`: the track is copied beside itself,
+the copy is changed and swapped in, so a cut-off write never leaves a damaged file, and a
+file another program holds open is refused (409) and left as it was. A vocabulary rename or
+removal across many tracks therefore copies each of those files once.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+from typing import Callable
+
+from mutagen import MutagenError
+
+from trackprep.artwork import embedded_pictures, generate_cover
+from trackprep.models import TrackName
+from trackprep.moods import MoodModel
+from trackprep.store import Store
+from trackprep.tags import write_moods
+
+log = logging.getLogger(__name__)
+
+ENERGY_MIN, ENERGY_MAX = 1, 10
+MAX_WORD_LENGTH = 30
+
+FILE_LOCKED = ("Could not update the file -- it may be open in your DJ software. "
+               "Close it there and try again.")
+FILE_GONE = "This track's file is no longer where the tool left it."
+FILE_STALE = "The file still has old words -- tap Looks right to write them again."
+NO_SUCH_TRACK = "No such track."
+NOT_A_WORD = '"{word}" is not one of the mood words.'
+WORD_TAKEN = '"{word}" is already one of the mood words.'
+WORD_EMPTY = "Type a word first."
+WORD_TOO_LONG = f"A mood word can be at most {MAX_WORD_LENGTH} characters."
+WORD_HAS_COMMA = "A mood word cannot contain a comma."
+WORD_HAS_CONTROL = "A mood word cannot contain tabs, line breaks or other hidden characters."
+
+
+class CorrectionError(Exception):
+    """A change that was refused. `message` is one plain line for the page; `status` its HTTP code."""
+
+    status = 400
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class NotFound(CorrectionError):
+    status = 404
+
+
+class Conflict(CorrectionError):
+    status = 409
+
+
+class Gone(CorrectionError):
+    status = 410
+
+
+class Invalid(CorrectionError):
+    status = 422
+
+
+def display_name(name: TrackName) -> str:
+    """`Artist - Title (Version)`, as the row shows it."""
+    title = f"{name.title} ({name.version})" if name.version else name.title
+    return f"{name.artist} - {title}"
+
+
+def normalize_word(raw: str) -> str:
+    """A new mood word trimmed and lower-cased, or Invalid with the reason."""
+    word = raw.strip().lower()
+    if not word:
+        raise Invalid(WORD_EMPTY)
+    if len(word) > MAX_WORD_LENGTH:
+        raise Invalid(WORD_TOO_LONG)
+    if "," in word:
+        raise Invalid(WORD_HAS_COMMA)
+    if not word.isprintable():
+        raise Invalid(WORD_HAS_CONTROL)
+    return word
+
+
+class Corrections:
+    """Every change goes through here, one at a time, so two taps never interleave."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self._lock = threading.Lock()
+
+    # -- one track -----------------------------------------------------------------
+
+    def toggle_word(self, track_id: int, word: str) -> None:
+        """Switch `word` on or off. Switching a word on switches off the others on its scale."""
+        with self._lock:
+            track, words, energy = self._load(track_id)
+            vocabulary = self.store.vocabulary()
+            if word not in vocabulary:
+                raise NotFound(NOT_A_WORD.format(word=word))
+            if word in words:
+                words.discard(word)
+            else:
+                for group in self.store.scale_groups():
+                    if word in group:
+                        words -= set(group)
+                words.add(word)
+            self._write(track, vocabulary, words, energy)
+            self.store.set_tags(track_id, words, energy, confirmed=True)
+
+    def nudge_energy(self, track_id: int, delta: int) -> None:
+        """Move energy by `delta`, kept within 1..10."""
+        with self._lock:
+            track, words, energy = self._load(track_id)
+            energy = min(ENERGY_MAX, max(ENERGY_MIN, energy + delta))
+            self._write(track, self.store.vocabulary(), words, energy)
+            self.store.set_tags(track_id, words, energy, confirmed=True)
+
+    def confirm(self, track_id: int) -> None:
+        """"Looks right": mark the track's words and energy as confirmed.
+
+        The file is untouched, unless it is flagged out of date: then it is written first,
+        and the track is confirmed only once that write succeeds.
+        """
+        with self._lock:
+            track, words, energy = self._load(track_id)
+            if track["file_stale"]:
+                self._write(track, self.store.vocabulary(), words, energy)
+            self.store.set_tags(track_id, words, energy, confirmed=True)
+
+    # -- vocabulary ----------------------------------------------------------------
+
+    def add_word(self, raw: str) -> None:
+        with self._lock:
+            word = normalize_word(raw)
+            if word in self.store.vocabulary():
+                raise Conflict(WORD_TAKEN.format(word=word))
+            self.store.add_word(word)
+
+    def rename_word(self, old: str, raw_new: str) -> list[dict]:
+        """Rename `old` everywhere. Returns the tracks whose file could not be rewritten."""
+        with self._lock:
+            vocabulary = self._known(old)
+            new = normalize_word(raw_new)
+            if new in vocabulary:
+                raise Conflict(WORD_TAKEN.format(word=new))
+            renamed = [new if w == old else w for w in vocabulary]
+            skipped = self._rewrite_files(old, renamed, lambda words: (words - {old}) | {new})
+            self.store.rename_word(old, new)
+            return skipped
+
+    def remove_word(self, word: str) -> list[dict]:
+        """Remove `word` from the vocabulary and every track. Returns the files skipped."""
+        with self._lock:
+            vocabulary = self._known(word)
+            remaining = [w for w in vocabulary if w != word]
+            skipped = self._rewrite_files(word, remaining, lambda words: words - {word})
+            self.store.remove_word(word)
+            return skipped
+
+    # -- helpers -------------------------------------------------------------------
+
+    def _load(self, track_id: int) -> tuple[dict, set[str], int]:
+        try:
+            track = self.store.get_track(track_id)
+            words, energy, _ = self.store.get_tags(track_id)
+        except KeyError:
+            raise NotFound(NO_SUCH_TRACK) from None
+        return track, words, energy
+
+    def _known(self, word: str) -> list[str]:
+        vocabulary = self.store.vocabulary()
+        if word not in vocabulary:
+            raise NotFound(NOT_A_WORD.format(word=word))
+        return vocabulary
+
+    def _rewrite_files(self, word: str, vocabulary: list[str],
+                       change: Callable[[set[str]], set[str]]) -> list[dict]:
+        skipped = []
+        for track_id in self.store.tracks_with_word(word):
+            track, words, energy = self._load(track_id)
+            try:
+                self._write(track, vocabulary, change(words), energy)
+            except (Conflict, Gone) as e:
+                self.store.set_file_stale(track_id, True)
+                skipped.append({"id": track_id, "name": display_name(track["name"]),
+                                "reason": e.message})
+        return skipped
+
+    def _write(self, track: dict, vocabulary: list[str], words: set[str], energy: int) -> None:
+        """Write words (in vocabulary order) and energy into the file, redraw the tool's own
+        cover, and clear the track's out-of-date flag. Gone if the file has moved, Conflict
+        if it cannot be written.
+
+        Only the genre, the energy comment and the tool's own cover are written: a name, bpm
+        or key changed in the DJ software stays as it is. A cover is redrawn only while the
+        file still holds exactly the cover the tool last drew; once the owner has changed the
+        art, the track's art counts as the file's own and is never touched again. The store
+        is changed only after the file write succeeds.
+        """
+        path = track["path"]
+        if not path.is_file():
+            raise Gone(FILE_GONE)
+        moods = [w for w in vocabulary if w in words]
+        generated = track["art_source"] == "generated"
+        cover = None
+        try:
+            if generated and self._cover_is_ours(track):
+                cover = generate_cover(track["name"], track["analysis"].energy_curve, moods,
+                                       energy)
+            write_moods(path, moods, energy, artwork=cover)
+        except (OSError, MutagenError) as e:
+            log.warning("%s: could not write the correction: %s", path.name, e)
+            raise Conflict(FILE_LOCKED) from e
+        if cover is not None:
+            self.store.set_art_source(track["id"], "generated",
+                                      hashlib.sha256(cover).hexdigest())
+        elif generated:
+            log.info("%s: the cover was changed outside trackprep; it is left as it is from now on",
+                     path.name)
+            self.store.set_art_source(track["id"], "file")
+        if track["file_stale"]:
+            self.store.set_file_stale(track["id"], False)
+
+    def _cover_is_ours(self, track: dict) -> bool:
+        """True when the file's only picture is the cover the tool last embedded.
+
+        Compared by SHA-256 with the stored hash. A track stored before hashes were kept has
+        none: its cover is "adopted" if it is byte-identical to the cover the tool would draw
+        for the words and energy the store holds now (the ones last written to the file).
+        """
+        pictures = embedded_pictures(track["path"])
+        if len(pictures) != 1:
+            return False
+        expected = track["cover_hash"]
+        if expected is None:
+            words, energy, _ = self.store.get_tags(track["id"])
+            moods = [w for w in self.store.vocabulary() if w in words]
+            drawn = generate_cover(track["name"], track["analysis"].energy_curve, moods, energy)
+            expected = hashlib.sha256(drawn).hexdigest()
+        return hashlib.sha256(pictures[0]).hexdigest() == expected
+
+
+class Refitter:
+    """Refit the shared mood model from the store's confirmed tracks, one fit at a time.
+
+    A failed fit is logged and the model keeps what it had.
+    """
+
+    def __init__(self, store: Store, mood_model: MoodModel) -> None:
+        self.store = store
+        self.mood_model = mood_model
+        self._lock = threading.Lock()
+
+    def __call__(self) -> None:
+        with self._lock:
+            try:
+                self.mood_model.fit(self.store.confirmed_examples(), self.store.vocabulary())
+            except Exception:
+                log.exception("Could not refit the mood model; keeping the previous one")

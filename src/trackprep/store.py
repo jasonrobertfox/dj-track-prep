@@ -1,0 +1,377 @@
+"""SQLite store: tracks, cues, embeddings, tags, vocabulary."""
+from __future__ import annotations
+
+import functools
+import json
+import sqlite3
+import threading
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+from trackprep.config import DEFAULT_MOOD_PROMPTS, DEFAULT_SCALES, DEFAULT_VOCABULARY
+from trackprep.models import Analysis, Cue, Leveling, Section, TrackName
+
+ART_SOURCES = ("file", "lookup", "generated")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_hash TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    version TEXT,
+    analysis TEXT NOT NULL,
+    art_source TEXT,
+    file_stale INTEGER NOT NULL DEFAULT 0,
+    cover_hash TEXT,
+    gain_steps INTEGER NOT NULL DEFAULT 0,
+    measured_lufs REAL
+);
+CREATE TABLE IF NOT EXISTS cues (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    pad INTEGER NOT NULL,
+    seconds REAL NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS embeddings (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    vec BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tags (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    energy INTEGER NOT NULL,
+    confirmed INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS words (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    word TEXT NOT NULL UNIQUE,
+    prompt TEXT,
+    scale TEXT,
+    scale_rank INTEGER
+);
+CREATE TABLE IF NOT EXISTS track_words (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+    PRIMARY KEY (track_id, word_id)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def _analysis_from_json(text: str) -> Analysis:
+    d = json.loads(text)
+    d["sections"] = [Section(**s) for s in d["sections"]]
+    d["energy_curve"] = [tuple(point) for point in d["energy_curve"]]
+    return Analysis(**d)
+
+
+def _locked(method):
+    """Run the method holding the store's lock, so one connection serves one call at a time."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
+class Store:
+    """One SQLite connection. Safe to use from any thread: calls take turns on a lock.
+
+    Separate parts of the program (the inbox pipeline, the review page) each open their own
+    Store, so a slow job in one never waits on the other's lock; SQLite's own file locking
+    keeps their writes apart.
+    """
+
+    def __init__(self, db_path: Path, mood_prompts: dict[str, str] | None = None):
+        """Open (and if needed make or upgrade) the database at `db_path`.
+
+        `mood_prompts` (the settings' prompts, word -> text) is read only once per database,
+        to give the starting words their first-guess prompts; after that each word's prompt
+        lives in the store and travels with the word.
+        """
+        db_path = Path(db_path)
+        mood_prompts = DEFAULT_MOOD_PROMPTS if mood_prompts is None else mood_prompts
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(db_path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA foreign_keys = ON")
+        with self._db:
+            self._db.executescript(_SCHEMA)
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(tracks)")}
+            if "file_stale" not in columns:  # a database made before the flag existed
+                self._db.execute(
+                    "ALTER TABLE tracks ADD COLUMN file_stale INTEGER NOT NULL DEFAULT 0")
+            if "cover_hash" not in columns:  # a database made before covers were hashed
+                self._db.execute("ALTER TABLE tracks ADD COLUMN cover_hash TEXT")
+            if "gain_steps" not in columns:  # a database made before volume leveling
+                self._db.execute(
+                    "ALTER TABLE tracks ADD COLUMN gain_steps INTEGER NOT NULL DEFAULT 0")
+            if "measured_lufs" not in columns:
+                self._db.execute("ALTER TABLE tracks ADD COLUMN measured_lufs REAL")
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(words)")}
+            for column, kind in (("prompt", "TEXT"), ("scale", "TEXT"), ("scale_rank", "INTEGER")):
+                if column not in columns:  # a database made before words carried these
+                    self._db.execute(f"ALTER TABLE words ADD COLUMN {column} {kind}")
+            if not self._meta("vocab_seeded"):
+                self._db.executemany("INSERT OR IGNORE INTO words (word) VALUES (?)",
+                                     [(w,) for w in DEFAULT_VOCABULARY])
+                self._db.execute("INSERT OR IGNORE INTO meta VALUES ('vocab_seeded', '1')")
+            if not self._meta("word_traits_seeded"):
+                # Once per database, new or upgraded: the starting words still spelled as
+                # seeded get their prompt and scale. Never again, so a word renamed away or
+                # removed and added back later is left as the user made it.
+                for word in DEFAULT_VOCABULARY:
+                    scale, rank = DEFAULT_SCALES.get(word, (None, None))
+                    self._db.execute(
+                        "UPDATE words SET prompt = ?, scale = ?, scale_rank = ? WHERE word = ?",
+                        (mood_prompts.get(word), scale, rank, word))
+                self._db.execute("INSERT OR IGNORE INTO meta VALUES ('word_traits_seeded', '1')")
+
+    def _meta(self, key: str) -> bool:
+        return self._db.execute("SELECT 1 FROM meta WHERE key = ?", (key,)).fetchone() is not None
+
+    @_locked
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    # -- tracks --------------------------------------------------------------
+
+    @_locked
+    def add_track(self, file_hash: str, path: Path, name: TrackName, analysis: Analysis) -> int:
+        with self._db:
+            cur = self._db.execute(
+                "INSERT INTO tracks (file_hash, path, artist, title, version, analysis)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (file_hash, str(path), name.artist, name.title, name.version,
+                 json.dumps(asdict(analysis))))
+        return cur.lastrowid
+
+    def _row_to_track(self, row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "file_hash": row["file_hash"],
+            "path": Path(row["path"]),
+            "name": TrackName(row["artist"], row["title"], row["version"]),
+            "analysis": _analysis_from_json(row["analysis"]),
+            "art_source": row["art_source"],
+            "file_stale": bool(row["file_stale"]),
+            "cover_hash": row["cover_hash"],
+            "gain_steps": row["gain_steps"],
+            "measured_lufs": row["measured_lufs"],
+        }
+
+    @_locked
+    def get_track(self, track_id: int) -> dict:
+        row = self._db.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if row is None:
+            raise KeyError(track_id)
+        return self._row_to_track(row)
+
+    @_locked
+    def find_by_hash(self, file_hash: str) -> int | None:
+        row = self._db.execute("SELECT id FROM tracks WHERE file_hash = ?", (file_hash,)).fetchone()
+        return None if row is None else row["id"]
+
+    @_locked
+    def delete_track(self, track_id: int) -> None:
+        """Remove a track with its cues, embedding, tags and art source. Vocabulary stays."""
+        with self._db:
+            cur = self._db.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
+
+    @_locked
+    def recent_tracks(self, limit: int = 100, offset: int = 0) -> list[dict]:
+        """Newest first, skipping the `offset` newest. A negative `limit` means no limit."""
+        rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ? OFFSET ?",
+                                (limit, offset))
+        return [self._row_to_track(r) for r in rows]
+
+    # -- cues ----------------------------------------------------------------
+
+    @_locked
+    def save_cues(self, track_id: int, cues: list[Cue]) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM cues WHERE track_id = ?", (track_id,))
+            self._db.executemany(
+                "INSERT INTO cues VALUES (?, ?, ?, ?, ?)",
+                [(track_id, c.pad, c.seconds, c.name, c.color) for c in cues])
+
+    @_locked
+    def get_cues(self, track_id: int) -> list[Cue]:
+        rows = self._db.execute(
+            "SELECT pad, seconds, name, color FROM cues WHERE track_id = ? ORDER BY pad",
+            (track_id,))
+        return [Cue(r["pad"], r["seconds"], r["name"], r["color"]) for r in rows]
+
+    # -- embeddings ----------------------------------------------------------
+
+    @_locked
+    def save_embedding(self, track_id: int, vec: np.ndarray) -> None:
+        blob = np.asarray(vec, dtype=np.float32).tobytes()
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO embeddings VALUES (?, ?)", (track_id, blob))
+
+    @_locked
+    def get_embedding(self, track_id: int) -> np.ndarray:
+        row = self._db.execute("SELECT vec FROM embeddings WHERE track_id = ?",
+                               (track_id,)).fetchone()
+        if row is None:
+            raise KeyError(track_id)
+        return np.frombuffer(row["vec"], dtype=np.float32).copy()
+
+    # -- tags ----------------------------------------------------------------
+
+    @_locked
+    def set_tags(self, track_id: int, words: set[str], energy: int, confirmed: bool) -> None:
+        ids = dict(self._db.execute("SELECT word, id FROM words").fetchall())
+        unknown = set(words) - ids.keys()
+        if unknown:
+            raise ValueError(f"not in vocabulary: {sorted(unknown)}")
+        for group in self.scale_groups():
+            clash = [w for w in group if w in words]
+            if len(clash) > 1:
+                raise ValueError(f"{' and '.join(clash)} are one scale: a track gets at most one")
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO tags VALUES (?, ?, ?)",
+                             (track_id, energy, int(confirmed)))
+            self._db.execute("DELETE FROM track_words WHERE track_id = ?", (track_id,))
+            self._db.executemany("INSERT INTO track_words VALUES (?, ?)",
+                                 [(track_id, ids[w]) for w in words])
+
+    @_locked
+    def _words_for(self, track_id: int) -> set[str]:
+        rows = self._db.execute(
+            "SELECT w.word FROM track_words tw JOIN words w ON w.id = tw.word_id"
+            " WHERE tw.track_id = ?", (track_id,))
+        return {r["word"] for r in rows}
+
+    @_locked
+    def get_tags(self, track_id: int) -> tuple[set[str], int, bool]:
+        row = self._db.execute("SELECT energy, confirmed FROM tags WHERE track_id = ?",
+                               (track_id,)).fetchone()
+        if row is None:
+            raise KeyError(track_id)
+        return self._words_for(track_id), row["energy"], bool(row["confirmed"])
+
+    @_locked
+    def confirmed_examples(self) -> list[tuple[np.ndarray, set[str]]]:
+        """(embedding, words) for every confirmed track that has an embedding."""
+        rows = self._db.execute(
+            "SELECT t.track_id, e.vec FROM tags t JOIN embeddings e ON e.track_id = t.track_id"
+            " WHERE t.confirmed = 1 ORDER BY t.track_id").fetchall()
+        return [(np.frombuffer(r["vec"], dtype=np.float32).copy(), self._words_for(r["track_id"]))
+                for r in rows]
+
+    # -- vocabulary ----------------------------------------------------------
+
+    @_locked
+    def tracks_with_word(self, word: str) -> list[int]:
+        """Ids of the tracks tagged `word`, oldest first."""
+        rows = self._db.execute(
+            "SELECT tw.track_id FROM track_words tw JOIN words w ON w.id = tw.word_id"
+            " WHERE w.word = ? ORDER BY tw.track_id", (word,))
+        return [r["track_id"] for r in rows]
+
+    @_locked
+    def vocabulary(self) -> list[str]:
+        return [r["word"] for r in self._db.execute("SELECT word FROM words ORDER BY id")]
+
+    @_locked
+    def prompts(self) -> dict[str, str]:
+        """Word -> first-guess prompt, for the vocabulary words that have one."""
+        rows = self._db.execute("SELECT word, prompt FROM words WHERE prompt IS NOT NULL"
+                                " ORDER BY id")
+        return {r["word"]: r["prompt"] for r in rows}
+
+    @_locked
+    def scale_groups(self) -> list[list[str]]:
+        """One list per scale with two or more words in the vocabulary, lowest rank first.
+
+        A scale left with one word is not a group: it constrains nothing.
+        """
+        rows = self._db.execute("SELECT word, scale FROM words WHERE scale IS NOT NULL"
+                                " ORDER BY scale, scale_rank, id")
+        scales: dict[str, list[str]] = {}
+        for r in rows:
+            scales.setdefault(r["scale"], []).append(r["word"])
+        return [words for words in scales.values() if len(words) > 1]
+
+    @_locked
+    def add_word(self, word: str) -> None:
+        with self._db:
+            self._db.execute("INSERT OR IGNORE INTO words (word) VALUES (?)", (word,))
+
+    @_locked
+    def rename_word(self, old: str, new: str) -> None:
+        """Rename in place, so every track tagged `old` is now tagged `new`, and `new` keeps
+        the word's prompt and scale."""
+        if new in self.vocabulary():
+            raise ValueError(f"{new!r} is already in the vocabulary")
+        with self._db:
+            cur = self._db.execute("UPDATE words SET word = ? WHERE word = ?", (new, old))
+        if cur.rowcount == 0:
+            raise KeyError(old)
+
+    @_locked
+    def remove_word(self, word: str) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM words WHERE word = ?", (word,))
+
+    # -- artwork -------------------------------------------------------------
+
+    @_locked
+    def set_art_source(self, track_id: int, source: str, cover_hash: str | None = None) -> None:
+        """Where the track's cover came from, and for a cover the tool drew, the SHA-256 of
+        the bytes it embedded. Any other source clears the hash."""
+        if source not in ART_SOURCES:
+            raise ValueError(f"art source must be one of {ART_SOURCES}, got {source!r}")
+        if cover_hash is not None and source != "generated":
+            raise ValueError("only a generated cover has a stored hash")
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE tracks SET art_source = ?, cover_hash = ? WHERE id = ?",
+                (source, cover_hash, track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
+
+    @_locked
+    def get_art_source(self, track_id: int) -> str | None:
+        return self.get_track(track_id)["art_source"]
+
+    # -- volume leveling -----------------------------------------------------
+
+    @_locked
+    def set_leveling(self, track_id: int, leveling: Leveling) -> None:
+        """Record the loudness measured before leveling and the gain steps applied (0 when
+        leveling was not applied)."""
+        steps = leveling.steps if leveling.applied else 0
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE tracks SET gain_steps = ?, measured_lufs = ? WHERE id = ?",
+                (steps, leveling.measured_lufs, track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
+
+    # -- file out of date ----------------------------------------------------
+
+    @_locked
+    def set_file_stale(self, track_id: int, stale: bool) -> None:
+        """Mark that the track's file does not yet hold the words and energy stored here
+        (a vocabulary change could not write it)."""
+        with self._db:
+            cur = self._db.execute("UPDATE tracks SET file_stale = ? WHERE id = ?",
+                                   (int(stale), track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)

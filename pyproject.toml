@@ -1,0 +1,44 @@
+[project]
+name = "trackprep"
+version = "0.1.0"
+description = "Tag, rename and cue mp3s for DJ software."
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "mutagen",
+    "serato-tools>=2.4.0,<2.5",
+    "librosa",
+    "soundfile>=0.12.1",
+    "numpy",
+    "scikit-learn",
+    "pyacoustid",
+    "requests",
+    "Pillow",
+    "fastapi",
+    "uvicorn",
+    "jinja2",
+    "python-multipart",
+]
+
+[project.optional-dependencies]
+models = ["torch", "transformers", "all-in-one-infer"]
+
+[project.scripts]
+trackprep = "trackprep.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "httpx"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trackprep"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running tests (real audio models)"]
+filterwarnings = [
+    # Starlette's TestClient now prefers the httpx2 package; httpx still works for tests.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
+]
