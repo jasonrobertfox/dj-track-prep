@@ -1,0 +1,355 @@
+import base64
+import io
+import struct
+from pathlib import Path
+
+import pytest
+from mutagen.id3 import APIC, COMM, GEOB, ID3, TCON, TIT2, TPE1, PictureType
+from PIL import Image
+from serato_tools.crate import Crate
+from serato_tools.track_cues_v1 import TrackCuesV1
+from serato_tools.track_cues_v2 import TrackCuesV2
+
+from trackprep.models import Cue
+from trackprep.serato import (
+    add_to_set_bucket_crate,
+    crate_paths,
+    has_cues,
+    read_cues,
+    write_cues,
+)
+
+V2 = TrackCuesV2
+
+
+# --- helpers that build Serato frames the way Serato would ---------------------
+
+def _cue_entry(index: int, ms: int, name: str = "", color: str = "CC0000") -> V2.CueEntry:
+    return V2.CueEntry(b"\x00", index, ms, b"\x00", bytes.fromhex(color), b"\x00\x00", name)
+
+
+def _loop_entry(index: int, start_ms: int, end_ms: int, name: str = "") -> V2.LoopEntry:
+    return V2.LoopEntry(b"\x00", index, start_ms, end_ms, b"\xff\xff\xff\xff",
+                        b"\x00\x27\xaa\xe1", 0, False, name)
+
+
+def _markers2_bytes(entries) -> bytes:
+    """Encode entries as a Serato Markers2 frame payload."""
+    payload = b"\x01\x01"
+    for e in entries:
+        data = e.dump()
+        payload += e.NAME.encode() + b"\x00" + struct.pack(">I", len(data)) + data
+    payload += b"\x00"
+    b64 = base64.b64encode(payload).replace(b"=", b"A")
+    return (b"\x01\x01" + b64).ljust(470, b"\x00")
+
+
+def _markers1_bytes(cue_ms: int | None) -> bytes:
+    """A Serato Markers_ frame: 5 cue slots then 9 loop slots, first cue set if cue_ms given.
+
+    Built by hand: serato-tools cannot encode an entry with an unset position.
+    """
+    def enc(b3: bytes) -> bytes:  # Serato's 3-in-4 byte encoding
+        a, b, c = b3
+        return bytes([a >> 5, ((b >> 6) | (a << 2)) & 0x7F, ((c >> 7) | (b << 1)) & 0x7F, c & 0x7F])
+
+    unset = b"\x7f" + b"\x7f" * 4
+    entries = []
+    for i in range(14):
+        kind = 1 if i < 5 else 3
+        if i == 0 and cue_ms is not None:
+            start = b"\x00" + enc(struct.pack(">I", cue_ms)[1:])
+            color = enc(b"\xcc\x00\x00")
+        else:
+            start, color = unset, b"\x00" * 4
+        entries.append(start + unset + b"\x00\x7f\x7f\x7f\x7f\x7f" + color + bytes([kind, 0]))
+    return b"\x02\x05" + struct.pack(">I", len(entries)) + b"".join(entries) + enc(b"\xff\xff\xff")
+
+
+def _add_geob(path: Path, key: str, data: bytes) -> None:
+    t = ID3(path)
+    t.add(GEOB(encoding=0, mime="application/octet-stream", desc=key, data=data))
+    t.save(path, v2_version=4)
+
+
+def _v2_entries(path: Path):
+    return TrackCuesV2(ID3(path)).entries
+
+
+def _jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 10, 200)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+# --- write / read --------------------------------------------------------------
+
+def test_write_then_read_round_trips(make_mp3):
+    p = make_mp3(seconds=240)
+    cues = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Drop", "#CC0000"), Cue(8, 222.0, "End", "#8800CC")]
+    assert write_cues(p, cues) is True
+    assert read_cues(p) == cues
+
+
+def test_existing_cues_are_never_overwritten(make_mp3):
+    p = make_mp3(seconds=240)
+    write_cues(p, [Cue(1, 10.0, "Mine", "#CC0000")])
+    before = p.read_bytes()
+    assert write_cues(p, [Cue(1, 0.0, "Start", "#CCCCCC")]) is False
+    assert read_cues(p) == [Cue(1, 10.0, "Mine", "#CC0000")]
+    assert p.read_bytes() == before
+
+
+def test_default_cannot_overwrite_cues_on_other_pads(make_mp3):
+    p = make_mp3(seconds=240)
+    write_cues(p, [Cue(5, 10.0, "Mine", "#CC0000")])
+    assert write_cues(p, [Cue(1, 0.0, "Start", "#CCCCCC")]) is False
+    assert read_cues(p) == [Cue(5, 10.0, "Mine", "#CC0000")]
+
+
+def test_replace_true_swaps_out_existing_cues(make_mp3):
+    p = make_mp3(seconds=240)
+    write_cues(p, [Cue(1, 10.0, "Mine", "#CC0000"), Cue(7, 99.0, "Old", "#00CCCC")])
+    new = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Drop", "#CC0000")]
+    assert write_cues(p, new, replace=True) is True
+    assert read_cues(p) == new
+
+
+def test_replace_true_on_file_without_cues_writes(make_mp3):
+    p = make_mp3(seconds=60)
+    assert write_cues(p, [Cue(3, 1.5, "A", "#0000CC")], replace=True) is True
+    assert read_cues(p) == [Cue(3, 1.5, "A", "#0000CC")]
+
+
+def test_pad_number_maps_to_serato_index(make_mp3):
+    p = make_mp3(seconds=60)
+    write_cues(p, [Cue(1, 1.0, "One", "#CC0000"), Cue(8, 2.0, "Eight", "#8800CC")])
+    indexes = {e.name: e.index for e in _v2_entries(p) if isinstance(e, V2.CueEntry)}
+    assert indexes == {"One": 0, "Eight": 7}
+
+
+def test_positions_stored_in_whole_milliseconds(make_mp3):
+    p = make_mp3(seconds=120)
+    write_cues(p, [Cue(1, 64.0004, "Drop", "#CC0000")])
+    [entry] = [e for e in _v2_entries(p) if isinstance(e, V2.CueEntry)]
+    assert entry.position == 64000
+    [cue] = read_cues(p)
+    assert abs(cue.seconds - 64.0004) < 0.001
+
+
+def test_color_comes_back_upper_case(make_mp3):
+    p = make_mp3(seconds=60)
+    write_cues(p, [Cue(1, 1.0, "x", "#cc00cc")])
+    assert read_cues(p)[0].color == "#CC00CC"
+
+
+def test_non_ascii_names_round_trip(make_mp3):
+    p = make_mp3(seconds=60)
+    cues = [Cue(1, 1.0, "Café ドロップ", "#CC0000")]
+    write_cues(p, cues)
+    assert read_cues(p) == cues
+
+
+@pytest.mark.parametrize("bad", [Cue(0, 1.0, "x", "#CC0000"), Cue(9, 1.0, "x", "#CC0000"),
+                                 Cue(1, 1.0, "x", "CC0000"), Cue(1, -1.0, "x", "#CC0000")])
+def test_invalid_cues_are_rejected_without_writing(make_mp3, bad):
+    p = make_mp3(seconds=60)
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        write_cues(p, [bad])
+    assert p.read_bytes() == before
+
+
+def test_file_without_id3_tag(make_mp3):
+    p = make_mp3(seconds=30)
+    ID3(p).delete(p)
+    assert has_cues(p) is False and read_cues(p) == []
+    assert write_cues(p, [Cue(1, 1.0, "x", "#CC0000")]) is True
+    assert read_cues(p) == [Cue(1, 1.0, "x", "#CC0000")]
+
+
+# --- has_cues ------------------------------------------------------------------
+
+def test_has_cues_false_on_clean_file(make_mp3):
+    assert has_cues(make_mp3(seconds=30)) is False
+
+
+def test_has_cues_true_after_write(make_mp3):
+    p = make_mp3(seconds=30)
+    write_cues(p, [Cue(4, 3.0, "x", "#CCCC00")])
+    assert has_cues(p) is True
+
+
+def test_has_cues_sees_cues_written_by_serato(make_mp3):
+    p = make_mp3(seconds=30)
+    _add_geob(p, "Serato Markers2", _markers2_bytes([_cue_entry(2, 5000, "Hand set")]))
+    assert has_cues(p) is True
+    assert read_cues(p) == [Cue(3, 5.0, "Hand set", "#CC0000")]
+
+
+def test_markers2_with_only_loops_and_color_has_no_cues(make_mp3):
+    p = make_mp3(seconds=30)
+    _add_geob(p, "Serato Markers2", _markers2_bytes(
+        [V2.ColorEntry(b"\x00", b"\xff\x99\x99"), _loop_entry(0, 1000, 3000)]))
+    assert has_cues(p) is False
+
+
+def test_has_cues_sees_cues_in_old_markers_frame(make_mp3):
+    p = make_mp3(seconds=30)
+    _add_geob(p, "Serato Markers_", _markers1_bytes(cue_ms=7000))
+    assert has_cues(p) is True
+    assert write_cues(p, [Cue(1, 0.0, "Start", "#CCCCCC")]) is False
+
+
+def test_old_markers_frame_with_empty_slots_has_no_cues(make_mp3):
+    p = make_mp3(seconds=30)
+    _add_geob(p, "Serato Markers_", _markers1_bytes(cue_ms=None))
+    assert has_cues(p) is False
+
+
+def test_replace_clears_cues_in_old_markers_frame(make_mp3):
+    p = make_mp3(seconds=30)
+    _add_geob(p, "Serato Markers_", _markers1_bytes(cue_ms=7000))
+    assert write_cues(p, [Cue(2, 1.0, "New", "#CC0000")], replace=True) is True
+    assert read_cues(p) == [Cue(2, 1.0, "New", "#CC0000")]
+    old = TrackCuesV1(ID3(p))
+    entries = [e for e in old.entries if type(e) is TrackCuesV1.Entry]
+    assert len(entries) == 14
+    assert not any(e.start_position_set for e in entries if e.type == TrackCuesV1.EntryType.CUE)
+
+
+# --- everything else survives --------------------------------------------------
+
+def test_other_frames_survive_a_cue_write(make_mp3):
+    p = make_mp3(seconds=30)
+    art = _jpeg()
+    t = ID3(p)
+    t.add(TIT2(encoding=3, text="Title"))
+    t.add(TPE1(encoding=3, text="Artist"))
+    t.add(TCON(encoding=3, text="chill, fresh"))
+    t.add(COMM(encoding=3, lang="eng", desc="", text="E4"))
+    t.add(APIC(encoding=3, mime="image/jpeg", type=PictureType.COVER_FRONT, desc="", data=art))
+    t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato BeatGrid", data=b"\x01\x00grid"))
+    t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Overview", data=b"\x01\x05over"))
+    t.save(p, v2_version=4)
+    before = {k: v for k, v in ID3(p).items() if k != "GEOB:Serato Markers2"}
+
+    assert write_cues(p, [Cue(1, 1.0, "x", "#CC0000")]) is True
+
+    after = ID3(p)
+    for key, frame in before.items():
+        assert after[key] == frame, key
+    assert after["GEOB:Serato BeatGrid"].data == b"\x01\x00grid"
+    assert after["GEOB:Serato Overview"].data == b"\x01\x05over"
+    assert after.getall("APIC")[0].data == art
+
+
+def test_id3_version_is_kept(make_mp3):
+    p = make_mp3(seconds=30)
+    t = ID3(p)
+    t.add(TIT2(encoding=1, text="Title"))
+    t.save(p, v2_version=3)
+    write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
+    after = ID3(p)
+    assert after.version[:2] == (2, 3)
+    assert after["TIT2"].text == ["Title"]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_loops_track_color_and_bpm_lock_survive(make_mp3, replace):
+    p = make_mp3(seconds=30)
+    color = V2.ColorEntry(b"\x00", b"\x99\xff\x99")
+    loop = _loop_entry(0, 1000, 3000, "Loop A")
+    lock = V2.BpmLockEntry(True)
+    existing = [color, loop, lock]
+    if replace:
+        existing.insert(1, _cue_entry(0, 9000, "Old"))
+    _add_geob(p, "Serato Markers2", _markers2_bytes(existing))
+
+    assert write_cues(p, [Cue(2, 1.0, "New", "#CC0000")], replace=replace) is True
+
+    entries = _v2_entries(p)
+    assert [e.color for e in entries if isinstance(e, V2.ColorEntry)] == [b"\x99\xff\x99"]
+    loops = [e for e in entries if isinstance(e, V2.LoopEntry)]
+    assert [(lp.index, lp.startposition, lp.endposition, lp.name) for lp in loops] == [(0, 1000, 3000, "Loop A")]
+    assert [e.enabled for e in entries if isinstance(e, V2.BpmLockEntry)] == [True]
+    assert read_cues(p) == [Cue(2, 1.0, "New", "#CC0000")]
+
+
+def test_unknown_markers2_entry_blocks_the_write(make_mp3):
+    p = make_mp3(seconds=30)
+
+    class Future(V2.Entry):
+        NAME = "FUTURE"
+        FIELDS = ("data",)
+
+    _add_geob(p, "Serato Markers2", _markers2_bytes([Future(b"\x01\x02")]))
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
+    assert p.read_bytes() == before
+
+
+# --- set bucket crate ----------------------------------------------------------
+
+def test_folder_mode_does_not_touch_serato_folder(settings, make_mp3):
+    settings.setbucket_mode = "folder"
+    p = make_mp3(seconds=5)
+    before = p.read_bytes()
+    root_parent = settings.root.parent
+    listing = sorted(root_parent.rglob("*"))
+    add_to_set_bucket_crate(p, settings)
+    assert sorted(root_parent.rglob("*")) == listing
+    assert not any(part == "_Serato_" for q in root_parent.rglob("*") for part in q.parts)
+    assert p.read_bytes() == before
+
+
+def test_crate_mode_adds_track_to_set_bucket_crate(settings, make_mp3):
+    settings.setbucket_mode = "crate"
+    p = make_mp3(seconds=5)
+    add_to_set_bucket_crate(p, settings)
+    crate_file, entry = crate_paths(p, settings)
+    assert crate_file.name == "Set Bucket.crate"
+    assert crate_file.parent.name == "Subcrates" and crate_file.parent.parent.name == "_Serato_"
+    assert crate_file.exists()
+    assert Crate(str(crate_file)).tracks() == [entry]
+
+
+def test_crate_mode_does_not_duplicate_and_keeps_other_tracks(settings, make_mp3):
+    settings.setbucket_mode = "crate"
+    a = make_mp3(seconds=5, name="a.mp3")
+    b = make_mp3(seconds=5, name="b.mp3")
+    add_to_set_bucket_crate(a, settings)
+    add_to_set_bucket_crate(b, settings)
+    add_to_set_bucket_crate(a, settings)
+    crate_file, entry_a = crate_paths(a, settings)
+    _, entry_b = crate_paths(b, settings)
+    assert Crate(str(crate_file)).tracks() == [entry_a, entry_b]
+
+
+def test_new_crates_do_not_share_state(tmp_path, settings, make_mp3):
+    settings.setbucket_mode = "crate"
+    a = make_mp3(seconds=5, name="a.mp3")
+    add_to_set_bucket_crate(a, settings)
+    other = Crate(str(tmp_path / "other" / "_Serato_" / "Subcrates" / "x.crate"))
+    assert other.tracks() == []
+
+
+def test_unknown_setbucket_mode_raises(settings, make_mp3):
+    settings.setbucket_mode = "bogus"
+    with pytest.raises(ValueError):
+        add_to_set_bucket_crate(make_mp3(seconds=5), settings)
+
+
+def test_crate_track_path_from_wsl_windows_drive(settings):
+    settings.root = Path("/mnt/c/Users/jason/Music/TrackPrep")
+    track = Path("/mnt/c/Users/jason/Music/TrackPrep/Set Bucket/A - B.mp3")
+    crate_file, entry = crate_paths(track, settings)
+    assert entry == "Users/jason/Music/TrackPrep/Set Bucket/A - B.mp3"
+    assert crate_file == Path("/mnt/c/Users/jason/Music/_Serato_/Subcrates/Set Bucket.crate")
+
+
+def test_crate_track_path_on_linux_path(settings):
+    settings.root = Path("/home/u/Music/TrackPrep")
+    _, entry = crate_paths(Path("/home/u/Music/TrackPrep/Set Bucket/x.mp3"), settings)
+    assert entry == "home/u/Music/TrackPrep/Set Bucket/x.mp3"
