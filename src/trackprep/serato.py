@@ -43,6 +43,52 @@ def read_cues(path: Path) -> list[Cue]:
     return sorted((_to_cue(e) for e in entries), key=lambda c: c.pad)
 
 
+class OldMarkersOnly(ValueError):
+    """The file's hot cues are only in the older "Serato Markers_" frame, which the tool
+    does not merge into: it would have to rewrite them."""
+
+
+def cue_pads(path: Path) -> list[int]:
+    """The pads that hold a hot cue now, in either Serato marker frame, in order."""
+    mp3 = _load(path)
+    pads = {e.index + 1 for e in _v2_cue_entries(TrackCuesV2(mp3))}
+    pads |= {slot + 1 for slot in _v1_set_cue_slots(TrackCuesV1(mp3))}
+    return sorted(pads)
+
+
+def empty_pads(path: Path, saved: list[Cue]) -> list[Cue]:
+    """The cues in `saved` whose pad holds no hot cue in the file now.
+
+    Raises OldMarkersOnly when the file's cues are only in the older frame.
+    """
+    mp3 = _load(path)
+    current = _v2_cue_entries(TrackCuesV2(mp3))
+    if not current and _v1_set_cue_slots(TrackCuesV1(mp3)):
+        raise OldMarkersOnly(f"{Path(path).name}: its cues are only in Serato's older cue block")
+    taken = {e.index + 1 for e in current}
+    return [c for c in saved if c.pad not in taken]
+
+
+def fill_empty_pads(path: Path, saved: list[Cue]) -> list[int]:
+    """Add each cue in `saved` whose pad is empty; return the pads filled.
+
+    A pad that already has a hot cue, whoever set it, keeps it byte for byte; the older
+    "Serato Markers_" frame, loops, the track color and every other frame are left alone.
+    Nothing is written when no pad needs filling ([] is returned). Raises OldMarkersOnly
+    when the file's cues are only in the older frame.
+    """
+    _validate(saved)
+    missing = empty_pads(path, saved)
+    if not missing:
+        return []
+    mp3 = _load_for_writing(path)
+    v2 = TrackCuesV2(mp3)
+    cues = _v2_cue_entries(v2) + [_to_entry(c) for c in missing]
+    _put_cue_entries(mp3, v2, cues)
+    _save(mp3, path)
+    return sorted(c.pad for c in missing)
+
+
 def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     """Write hot cues into the file.
 
@@ -51,36 +97,17 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     Saved loops, the track color, BPM lock and every other frame are kept.
     """
     _validate(cues)
-    mp3 = _load(path)
-    if mp3.tags is not None and mp3.tags.version[:2] not in ((2, 3), (2, 4)):
-        raise ValueError(f"cannot write cues into an ID3v{mp3.tags.version[0]}.{mp3.tags.version[1]} tag")
+    mp3 = _load_for_writing(path)
     v2 = TrackCuesV2(mp3)
     v1 = TrackCuesV1(mp3)
     old_v1_cues = _v1_set_cue_slots(v1)
     if (_v2_cue_entries(v2) or old_v1_cues) and not replace:
         return False
 
-    unsafe = [e for e in v2.entries if isinstance(e, (TrackCuesV2.UnknownEntry, TrackCuesV2.FlipEntry))]
-    if unsafe:
-        # serato-tools 2.4.0 cannot re-encode these (it drops an unknown entry's name and
-        # raises on FLIP), so rewriting the frame would lose them.
-        raise ValueError(f"Serato Markers2 holds entries that cannot be rewritten safely: {unsafe}")
-    kept = [e for e in v2.entries if not isinstance(e, TrackCuesV2.CueEntry)]
-    # Serato lists the track color first, then cues, then loops.
-    at = next((i for i, e in enumerate(kept) if not isinstance(e, TrackCuesV2.ColorEntry)), len(kept))
-    new = [_to_entry(c) for c in sorted(cues, key=lambda c: c.pad)]
-    v2.entries = kept[:at] + new + kept[at:]
-    v2._dump()  # serato-tools' encoder; it has no public method for adding entries
-
-    if mp3.tags is None:
-        mp3.add_tags()
-    _put_geob(mp3, TrackCuesV2.GEOB_KEY, v2.raw_data)
-
+    _put_cue_entries(mp3, v2, [_to_entry(c) for c in cues])
     if old_v1_cues:
         _put_geob(mp3, TrackCuesV1.GEOB_KEY, _blank_v1_cues(v1.raw_data, old_v1_cues))
-
-    version = 3 if mp3.tags.version[:2] == (2, 3) else 4
-    save_atomically(Path(path), lambda copy: mp3.save(str(copy), v2_version=version))
+    _save(mp3, path)
     return True
 
 
@@ -192,6 +219,36 @@ def _blank_v1_cues(raw: bytes, slots: list[int]) -> bytes:
         start = _V1_HEADER + _V1_ENTRY * slot
         data[start:start + len(_V1_UNSET)] = _V1_UNSET
     return bytes(data)
+
+
+def _load_for_writing(path: Path) -> MP3:
+    mp3 = _load(path)
+    if mp3.tags is not None and mp3.tags.version[:2] not in ((2, 3), (2, 4)):
+        raise ValueError(f"cannot write cues into an ID3v{mp3.tags.version[0]}.{mp3.tags.version[1]} tag")
+    return mp3
+
+
+def _put_cue_entries(mp3: MP3, v2: TrackCuesV2, cues: list[TrackCuesV2.CueEntry]) -> None:
+    """Make `cues` the frame's hot cues, sorted by pad; every other entry is kept in place."""
+    unsafe = [e for e in v2.entries if isinstance(e, (TrackCuesV2.UnknownEntry, TrackCuesV2.FlipEntry))]
+    if unsafe:
+        # serato-tools 2.4.0 cannot re-encode these (it drops an unknown entry's name and
+        # raises on FLIP), so rewriting the frame would lose them.
+        raise ValueError(f"Serato Markers2 holds entries that cannot be rewritten safely: {unsafe}")
+    kept = [e for e in v2.entries if not isinstance(e, TrackCuesV2.CueEntry)]
+    # Serato lists the track color first, then cues, then loops.
+    at = next((i for i, e in enumerate(kept) if not isinstance(e, TrackCuesV2.ColorEntry)), len(kept))
+    v2.entries = kept[:at] + sorted(cues, key=lambda e: e.index) + kept[at:]
+    v2._dump()  # serato-tools' encoder; it has no public method for adding entries
+    if mp3.tags is None:
+        mp3.add_tags()
+    _put_geob(mp3, TrackCuesV2.GEOB_KEY, v2.raw_data)
+
+
+def _save(mp3: MP3, path: Path) -> None:
+    """Save through the tool's one atomic save, at the tag's own version (2.3 or 2.4)."""
+    version = 3 if mp3.tags.version[:2] == (2, 3) else 4
+    save_atomically(Path(path), lambda copy: mp3.save(str(copy), v2_version=version))
 
 
 def _load(path: Path) -> MP3:

@@ -14,8 +14,12 @@ from serato_tools.track_cues_v2 import TrackCuesV2
 from trackprep import serato as serato_module
 from trackprep.models import Cue
 from trackprep.serato import (
+    OldMarkersOnly,
     add_to_set_bucket_crate,
     crate_paths,
+    cue_pads,
+    empty_pads,
+    fill_empty_pads,
     has_cues,
     read_cues,
     write_cues,
@@ -218,6 +222,80 @@ def test_replace_clears_cues_in_old_markers_frame(make_mp3):
     entries = [e for e in old.entries if type(e) is TrackCuesV1.Entry]
     assert len(entries) == 14
     assert not any(e.start_position_set for e in entries if e.type == TrackCuesV1.EntryType.CUE)
+
+
+# --- filling only the empty pads --------------------------------------------------
+
+SAVED = [Cue(n, n * 10.0, f"Saved {n}", "#CC0000") for n in range(1, 9)]
+
+
+def _serato_file_with_cue_on_pad_2(make_mp3):
+    """Cues as Serato wrote them: a track color, a hand-set cue on pad 2, a saved loop."""
+    p = make_mp3(seconds=120)
+    color = V2.ColorEntry(b"\x00", bytes.fromhex("FF0000"))
+    _add_geob(p, "Serato Markers2", _markers2_bytes(
+        [color, _cue_entry(1, 33_333, "Mine", "0000CC"), _loop_entry(0, 1000, 5000, "L")]))
+    return p
+
+
+def test_empty_pads_lists_the_saved_cues_whose_pad_is_free(make_mp3):
+    p = _serato_file_with_cue_on_pad_2(make_mp3)
+    assert [c.pad for c in empty_pads(p, SAVED)] == [1, 3, 4, 5, 6, 7, 8]
+
+
+def test_fill_keeps_a_hand_set_cue_and_fills_the_other_pads(make_mp3):
+    p = _serato_file_with_cue_on_pad_2(make_mp3)
+    [hand_set] = [e for e in _v2_entries(p) if isinstance(e, V2.CueEntry)]
+    assert fill_empty_pads(p, SAVED) == [1, 3, 4, 5, 6, 7, 8]
+    cues = read_cues(p)
+    assert cues == [SAVED[0], Cue(2, 33.333, "Mine", "#0000CC"), *SAVED[2:]]
+    entries = _v2_entries(p)
+    [kept] = [e for e in entries if isinstance(e, V2.CueEntry) and e.index == 1]
+    assert kept.dump() == hand_set.dump()  # byte for byte
+    assert isinstance(entries[0], V2.ColorEntry)
+    assert any(isinstance(e, V2.LoopEntry) and e.name == "L" for e in entries)
+
+
+def test_fill_on_a_file_with_every_saved_pad_set_writes_nothing(make_mp3):
+    p = make_mp3(seconds=120)
+    write_cues(p, SAVED[:3])
+    before = p.read_bytes()
+    assert fill_empty_pads(p, SAVED[:3]) == []
+    assert p.read_bytes() == before
+
+
+def test_fill_on_a_file_without_cues_writes_them_all(make_mp3):
+    p = make_mp3(seconds=120)
+    assert fill_empty_pads(p, SAVED) == list(range(1, 9))
+    assert read_cues(p) == SAVED
+
+
+def test_fill_leaves_the_older_marker_frame_alone(make_mp3):
+    p = _serato_file_with_cue_on_pad_2(make_mp3)
+    old = _markers1_bytes(cue_ms=33_333)
+    _add_geob(p, "Serato Markers_", old)
+    fill_empty_pads(p, SAVED)
+    assert ID3(p)["GEOB:Serato Markers_"].data == old
+
+
+def test_cues_only_in_the_older_marker_frame_are_refused_untouched(make_mp3):
+    p = make_mp3(seconds=120)
+    _add_geob(p, "Serato Markers_", _markers1_bytes(cue_ms=7000))
+    before = p.read_bytes()
+    with pytest.raises(OldMarkersOnly):
+        empty_pads(p, SAVED)
+    with pytest.raises(OldMarkersOnly):
+        fill_empty_pads(p, SAVED)
+    assert p.read_bytes() == before
+
+
+def test_cue_pads_lists_pads_with_a_cue_in_either_frame(make_mp3):
+    p = _serato_file_with_cue_on_pad_2(make_mp3)
+    assert cue_pads(p) == [2]
+    q = make_mp3(seconds=30, name="old.mp3")
+    _add_geob(q, "Serato Markers_", _markers1_bytes(cue_ms=7000))
+    assert cue_pads(q) == [1]
+    assert cue_pads(make_mp3(seconds=30, name="none.mp3")) == []
 
 
 # --- everything else survives --------------------------------------------------

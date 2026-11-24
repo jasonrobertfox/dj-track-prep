@@ -106,13 +106,18 @@ A file that already has cues keeps them: the tool never overwrites cues you set.
 
 **Moving to an 8-pad controller later.** Pads 5 to 8 should already be in the files. If
 Serato DJ Lite removed them when it saved a file (laptop checklist item 2), put the tool's
-saved cues back. In Ubuntu:
+saved cues back. Stop the tool first (see "Starting, stopping and the log"), so two programs
+are not writing the same file, and close Serato. Then in Ubuntu:
 
-    trackprep rewrite-cues --all          # lists what it would change; changes nothing
+    trackprep rewrite-cues --all          # lists, per file, the pads it would fill; changes nothing
     trackprep rewrite-cues --all --yes    # does it
 
-This replaces the cues in those files, including any you set by hand in Serato. For one track:
-`trackprep rewrite-cues "<path to the mp3>" --yes`.
+This only fills pads that have no cue now. A pad that has a cue keeps it, including any you
+set by hand in Serato. For one track: `trackprep rewrite-cues "<path to the mp3>" --yes`.
+
+`--replace` (as in `trackprep rewrite-cues --all --replace --yes`) is different and destructive:
+it swaps every cue in those files for the tool's saved ones, and the cues you set by hand are
+lost. Without `--yes` it only lists which cues would be lost.
 
 ## Cover images
 

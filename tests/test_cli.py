@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from trackprep import cli
-from trackprep.models import TrackName
+from trackprep.models import Cue, TrackName
 from trackprep.serato import read_cues, write_cues
 from trackprep.store import Store
 
@@ -54,7 +54,7 @@ def test_rewrite_cues_restores_all_eight(settings, processed_track, capsys):
     assert cli.main(["rewrite-cues", str(path), "--yes"]) == 0
     assert read_cues(path) == cues
     out = capsys.readouterr().out
-    assert path.name in out and "8 cues" in out
+    assert path.name in out and "filled pads 5, 6, 7 and 8" in out
     _no_em_dash(out)
 
 
@@ -67,8 +67,8 @@ def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed
     assert cli.main(["rewrite-cues", str(path)]) != 0
     assert path.read_bytes() == before
     out = capsys.readouterr().out
-    assert path.name in out and "8 cues" in out
-    assert "--yes" in out
+    assert path.name in out and "would fill pads 5, 6, 7 and 8" in out
+    assert "--yes" in out and "--replace" not in out
     _no_em_dash(out)
 
 
@@ -87,7 +87,7 @@ def test_rewrite_cues_all_covers_every_track(settings, store, processed_track, s
     assert read_cues(path) == cues
     assert read_cues(other) == cues[:5]
     out = capsys.readouterr().out
-    assert "8 cues" in out and "5 cues" in out
+    assert "filled pads 3, 4, 5, 6, 7 and 8" in out and "filled pads 1, 2, 3, 4 and 5" in out
 
 
 def test_rewrite_cues_for_one_file_leaves_the_others_alone(settings, store, processed_track,
@@ -140,21 +140,130 @@ def test_rewrite_cues_reports_a_write_failure_and_carries_on(settings, store, pr
     bad_id = store.add_track("bad-hash", bad, TrackName("Bad", "One", None), sample_analysis)
     store.save_cues(bad_id, cues)
     write_cues(path, cues[:4], replace=True)
+    write_cues(bad, cues[:4], replace=True)
+    real_fill = cli.serato.fill_empty_pads
+
+    def failing_fill(p, c):
+        if Path(p) == bad:
+            raise ValueError("Serato Markers2 holds entries that cannot be rewritten safely")
+        return real_fill(p, c)
+
+    monkeypatch.setattr(cli.serato, "fill_empty_pads", failing_fill)
+    monkeypatch.setattr(cli.serato, "write_cues", lambda *a, **k: pytest.fail("replaced cues"))
+    assert cli.main(["rewrite-cues", "--all", "--yes"]) != 0
+    assert read_cues(path) == cues  # the good file was still done
+    out = capsys.readouterr().out
+    assert "Bad - One.mp3" in out and "cannot be rewritten safely" in out
+
+
+def test_rewrite_cues_replace_reports_a_write_failure_and_carries_on(
+        settings, store, processed_track, sample_analysis, monkeypatch, capsys):
+    track_id, path = processed_track
+    cues = read_cues(path)
+    bad = path.with_name("Bad - One.mp3")
+    shutil.copyfile(path, bad)
+    bad_id = store.add_track("bad-hash", bad, TrackName("Bad", "One", None), sample_analysis)
+    store.save_cues(bad_id, cues)
+    write_cues(path, cues[:4], replace=True)
     real_write = cli.serato.write_cues
     seen = []
 
     def failing_write(p, c, replace=False):
-        seen.append((Path(p).name, replace))
+        seen.append(replace)
         if Path(p) == bad:
             raise ValueError("Serato Markers2 holds entries that cannot be rewritten safely")
         return real_write(p, c, replace=replace)
 
     monkeypatch.setattr(cli.serato, "write_cues", failing_write)
-    assert cli.main(["rewrite-cues", "--all", "--yes"]) != 0
-    assert read_cues(path) == cues  # the good file was still done
-    assert all(replace for _, replace in seen)
+    assert cli.main(["rewrite-cues", "--all", "--replace", "--yes"]) != 0
+    assert read_cues(path) == cues
+    assert seen and all(seen)
     out = capsys.readouterr().out
     assert "Bad - One.mp3" in out and "cannot be rewritten safely" in out
+
+
+# --- rewrite-cues: only empty pads unless --replace ---------------------------------------
+
+def _hand_set_cue_on_pad_2(path):
+    """The owner moved pad 2 by hand in Serato; pads 5 to 8 were lost."""
+    saved = read_cues(path)
+    mine = Cue(2, 42.0, "My drop", "#0000CC")
+    write_cues(path, [saved[0], mine, saved[2], saved[3]], replace=True)
+    return saved, mine
+
+
+def test_rewrite_cues_keeps_a_hand_set_cue_and_fills_the_rest(settings, processed_track,
+                                                               capsys):
+    track_id, path = processed_track
+    saved, mine = _hand_set_cue_on_pad_2(path)
+    write_cues(path, [mine], replace=True)  # only the hand-set cue is left
+    assert cli.main(["rewrite-cues", "--all", "--yes"]) == 0
+    assert read_cues(path) == [saved[0], mine, *saved[2:]]
+    out = capsys.readouterr().out
+    assert "filled pads 1, 3, 4, 5, 6, 7 and 8" in out
+    _no_em_dash(out)
+
+
+def test_rewrite_cues_replace_puts_back_all_eight_saved_cues(settings, processed_track, capsys):
+    track_id, path = processed_track
+    saved, mine = _hand_set_cue_on_pad_2(path)
+    assert cli.main(["rewrite-cues", "--all", "--replace", "--yes"]) == 0
+    assert read_cues(path) == saved
+    out = capsys.readouterr().out
+    assert "wrote 8 cues" in out
+
+
+def test_rewrite_cues_dry_run_names_the_pads_it_would_fill(settings, processed_track, capsys):
+    track_id, path = processed_track
+    _hand_set_cue_on_pad_2(path)
+    before = path.read_bytes()
+    assert cli.main(["rewrite-cues", "--all"]) != 0
+    assert path.read_bytes() == before
+    out = capsys.readouterr().out
+    assert f"{path.name}: would fill pads 5, 6, 7 and 8" in out
+    assert "Nothing changed" in out and "--yes" in out
+
+
+def test_rewrite_cues_replace_dry_run_names_the_cues_that_would_be_lost(settings,
+                                                                       processed_track, capsys):
+    track_id, path = processed_track
+    _hand_set_cue_on_pad_2(path)
+    before = path.read_bytes()
+    assert cli.main(["rewrite-cues", "--all", "--replace"]) != 0
+    assert path.read_bytes() == before
+    out = capsys.readouterr().out
+    assert "would replace its cues with the 8 cues trackprep saved" in out
+    assert "cues now on pads 1, 2, 3 and 4 would be lost" in out
+    assert "--replace --yes" in out
+    _no_em_dash(out)
+
+
+def test_rewrite_cues_on_a_complete_file_says_so_and_does_not_write(settings, processed_track,
+                                                                   monkeypatch, capsys):
+    track_id, path = processed_track
+    before = path.read_bytes()
+    monkeypatch.setattr(cli.serato, "write_cues", lambda *a, **k: pytest.fail("wrote cues"))
+    assert cli.main(["rewrite-cues", "--all", "--yes"]) == 0
+    assert path.read_bytes() == before
+    out = capsys.readouterr().out
+    assert f"{path.name}: already complete" in out
+
+
+def test_rewrite_cues_skips_cues_only_in_the_older_marker_frame(settings, processed_track,
+                                                                monkeypatch, capsys):
+    track_id, path = processed_track
+    monkeypatch.setattr(cli.serato, "empty_pads", _old_markers_only)
+    monkeypatch.setattr(cli.serato, "fill_empty_pads", _old_markers_only)
+    before = path.read_bytes()
+    assert cli.main(["rewrite-cues", "--all", "--yes"]) == 0
+    assert path.read_bytes() == before
+    out = capsys.readouterr().out
+    assert path.name in out and "older" in out and "skipped" in out
+    _no_em_dash(out)
+
+
+def _old_markers_only(path, saved):
+    raise cli.serato.OldMarkersOnly(f"{Path(path).name}: its cues are only in Serato's older cue block")
 
 
 def test_rewrite_cues_for_a_file_not_in_the_store(settings, processed_track, tmp_path, capsys):

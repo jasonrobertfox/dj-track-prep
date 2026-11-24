@@ -70,10 +70,14 @@ def _parser() -> argparse.ArgumentParser:
 
     rewrite = commands.add_parser(
         "rewrite-cues",
-        help="put trackprep's saved cues back into files, replacing the cues they hold now")
+        help="put trackprep's saved cues back on the pads that have no cue now "
+             "(stop trackprep first)")
     which = rewrite.add_mutually_exclusive_group(required=True)
     which.add_argument("--all", action="store_true", help="every track trackprep has processed")
     which.add_argument("file", nargs="?", help="one processed track")
+    rewrite.add_argument("--replace", action="store_true",
+                         help="replace every cue in the file with trackprep's saved ones, "
+                              "including cues you set by hand (they are lost)")
     rewrite.add_argument("--yes", action="store_true",
                          help="really do it; without this, only say what would be done")
     rewrite.set_defaults(handler=_rewrite_cues)
@@ -224,6 +228,8 @@ def _report(path: Path, result: ProcessResult) -> None:
 # -- rewrite-cues --------------------------------------------------------------------------
 
 def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
+    """Put the saved cues back. By default only pads with no cue now are filled; a pad that
+    has a cue, whoever set it, keeps it. --replace swaps every cue for the saved ones."""
     with Store(settings.db_path, settings.mood_prompts) as store:
         tracks = list(reversed(store.recent_tracks(limit=EVERY_TRACK)))  # oldest first
         if not args.all:
@@ -239,32 +245,78 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 print(f"{path.name}: no saved cues, skipped")
             elif not path.is_file():
                 print(f"{path.name}: file no longer exists at {path}, skipped")
-            else:
-                print(f"{path.name}: will replace its cues with the {_cue_count(cues)} "
-                      "trackprep saved")
+            elif _plan_one(path, cues, args.replace):
                 plan.append((path, cues))
 
     if not args.yes:
-        if plan:
-            print("Nothing changed. Run again with --yes to replace the cues in these files.")
-        else:
+        if not plan:
             print("Nothing to rewrite.")
+        elif args.replace:
+            print("Nothing changed. Run again with --replace --yes to replace the cues in "
+                  "these files; any cue you set by hand in them is lost.")
+        else:
+            print("Nothing changed. Run again with --yes to fill these pads.")
         return 1
 
     failed = 0
     for path, cues in plan:
         try:
-            serato.write_cues(path, cues, replace=True)
+            if args.replace:
+                serato.write_cues(path, cues, replace=True)
+                print(f"{path.name}: wrote {_cue_count(cues)}")
+            else:
+                filled = serato.fill_empty_pads(path, cues)
+                if filled:
+                    print(f"{path.name}: filled {_pads(filled)}")
+                else:
+                    print(f"{path.name}: already complete, nothing to do")
+        except serato.OldMarkersOnly:
+            print(f"{path.name}: {OLD_MARKERS_ONLY}")
         except Exception as e:
             log.exception("%s: could not rewrite cues", path.name)
             print(f"{path.name}: could not write cues: {e}")
             failed += 1
-        else:
-            print(f"{path.name}: wrote {_cue_count(cues)}")
     if failed:
         print(f"{failed} of {len(plan)} files could not be rewritten; details in trackprep.log.")
         return 1
     return 0
+
+
+OLD_MARKERS_ONLY = ("its cues are only in Serato's older cue block, which trackprep does not "
+                    "add to; skipped, nothing changed")
+
+
+def _plan_one(path: Path, cues: list[Cue], replace: bool) -> bool:
+    """Say what would happen to one file; True when it has something to write."""
+    try:
+        if replace:
+            lost = serato.cue_pads(path)
+            now = (f"the cues now on {_pads(lost)} would be lost" if lost
+                   else "it has no cues now")
+            print(f"{path.name}: would replace its cues with the {_cue_count(cues)} trackprep "
+                  f"saved; {now}")
+            return True
+        missing = serato.empty_pads(path, cues)
+    except serato.OldMarkersOnly:
+        print(f"{path.name}: {OLD_MARKERS_ONLY}")
+        return False
+    except Exception as e:
+        log.exception("%s: could not read its cues", path.name)
+        print(f"{path.name}: could not read its cues ({e}), skipped")
+        return False
+    if not missing:
+        print(f"{path.name}: already complete, every pad trackprep saved has a cue")
+        return False
+    print(f"{path.name}: would fill {_pads([c.pad for c in missing])} with trackprep's saved cues")
+    return True
+
+
+def _pads(pads: list[int]) -> str:
+    """`pad 3`, `pads 3 and 5`, `pads 1, 3 and 5`."""
+    names = [str(p) for p in sorted(pads)]
+    if len(names) == 1:
+        return f"pad {names[0]}"
+    return f"pads {', '.join(names[:-1])} and {names[-1]}"
 
 
 def _cue_count(cues: list[Cue]) -> str:
