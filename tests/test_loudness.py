@@ -1,7 +1,9 @@
 """Measuring loudness with ffmpeg, choosing the steps, and leveling with a checked result."""
 import shutil
+import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from conftest import ENCODES
@@ -274,6 +276,36 @@ def test_a_stretch_too_short_to_move_the_loudness_is_still_caught(make_tone, fol
     result = level(p, TARGET, protected_folders=folders)
     assert result.applied is False and "parts of the adjusted audio" in result.note
     assert p.read_bytes() == data
+
+
+def _block_peaks(path: Path) -> np.ndarray:
+    """Each one-second block's peak per channel, decoded to float by ffmpeg directly."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-c:a", "mp3float", "-i", str(path),
+                          "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    samples = np.frombuffer(raw, dtype="<f4").reshape(-1, 2)
+    whole = len(samples) // 44100 * 44100
+    return np.abs(samples[:whole]).reshape(-1, 44100, 2).max(axis=1)
+
+
+def test_a_correct_leveling_of_a_clipped_master_passes_the_checks(make_clipped, folders):
+    p = make_clipped("clipped.mp3")
+    assert (_block_peaks(p) > 1.0).all()  # over full scale in every block and channel
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied, result.note
+    assert result.steps < 0
+
+
+def test_a_stretch_left_unshifted_in_a_clipped_master_is_rejected(make_clipped, folders,
+                                                                   monkeypatch):
+    # Every block of a clipped master decodes past full scale, so the block check must
+    # compare those blocks too; 3 percent unshifted is inside the loudness tolerance.
+    p = make_clipped("clipped.mp3")
+    data = p.read_bytes()
+    monkeypatch.setattr(loudness_module, "apply_gain", _gain_left_unshifted_in(0.03))
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied is False and "parts of the adjusted audio" in result.note
+    assert p.read_bytes() == data
+    assert _leftovers(p) == []
 
 
 def test_frames_corrupted_in_the_middle_are_rejected_and_restored(make_tone, folders,

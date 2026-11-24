@@ -147,6 +147,29 @@ def make_tone(tmp_path):
 
 
 @pytest.fixture
+def make_clipped(tmp_path):
+    """make_clipped(name, seconds=20) -> a hard-clipped stereo master as mp3: pink noise
+    driven about 7.7 dB past full scale, clipped to 16 bit, then encoded at 320k. Its
+    decoded peak passes full scale in every one-second block."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not on PATH")
+
+    def _make(name: str, seconds: float = 20) -> Path:
+        out = tmp_path / name
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+             "-i", "anoisesrc=color=pink:amplitude=0.5:seed=7:sample_rate=44100",
+             "-t", str(seconds),
+             "-af", "volume=15dB,aformat=sample_fmts=s16:channel_layouts=stereo",
+             "-c:a", "libmp3lame", "-b:a", "320k", str(out)],
+            check=True,
+        )
+        return out
+
+    return _make
+
+
+@pytest.fixture
 def make_mp3_with_art(make_mp3):
     """Like make_mp3, but the file carries a small generated JPEG as its front cover."""
 

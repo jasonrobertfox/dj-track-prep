@@ -208,8 +208,9 @@ _ADDRESS = re.compile(r" @ 0x[0-9a-fA-F]+")
 
 
 def _decode(path: Path) -> _Decoded | None:
-    """Decode the whole file once with ffmpeg (`-v error`, float samples on stdout) and
-    keep its length, its error lines and each block's RMS and peak; None if it cannot.
+    """Decode the whole file once with ffmpeg's floating-point mp3 decoder (`-v error`,
+    float samples on stdout) and keep its length, its error lines and each block's RMS and
+    peak; None if it cannot.
 
     The samples are summarised block by block as they arrive, so a long mix never sits in
     memory. Channel count and sample rate come from the file's header, which gives those
@@ -227,7 +228,10 @@ def _decode(path: Path) -> _Decoded | None:
     with tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
-                ["ffmpeg", "-hide_banner", "-nostats", "-v", "error", "-i", f"file:{path}",
+                ["ffmpeg", "-hide_banner", "-nostats", "-v", "error",
+                 # The floating-point decoder: samples past full scale are kept, not
+                 # clipped. Without it the decode fails, and the track is left unleveled.
+                 "-c:a", "mp3float", "-i", f"file:{path}",
                  "-ac", str(channels), "-ar", str(rate), "-f", "f32le", "-"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
         except OSError:
@@ -261,12 +265,14 @@ def _blocks_off(original: _Decoded, leveled: _Decoded, expected_db: float) -> tu
     block counted once.
 
     A block is compared when its original RMS is above -60 dBFS (quieter blocks measure
-    unreliably) and its original peak is below full scale. Both its RMS and its peak must
-    move by `expected_db`: a gain shift scales every sample alike, so both move exactly, and
-    the peak also shows a short click or burst that a one-second RMS averages away.
+    unreliably), however loud: `_decode` uses ffmpeg's floating-point decoder, which does
+    not clip, so a clipped master's blocks past full scale move like any other. Both its RMS
+    and its peak must move by `expected_db`: a gain shift scales every sample alike, so both
+    move exactly, and the peak also shows a short click or burst that a one-second RMS
+    averages away.
     """
     n = min(len(original.rms), len(leveled.rms))
-    compared = (original.rms[:n] > 10 ** (BLOCK_MIN_DB / 20)) & (original.peak[:n] < 1.0)
+    compared = original.rms[:n] > 10 ** (BLOCK_MIN_DB / 20)
 
     def moved(before: np.ndarray, after: np.ndarray) -> np.ndarray:
         with np.errstate(divide="ignore", invalid="ignore"):
