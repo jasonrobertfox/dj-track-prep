@@ -11,6 +11,7 @@ import colorsys
 import hashlib
 import io
 from functools import lru_cache
+from importlib import resources
 from pathlib import Path
 
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, PictureType
@@ -31,8 +32,8 @@ TEXT_COLOR = (255, 255, 255)
 BAR_COLOR = (255, 255, 255, round(0.85 * 255))
 BAR_FILL = 0.7  # share of each bar's slot that is drawn; the rest is the gap
 BAR_MIN_HEIGHT = 0.1  # the quietest block still shows as a short bar
-STROKE = 1  # a same-color outline thickens the regular default font towards bold
 ELLIPSIS = "..."
+FONT_FILE = "DejaVuSans-Bold.ttf"  # DejaVu 2.37, bundled under trackprep/fonts/
 
 MOOD_COLORS: dict[str, tuple[int, int, int]] = {
     "dirty": (0x8B, 0x5A, 0x2B),
@@ -122,9 +123,9 @@ def generate_cover(
         font = _font(size)
         if text and _drawable(text, size):
             draw.text((MARGIN, y), _fit(text, font, width), font=font, fill=TEXT_COLOR,
-                      anchor="la", stroke_width=STROKE, stroke_fill=TEXT_COLOR)
+                      anchor="la")
     draw.text((SIZE - MARGIN, SIZE - MARGIN), f"E{energy}", font=_font(ENERGY_SIZE),
-              fill=TEXT_COLOR, anchor="rd", stroke_width=STROKE, stroke_fill=TEXT_COLOR)
+              fill=TEXT_COLOR, anchor="rd")
 
     out = io.BytesIO()
     img.save(out, "JPEG", quality=JPEG_QUALITY)
@@ -169,8 +170,18 @@ def _draw_bars(img: Image.Image, levels: list[float]) -> Image.Image:
 
 @lru_cache(maxsize=None)
 def _font(size: int) -> ImageFont.FreeTypeFont:
-    """Pillow's bundled scalable default font, so no system font path is needed."""
-    return ImageFont.load_default(size=size)
+    """DejaVu Sans Bold shipped inside the package; Pillow's default font if it won't load.
+
+    No system font path is used either way.
+    """
+    try:
+        return ImageFont.truetype(io.BytesIO(_bundled_font_bytes()), size)
+    except OSError:
+        return ImageFont.load_default(size=size)
+
+
+def _bundled_font_bytes() -> bytes:
+    return resources.files("trackprep").joinpath("fonts", FONT_FILE).read_bytes()
 
 
 @lru_cache(maxsize=None)
@@ -190,7 +201,7 @@ def _drawable(text: str, size: int) -> bool:
 
 
 def _text_width(text: str, font: ImageFont.FreeTypeFont) -> int:
-    return font.getbbox(text, anchor="la", stroke_width=STROKE)[2]
+    return font.getbbox(text, anchor="la")[2]
 
 
 def _fit(text: str, font: ImageFont.FreeTypeFont, width: int) -> str:

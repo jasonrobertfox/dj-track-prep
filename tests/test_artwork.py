@@ -3,6 +3,7 @@ import io
 import subprocess
 import sys
 
+import pytest
 from mutagen.id3 import APIC, ID3, PictureType
 from PIL import Image
 
@@ -241,3 +242,43 @@ def test_generated_cover_embeds_and_reads_back(make_mp3, sample_analysis):
     write_tags(path, NAME, ["chill"], 4, 128.0, None, artwork=img)
     assert embedded_art(path) == img
     assert choose_art(path, b"lookup", NAME, sample_analysis, [], 4) == (None, "file")
+
+
+# -- bundled font ------------------------------------------------------------
+
+def test_bundled_font_is_dejavu_sans_bold():
+    assert artwork._font(artwork.ARTIST_SIZE).getname() == ("DejaVu Sans", "Bold")
+
+
+def test_accented_name_draws_both_lines():
+    name = TrackName("Beyoncé", "Déjà Vu", None)
+    assert artwork._drawable(name.artist, artwork.ARTIST_SIZE)
+    assert artwork._drawable(name.title, artwork.TITLE_SIZE)
+    drawn = generate_cover(name, CURVE, ["chill"], 4)
+    assert drawn != generate_cover(TrackName("", "Déjà Vu", None), CURVE, ["chill"], 4)
+    assert drawn != generate_cover(TrackName("Beyoncé", "", None), CURVE, ["chill"], 4)
+
+
+def test_cjk_is_still_undrawable_with_the_bundled_font():
+    assert not artwork._drawable("アーティスト", artwork.ARTIST_SIZE)
+    assert not artwork._drawable("\U0001F525", artwork.TITLE_SIZE)  # emoji
+
+
+@pytest.fixture
+def no_bundled_font(monkeypatch):
+    def _missing():
+        raise FileNotFoundError("gone")
+
+    monkeypatch.setattr(artwork, "_bundled_font_bytes", _missing)
+    artwork._font.cache_clear()
+    artwork._glyph_signature.cache_clear()
+    yield
+    artwork._font.cache_clear()
+    artwork._glyph_signature.cache_clear()
+
+
+def test_falls_back_to_pillow_default_when_bundled_font_is_missing(no_bundled_font):
+    assert artwork._font(artwork.ARTIST_SIZE).getname()[0] != "DejaVu Sans"
+    blank = generate_cover(TrackName("", "Title", None), CURVE, ["chill"], 4)
+    assert generate_cover(TrackName("アーティスト", "Title", None), CURVE, ["chill"], 4) == blank
+    assert generate_cover(TrackName("Artist", "Title", None), CURVE, ["chill"], 4) != blank
