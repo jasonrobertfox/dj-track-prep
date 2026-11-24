@@ -6,7 +6,8 @@ A file is ready once it has been seen at the same size (and modification time) o
 consecutive polls, so a file still being copied in is never handed over half-written. A
 zero-byte file is never ready. A file handed over that is still in `Inbox` afterwards (the
 pipeline could not move it) is not handed over again until its size or modification time
-changes, so a stuck file is not re-attempted on every poll.
+changes, so a stuck file is not re-attempted on every poll. A failed listing or a failed
+stat (a locked file, the Windows drive briefly gone) does not count as the file leaving.
 
 Every regular file directly inside `Inbox` is handed over except hidden files, partial
 downloads and Windows folder clutter. Non-mp3 files are handed over too: the pipeline moves
@@ -46,17 +47,25 @@ class Watcher:
 
     def poll_once(self) -> list[Path]:
         """Look at `Inbox` once and hand over every file that is ready. Returns those files."""
-        current = self._scan()
+        scan = self._scan()
+        if scan is None:  # Inbox could not be read: change nothing, try again next poll
+            return []
+        current, unreadable = scan
         ready = [path for path, sig in current.items()
                  if sig[0] > 0
                  and self._last_seen.get(path) == sig
                  and self._handed.get(path) != sig]
         self._last_seen = current
-        self._handed = {p: sig for p, sig in self._handed.items() if p in current}
+        # Forget a hand-over only once the file is really gone, not when a stat failed.
+        self._handed = {p: sig for p, sig in self._handed.items()
+                        if p in current or p in unreadable}
 
         handed: list[Path] = []
         for path in sorted(ready, key=lambda p: (current[p][1], p.name)):
-            sig = _signature(path)
+            try:
+                sig = _signature(path)
+            except OSError:
+                sig = None
             if sig != current[path]:
                 # Changed while an earlier file was being processed: it starts over and
                 # waits for two stable polls again.
@@ -83,33 +92,44 @@ class Watcher:
         except KeyboardInterrupt:
             log.info("Stopped watching %s", self.inbox)
 
-    def _scan(self) -> dict[Path, _Signature]:
+    def _scan(self) -> tuple[dict[Path, _Signature], set[Path]] | None:
+        """(regular files with their signatures, files whose stat failed), or None when the
+        Inbox listing itself failed."""
         try:
             names = os.listdir(self.inbox)
         except OSError as e:
             if not self._listing_failed:
                 log.warning("Cannot read the Inbox folder %s: %s", self.inbox, e)
                 self._listing_failed = True
-            return {}
+            return None
         if self._listing_failed:
             log.info("Inbox folder %s is readable again", self.inbox)
             self._listing_failed = False
         found: dict[Path, _Signature] = {}
+        unreadable: set[Path] = set()
         for name in names:
             if is_ignored(name):
                 continue
             path = self.inbox / name
-            sig = _signature(path)
+            try:
+                sig = _signature(path)
+            except OSError as e:  # locked or briefly unavailable: not ready, not gone
+                log.debug("%s: cannot stat it this poll: %s", name, e)
+                unreadable.add(path)
+                continue
             if sig is not None:
                 found[path] = sig
-        return found
+        return found, unreadable
 
 
 def _signature(path: Path) -> _Signature | None:
-    """Size and modification time of a regular file, or None if it is not one (or is gone)."""
+    """Size and modification time of a regular file, or None if it is not one or is gone.
+
+    Any other stat failure (a locked file, a drive briefly unavailable) is raised.
+    """
     try:
         st = os.stat(path)
-    except OSError:
+    except FileNotFoundError:
         return None
     if not stat.S_ISREG(st.st_mode):
         return None

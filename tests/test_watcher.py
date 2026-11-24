@@ -285,3 +285,62 @@ def test_run_forever_keeps_going_when_a_poll_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(watcher_module.time, "sleep", fake_sleep)
     w.run_forever()
     assert len(calls) == 2
+
+
+# --- outages do not erase the hand-over record -------------------------------------------
+
+def test_failed_listing_does_not_forget_a_handed_over_file(tmp_path, monkeypatch):
+    seen = []
+    w = Watcher(tmp_path, seen.append)  # on_ready leaves the file in Inbox
+    f = _touch(tmp_path / "a.mp3", 10, mtime=1_000_000)
+    w.poll_once()
+    w.poll_once()
+    assert seen == [f]
+    real_listdir = os.listdir
+
+    def drive_gone(path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(watcher_module.os, "listdir", drive_gone)
+    assert w.poll_once() == []
+    monkeypatch.setattr(watcher_module.os, "listdir", real_listdir)
+    w.poll_once()
+    w.poll_once()
+    assert seen == [f]
+
+
+def test_locked_file_stat_does_not_forget_a_handed_over_file(tmp_path, monkeypatch):
+    seen = []
+    w = Watcher(tmp_path, seen.append)
+    f = _touch(tmp_path / "a.mp3", 10, mtime=1_000_000)
+    w.poll_once()
+    w.poll_once()
+    assert seen == [f]
+    real_stat = os.stat
+
+    def locked(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(f):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(watcher_module.os, "stat", locked)
+    assert w.poll_once() == []
+    monkeypatch.setattr(watcher_module.os, "stat", real_stat)
+    w.poll_once()
+    w.poll_once()
+    assert seen == [f]
+
+
+def test_deleted_file_that_reappears_with_a_new_size_is_handed_over_again(tmp_path):
+    seen = []
+    w = Watcher(tmp_path, seen.append)
+    f = _touch(tmp_path / "a.mp3", 10, mtime=1_000_000)
+    w.poll_once()
+    w.poll_once()
+    f.unlink()
+    w.poll_once()
+    _touch(f, 40, mtime=1_000_000)
+    w.poll_once()
+    assert seen == [f]
+    w.poll_once()
+    assert seen == [f, f]
