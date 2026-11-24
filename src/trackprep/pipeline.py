@@ -3,7 +3,8 @@
 No file is lost on the way: the untouched original is copied to `Originals` first, all work
 happens on a temporary copy, and the inbox file is removed only once the finished file is
 filed and stored. Any failure moves the inbox file to `Needs attention` with a one-line
-reason in `<filename>.txt` beside it; the traceback goes to `trackprep.log`.
+reason in `<filename>.txt` beside it; the traceback goes to the log, which
+`configure_logging` points at `trackprep.log`.
 """
 from __future__ import annotations
 
@@ -16,13 +17,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import soundfile as sf
 
 from trackprep.analysis import analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.cues import pick_cues
-from trackprep.models import Cue, Metadata, TrackName
+from trackprep.models import Analysis, Cue, Metadata, TrackName
 from trackprep.moods import Embedder, MoodModel
 from trackprep.serato import add_to_set_bucket_crate, write_cues
 from trackprep.store import Store
@@ -75,7 +77,6 @@ class Pipeline:
         self.embedder = embedder
         self.mood_model = mood_model
         self.identify = identify
-        _log_to_file(Path(settings.db_path).parent / LOG_FILE_NAME)
 
     def process(self, inbox_file: Path) -> ProcessResult:
         inbox_file = Path(inbox_file)
@@ -120,17 +121,9 @@ class Pipeline:
                        artwork=art if art_source != "file" else None)
             step = "filing into Set Bucket"
             final = self._place(track, name)
-            try:
-                add_to_set_bucket_crate(final, self.settings)
-                step = "saving the track record"
-                track_id = self.store.add_track(file_hash, final, name, analysis)
-                self.store.save_cues(track_id, cues)
-                self.store.save_embedding(track_id, vec)
-                self.store.set_tags(track_id, set(moods), analysis.energy, confirmed=False)
-                self.store.set_art_source(track_id, art_source)
-            except BaseException:
-                final.unlink(missing_ok=True)  # not processed: take it back out of Set Bucket
-                raise
+            self._add_to_crate(final)
+            step = "saving the track record"
+            track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source)
         except _Park as e:
             return self._park(inbox_file, e.reason)
         except Exception:
@@ -174,6 +167,33 @@ class Pipeline:
             log.warning("%s: left cues alone, the file's Serato data cannot be rewritten: %s",
                         track.name, e)
 
+    def _add_to_crate(self, final: Path) -> None:
+        """The file is finished and playable in Set Bucket, so a crate failure is only logged."""
+        try:
+            add_to_set_bucket_crate(final, self.settings)
+        except Exception:
+            log.exception("%s: filed, but could not add it to the Set Bucket crate", final.name)
+
+    def _save(self, file_hash: str, final: Path, name: TrackName, analysis: Analysis,
+              cues: list[Cue], vec: np.ndarray, moods: list[str], art_source: str) -> int:
+        """Store the track; on failure leave no record and take the file out of Set Bucket."""
+        track_id = None
+        try:
+            track_id = self.store.add_track(file_hash, final, name, analysis)
+            self.store.save_cues(track_id, cues)
+            self.store.save_embedding(track_id, vec)
+            self.store.set_tags(track_id, set(moods), analysis.energy, confirmed=False)
+            self.store.set_art_source(track_id, art_source)
+            return track_id
+        except BaseException:
+            if track_id is not None:
+                try:
+                    self.store.delete_track(track_id)
+                except Exception:
+                    log.exception("%s: could not remove the partial track record", final.name)
+            final.unlink(missing_ok=True)  # not processed: take it back out of Set Bucket
+            raise
+
     def _place(self, track: Path, name: TrackName) -> Path:
         """`place_in(Set Bucket)`, retried while the destination is locked."""
         for attempt in range(1, LOCK_ATTEMPTS + 1):
@@ -214,17 +234,20 @@ def _decodes(path: Path) -> bool:
         return False
 
 
-def _log_to_file(path: Path) -> None:
-    """Send the `trackprep` loggers to `path`, replacing a file this module set up before."""
+def configure_logging(settings: Settings) -> None:
+    """Send the `trackprep` loggers, at INFO and above, to `trackprep.log` beside the database.
+
+    Safe to call more than once: a file handler added by an earlier call is replaced.
+    """
+    path = Path(settings.db_path).parent / LOG_FILE_NAME
     logger = logging.getLogger("trackprep")
     for handler in list(logger.handlers):
-        if getattr(handler, "_trackprep_pipeline", False):
+        if getattr(handler, "_trackprep_log_file", False):
             logger.removeHandler(handler)
             handler.close()
     path.parent.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(path, encoding="utf-8", delay=True)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    handler._trackprep_pipeline = True
+    handler._trackprep_log_file = True
     logger.addHandler(handler)
-    if logger.level == logging.NOTSET or logger.level > logging.INFO:
-        logger.setLevel(logging.INFO)
+    logger.setLevel(logging.INFO)

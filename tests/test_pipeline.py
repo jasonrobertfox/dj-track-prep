@@ -19,6 +19,12 @@ def _sidecar(settings, name):
     return (settings.needs_attention / f"{name}.txt").read_text(encoding="utf-8").strip()
 
 
+@pytest.fixture
+def log_file(settings):
+    pipeline_module.configure_logging(settings)
+    return settings.db_path.parent / "trackprep.log"
+
+
 def _log_text(settings):
     return (settings.db_path.parent / "trackprep.log").read_text(encoding="utf-8")
 
@@ -155,7 +161,7 @@ def test_hand_set_cues_survive(pipeline, settings, store, make_mp3):
 
 
 def test_cue_data_we_cannot_rewrite_skips_cues_only(pipeline, settings, store, make_mp3,
-                                                    monkeypatch):
+                                                    monkeypatch, log_file):
     def refuse(*args, **kwargs):
         raise ValueError("Serato Markers2 holds entries that cannot be rewritten safely")
 
@@ -269,7 +275,8 @@ def test_lock_that_clears_on_a_retry_is_fine(pipeline, settings, make_mp3, monke
     assert r.ok and len(calls) == 2 and r.final_path.exists()
 
 
-def test_no_inbox_file_is_ever_lost(pipeline, settings, make_mp3, monkeypatch, work_root):
+def test_no_inbox_file_is_ever_lost(pipeline, settings, make_mp3, monkeypatch, work_root,
+                                    log_file):
     def boom(path, structure):
         raise RuntimeError(f"model crashed on {path}")
 
@@ -299,6 +306,69 @@ def test_failure_after_filing_takes_the_file_back_out(pipeline, settings, store,
     assert not r.ok and r.reason.startswith("Could not process this file: ")
     assert list(settings.set_bucket.iterdir()) == []
     assert (settings.needs_attention / "a - b.mp3").exists()
+
+
+def test_late_store_failure_leaves_no_record_and_a_retry_works(pipeline, settings, store,
+                                                               make_mp3, monkeypatch):
+    src = make_mp3(name="a - b.mp3")
+    data = src.read_bytes()
+
+    def broken(*args, **kwargs):
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr(store, "set_art_source", broken)  # the last write, after add_track
+    first = pipeline.process(_to_inbox(settings, src))
+    assert not first.ok
+    assert store.recent_tracks() == []
+    assert list(settings.set_bucket.iterdir()) == []
+
+    monkeypatch.undo()
+    retry = settings.needs_attention / "a - b.mp3"
+    again = pipeline.process(Path(shutil.move(retry, settings.inbox / retry.name)))
+    assert again.ok and again.final_path == settings.set_bucket / "A - B.mp3"
+    assert again.final_path.exists() and len(store.recent_tracks()) == 1
+    assert store.get_art_source(again.track_id) == "generated"
+    assert (settings.originals / "a - b.mp3").read_bytes() == data
+
+
+def test_crate_failure_does_not_undo_the_track(pipeline, settings, store, make_mp3,
+                                               monkeypatch, log_file):
+    def broken_crate(path, settings):
+        raise OSError("crate file is corrupt")
+
+    monkeypatch.setattr(pipeline_module, "add_to_set_bucket_crate", broken_crate)
+    inbox_file = _to_inbox(settings, make_mp3(name="a - b.mp3"))
+    r = pipeline.process(inbox_file)
+    assert r.ok and r.reason is None
+    assert r.final_path == settings.set_bucket / "A - B.mp3" and r.final_path.exists()
+    assert store.get_track(r.track_id)["path"] == r.final_path
+    assert not inbox_file.exists()
+    assert list(settings.needs_attention.iterdir()) == []
+    log = _log_text(settings)
+    assert "crate file is corrupt" in log and "Traceback" in log
+
+
+# --- logging ---------------------------------------------------------------------------------
+
+def test_pipeline_does_not_touch_logging_config(make_pipeline):
+    import logging
+
+    logger = logging.getLogger("trackprep")
+    before = (list(logger.handlers), logger.level)
+    make_pipeline()
+    assert (list(logger.handlers), logger.level) == before
+
+
+def test_configure_logging_twice_adds_one_handler(settings):
+    import logging
+
+    logger = logging.getLogger("trackprep")
+    pipeline_module.configure_logging(settings)
+    pipeline_module.configure_logging(settings)
+    files = [h for h in logger.handlers if isinstance(h, logging.FileHandler)]
+    assert len(files) == 1
+    assert files[0].baseFilename == str(settings.db_path.parent / "trackprep.log")
+    assert logger.getEffectiveLevel() <= logging.INFO
 
 
 def test_inbox_file_that_will_not_delete_still_counts_as_processed(pipeline, settings, make_mp3,

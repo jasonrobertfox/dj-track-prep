@@ -158,3 +158,31 @@ def test_make_mp3_builds_real_files(make_mp3):
     for kind in ("sine", "clicks", "silence"):
         p = make_mp3(seconds=2, kind=kind, name=f"{kind}.mp3")
         assert abs(mutagen.mp3.MP3(p).info.length - 2) < 0.2
+
+
+def test_delete_track_removes_row_and_dependents(store, tid, sample_analysis):
+    other = store.add_track("h2", Path("b.mp3"), TrackName("C", "D", None), sample_analysis)
+    for t in (tid, other):
+        store.save_cues(t, [Cue(1, 0.5, "Start", "#CCCCCC")])
+        store.save_embedding(t, np.ones(4))
+        store.set_tags(t, {"fresh"}, 6, True)
+        store.set_art_source(t, "generated")
+    vocab = store.vocabulary()
+    store.delete_track(tid)
+    assert store.find_by_hash("h1") is None
+    with pytest.raises(KeyError):
+        store.get_track(tid)
+    assert store.get_cues(tid) == []
+    with pytest.raises(KeyError):
+        store.get_embedding(tid)
+    with pytest.raises(KeyError):
+        store.get_tags(tid)
+    assert store.vocabulary() == vocab
+    assert store.get_tags(other) == ({"fresh"}, 6, True)
+    assert store.get_cues(other) and store.get_art_source(other) == "generated"
+    assert [ex[1] for ex in store.confirmed_examples()] == [{"fresh"}]
+
+
+def test_delete_unknown_track_raises(store):
+    with pytest.raises(KeyError):
+        store.delete_track(999)

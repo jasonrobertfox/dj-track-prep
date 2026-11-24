@@ -106,6 +106,13 @@ class Store:
         row = self._db.execute("SELECT id FROM tracks WHERE file_hash = ?", (file_hash,)).fetchone()
         return None if row is None else row["id"]
 
+    def delete_track(self, track_id: int) -> None:
+        """Remove a track with its cues, embedding, tags and art source. Vocabulary stays."""
+        with self._db:
+            cur = self._db.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
+
     def recent_tracks(self, limit: int = 100) -> list[dict]:
         rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ?", (limit,))
         return [self._row_to_track(r) for r in rows]
