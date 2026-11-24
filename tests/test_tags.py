@@ -795,3 +795,69 @@ def test_write_moods_never_touches_the_gain_steps_frame(make_mp3, version):
     write_moods(p, ["fresh"], 8, artwork=_jpeg())
     after = ID3(p, translate=False)["TXXX:TRACKPREP_GAIN_STEPS"]
     assert after == before and after.text == ["-2"]
+
+
+# --- ReplayGain values follow the gain shift -------------------------------------------------
+
+_RG = {
+    "REPLAYGAIN_TRACK_GAIN": "-6.50 dB",
+    "replaygain_album_gain": "-7.25 dB",  # descriptions match whatever their case
+    "REPLAYGAIN_TRACK_PEAK": "0.988525",
+    "REPLAYGAIN_ALBUM_PEAK": "1.000000",
+}
+
+
+def _with_replaygain(make_mp3, values=None):
+    p = make_mp3()
+    _add(p, *[TXXX(encoding=3, desc=d, text=[v]) for d, v in (values or _RG).items()])
+    return p
+
+
+def _rg(path):
+    return {f.desc: f.text[0] for f in ID3(path).getall("TXXX") if f.desc != "TRACKPREP_GAIN_STEPS"}
+
+
+def _number(text):
+    return float(text.split()[0])
+
+
+def test_replaygain_follows_the_gain_shift(make_mp3):
+    p = _with_replaygain(make_mp3)
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-4)
+    rg = _rg(p)
+    assert rg["REPLAYGAIN_TRACK_GAIN"] == "-0.50 dB"  # raised by 6.00 dB
+    assert rg["replaygain_album_gain"] == "-1.25 dB"
+    assert _number(rg["REPLAYGAIN_TRACK_PEAK"]) == pytest.approx(0.988525 / 2, rel=0.003)
+    assert _number(rg["REPLAYGAIN_ALBUM_PEAK"]) == pytest.approx(0.5, rel=0.003)
+    assert rg["REPLAYGAIN_ALBUM_PEAK"] == f"{10 ** (-6 / 20):.6f}"
+    assert len(rg["REPLAYGAIN_TRACK_PEAK"].split(".")[1]) == 6
+
+
+def test_a_replaygain_gain_that_goes_positive_keeps_its_style(make_mp3):
+    p = _with_replaygain(make_mp3, {"REPLAYGAIN_TRACK_GAIN": "-2.00 dB"})
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-4)
+    assert _rg(p)["REPLAYGAIN_TRACK_GAIN"] == "+4.00 dB"
+
+
+def test_an_unparseable_replaygain_value_is_left_alone(make_mp3, caplog):
+    p = _with_replaygain(make_mp3, {**_RG, "REPLAYGAIN_TRACK_GAIN": "loud-ish",
+                                    "REPLAYGAIN_TRACK_PEAK": "n/a"})
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-4)
+    rg = _rg(p)
+    assert rg["REPLAYGAIN_TRACK_GAIN"] == "loud-ish"
+    assert rg["REPLAYGAIN_TRACK_PEAK"] == "n/a"
+    assert rg["replaygain_album_gain"] == "-1.25 dB"  # the readable ones still change
+    assert "REPLAYGAIN_TRACK_GAIN" in caplog.text and "REPLAYGAIN_TRACK_PEAK" in caplog.text
+
+
+@pytest.mark.parametrize("gain_steps", [None, 0])
+def test_replaygain_is_unchanged_without_a_gain_shift(make_mp3, gain_steps):
+    p = _with_replaygain(make_mp3)
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=gain_steps)
+    assert _rg(p) == _RG
+
+
+def test_write_moods_leaves_replaygain_unchanged(make_mp3):
+    p = _with_replaygain(make_mp3)
+    write_moods(p, ["fresh"], 8)
+    assert _rg(p) == _RG

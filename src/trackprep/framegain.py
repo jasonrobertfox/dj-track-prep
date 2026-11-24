@@ -10,6 +10,11 @@ any ID3v2 tag in front, trailing ID3v1, APEv2 or Lyrics3 data, and any junk betw
 stay byte for byte as they were. The whole file is parsed and every edit collected before
 anything is written; a file this module cannot fully read raises FrameGainError and is
 left untouched.
+
+The Xing/Info frame's LAME header (its ReplayGain and peak fields, its music CRC and its own
+CRC) is left as it is, as the standard lossless-gain tools leave it: that frame's side
+information is all zero, so it is never changed. ReplayGain tag frames are corrected by
+`tags.write_tags` instead.
 """
 from __future__ import annotations
 

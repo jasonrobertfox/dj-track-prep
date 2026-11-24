@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -27,6 +28,12 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _SUFFIX = ".mp3"
 # TXXX frame holding the total volume-leveling shift from the original audio, in 1.5 dB steps.
 GAIN_STEPS_DESC = "TRACKPREP_GAIN_STEPS"
+
+# ReplayGain frames another player may apply on top of the level in the audio itself.
+_RG_GAINS = ("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN")
+_RG_PEAKS = ("REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_PEAK")
+_LEADING_NUMBER = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+))(.*)$", re.DOTALL)
+_STEP_DB = 1.5  # one global_gain step, as in loudness.STEP_DB
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +65,8 @@ def write_tags(
     `artwork` set to None, and a `bpm` of 0 or less, leave whatever the file already has.
     An empty `moods` list removes the genre frame. Artwork bytes become the single
     front-cover picture. A nonzero `gain_steps` (the volume-leveling shift just applied) is
-    added to the total in the TXXX:TRACKPREP_GAIN_STEPS frame; None or 0 leaves it alone.
+    added to the total in the TXXX:TRACKPREP_GAIN_STEPS frame, and any ReplayGain values in
+    the file are corrected for it; None or 0 leaves both alone.
     """
     try:
         tags = ID3(path)
@@ -79,6 +87,7 @@ def write_tags(
         total = _recorded_gain_steps(tags) + gain_steps
         tags.setall(f"TXXX:{GAIN_STEPS_DESC}",
                     [TXXX(encoding=_UTF8, desc=GAIN_STEPS_DESC, text=[str(total)])])
+        _correct_replaygain(tags, gain_steps, Path(path).name)
 
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=4))
 
@@ -90,6 +99,38 @@ def _recorded_gain_steps(tags: ID3) -> int:
         return int(str(frame.text[0]).strip())
     except (AttributeError, IndexError, ValueError):
         return 0
+
+
+def _correct_replaygain(tags: ID3, gain_steps: int, name: str) -> None:
+    """Correct the file's ReplayGain TXXX frames for audio shifted by `gain_steps`, as the
+    standard lossless-gain tools do, so a player that applies them does not correct twice.
+
+    A gain (`REPLAYGAIN_TRACK_GAIN`, `REPLAYGAIN_ALBUM_GAIN`) loses the dB added; a peak
+    (`REPLAYGAIN_TRACK_PEAK`, `REPLAYGAIN_ALBUM_PEAK`) is scaled by the same amount.
+    Descriptions match whatever their case. A gain is written with a sign and two decimals,
+    a peak with six, each keeping any text after its number (such as " dB"). A value whose
+    leading number cannot be read is left exactly as it was, with one log line.
+
+    The LAME header in the first audio frame also holds ReplayGain and peak fields, guarded
+    by its own CRC. Those are left alone, as the standard tools leave them: players read the
+    tag frames, and rewriting that header would mean recomputing its CRC.
+    """
+    shift_db = gain_steps * _STEP_DB
+    for frame in tags.getall("TXXX"):
+        kind = frame.desc.upper()
+        if kind not in _RG_GAINS and kind not in _RG_PEAKS:
+            continue
+        match = _LEADING_NUMBER.match(str(frame.text[0])) if frame.text else None
+        if match is None:
+            log.warning("%s: left %s alone, its value %r is not a number", name, frame.desc,
+                        str(frame.text[0]) if frame.text else "")
+            continue
+        value, rest = float(match.group(1)), match.group(2)
+        if kind in _RG_GAINS:
+            new = round(value - shift_db, 2) + 0.0  # + 0.0 turns -0.0 into 0.0
+            frame.text = [f"{new:+.2f}{rest}"] + list(frame.text[1:])
+        else:
+            frame.text = [f"{value * 10 ** (shift_db / 20):.6f}{rest}"] + list(frame.text[1:])
 
 
 def write_moods(path: Path, moods: list[str], energy: int, artwork: bytes | None = None) -> None:
