@@ -203,10 +203,11 @@ def _save_atomically(mp3: MP3, path: Path, v2_version: int) -> None:
     """Save the tags so the file on disk is either the old one or the new one, never half.
 
     mutagen rewrites in place and may shift the whole audio payload, so the tags are saved into
-    a copy beside the target, flushed to disk, then swapped in with os.replace. The copy's name
-    does not end in .mp3, so folder watchers and DJ software ignore it.
+    a copy beside the target, flushed to disk, then swapped in with os.replace. The copy has a
+    short fixed hidden name not ending in .mp3: folder watchers and DJ software ignore it, and it
+    fits beside a track whose own name is already at the filename length limit.
     """
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".trackprep-tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".trackprep-", suffix=".tmp")
     os.close(fd)
     tmp = Path(tmp_name)
     try:

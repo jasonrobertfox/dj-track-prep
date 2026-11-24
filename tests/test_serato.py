@@ -340,8 +340,20 @@ def test_temp_file_is_beside_target_and_not_named_mp3(make_mp3, monkeypatch):
     write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
     [(src, dst)] = seen
     assert dst == p and src.parent == p.parent
-    assert not src.name.lower().endswith(".mp3")
+    assert src.name.startswith(".trackprep-") and src.name.endswith(".tmp")
+    assert p.name not in src.name  # fixed short name, so long track names still fit
     assert sorted(q.name for q in p.parent.iterdir()) == [p.name]
+
+
+def test_cues_write_into_file_with_name_at_length_cap(make_mp3):
+    from trackprep.titles import MAX_FILENAME_UNITS
+
+    name = "a" * (MAX_FILENAME_UNITS - len(".mp3")) + ".mp3"
+    p = make_mp3(seconds=10, name=name)
+    assert len(p.name) == MAX_FILENAME_UNITS
+    assert write_cues(p, [Cue(1, 1.0, "x", "#CC0000")]) is True
+    assert read_cues(p) == [Cue(1, 1.0, "x", "#CC0000")]
+    assert [q.name for q in p.parent.iterdir()] == [name]
 
 
 # --- golden bytes (independent of serato-tools' encoder) ------------------------
