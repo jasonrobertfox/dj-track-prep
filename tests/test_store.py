@@ -1,0 +1,132 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from trackprep.models import Cue, TrackName
+from trackprep.store import Store
+
+
+@pytest.fixture
+def store(settings):
+    return Store(settings.db_path)
+
+
+@pytest.fixture
+def tid(store, sample_analysis):
+    return store.add_track("h1", Path("a.mp3"), TrackName("A", "B", None), sample_analysis)
+
+
+def test_default_vocabulary_is_the_seven_words(settings):
+    assert Store(settings.db_path).vocabulary() == [
+        "dirty", "filthy", "chill", "cool down", "exotic", "erotic", "fresh"]
+
+
+def test_cues_round_trip(settings, sample_analysis):
+    s = Store(settings.db_path)
+    tid = s.add_track("h1", Path("a.mp3"), TrackName("A", "B", None), sample_analysis)
+    cues = [Cue(1, 0.5, "Start", "#CCCCCC"), Cue(8, 200.0, "End", "#8800CC")]
+    s.save_cues(tid, cues)
+    assert s.get_cues(tid) == cues
+
+
+def test_save_cues_replaces_previous(store, tid):
+    store.save_cues(tid, [Cue(1, 0.5, "Start", "#CCCCCC")])
+    store.save_cues(tid, [Cue(2, 9.0, "Drop", "#CC0000")])
+    assert store.get_cues(tid) == [Cue(2, 9.0, "Drop", "#CC0000")]
+
+
+def test_rename_word_carries_existing_tags(store, tid):
+    store.set_tags(tid, {"fresh"}, 6, True)
+    store.rename_word("fresh", "crisp")
+    assert store.get_tags(tid)[0] == {"crisp"}
+    assert "crisp" in store.vocabulary() and "fresh" not in store.vocabulary()
+
+
+def test_unconfirmed_tracks_are_not_examples(store, tid):
+    store.save_embedding(tid, np.ones(4, dtype=np.float32))
+    store.set_tags(tid, {"chill"}, 3, confirmed=False)
+    assert store.confirmed_examples() == []
+
+
+def test_confirmed_tracks_are_examples(store, tid):
+    vec = np.arange(4, dtype=np.float32)
+    store.save_embedding(tid, vec)
+    store.set_tags(tid, {"chill", "fresh"}, 3, confirmed=True)
+    [(got_vec, words)] = store.confirmed_examples()
+    np.testing.assert_array_equal(got_vec, vec)
+    assert words == {"chill", "fresh"}
+
+
+def test_track_round_trip_and_hash_lookup(store, tid, sample_analysis):
+    assert store.find_by_hash("h1") == tid
+    assert store.find_by_hash("nope") is None
+    t = store.get_track(tid)
+    assert t["id"] == tid
+    assert t["file_hash"] == "h1"
+    assert t["path"] == Path("a.mp3")
+    assert t["name"] == TrackName("A", "B", None)
+    assert t["analysis"] == sample_analysis
+
+
+def test_recent_tracks_newest_first_and_limited(store, sample_analysis):
+    ids = [store.add_track(f"h{i}", Path(f"{i}.mp3"), TrackName("A", str(i), None),
+                           sample_analysis) for i in range(3)]
+    assert [t["id"] for t in store.recent_tracks()] == ids[::-1]
+    assert [t["id"] for t in store.recent_tracks(limit=2)] == ids[:0:-1]
+
+
+def test_embedding_round_trip_is_float32(store, tid):
+    store.save_embedding(tid, np.array([0.25, -1.5, 3.0], dtype=np.float64))
+    got = store.get_embedding(tid)
+    assert got.dtype == np.float32
+    np.testing.assert_array_equal(got, np.array([0.25, -1.5, 3.0], dtype=np.float32))
+
+
+def test_tags_round_trip(store, tid):
+    store.set_tags(tid, {"dirty", "filthy"}, 9, True)
+    assert store.get_tags(tid) == ({"dirty", "filthy"}, 9, True)
+    store.set_tags(tid, {"chill"}, 2, False)
+    assert store.get_tags(tid) == ({"chill"}, 2, False)
+
+
+def test_unknown_tag_word_is_rejected(store, tid):
+    with pytest.raises(ValueError):
+        store.set_tags(tid, {"spicy"}, 5, True)
+
+
+def test_vocabulary_edits_keep_insertion_order(store, tid):
+    store.add_word("spicy")
+    store.remove_word("erotic")
+    assert store.vocabulary() == [
+        "dirty", "filthy", "chill", "cool down", "exotic", "fresh", "spicy"]
+
+
+def test_remove_word_drops_it_from_tags(store, tid):
+    store.set_tags(tid, {"chill", "fresh"}, 4, True)
+    store.remove_word("chill")
+    assert store.get_tags(tid)[0] == {"fresh"}
+
+
+def test_rename_to_existing_word_is_rejected(store):
+    with pytest.raises(ValueError):
+        store.rename_word("fresh", "chill")
+
+
+def test_vocabulary_survives_reopen(settings):
+    Store(settings.db_path).remove_word("dirty")
+    assert "dirty" not in Store(settings.db_path).vocabulary()
+
+
+def test_art_source_round_trip(store, tid):
+    store.set_art_source(tid, "lookup")
+    assert store.get_art_source(tid) == "lookup"
+    with pytest.raises(ValueError):
+        store.set_art_source(tid, "painted")
+
+
+def test_make_mp3_builds_real_files(make_mp3):
+    import mutagen.mp3
+    for kind in ("sine", "clicks", "silence"):
+        p = make_mp3(seconds=2, kind=kind, name=f"{kind}.mp3")
+        assert abs(mutagen.mp3.MP3(p).info.length - 2) < 0.2

@@ -1,0 +1,51 @@
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from trackprep.config import Settings
+from trackprep.models import Analysis, Section
+
+_SOURCES = {
+    "sine": "sine=frequency=440:sample_rate=44100",
+    # 2 ms 1 kHz blips every half second (120 BPM) on silence.
+    "clicks": "aevalsrc='if(lt(mod(t,0.5),0.002),sin(2*PI*1000*t),0)':s=44100",
+    "silence": "anullsrc=r=44100:cl=mono",
+}
+
+
+@pytest.fixture
+def make_mp3(tmp_path):
+    """Build a real mp3 with ffmpeg. Returns a factory: make_mp3(seconds, kind, name)."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not on PATH")
+
+    def _make(seconds: float = 30, kind: str = "sine", name: str = "x.mp3") -> Path:
+        if kind not in _SOURCES:
+            raise ValueError(f"unknown kind {kind!r}")
+        out = tmp_path / name
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", _SOURCES[kind], "-t", str(seconds),
+             "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", str(out)],
+            check=True,
+        )
+        return out
+
+    return _make
+
+
+@pytest.fixture
+def settings(tmp_path) -> Settings:
+    return Settings(root=tmp_path / "TrackPrep", db_path=tmp_path / "db" / "trackprep.db")
+
+
+@pytest.fixture
+def sample_analysis() -> Analysis:
+    return Analysis(
+        duration=240.0, bpm=128.0, key="8A",
+        beats=[0.5, 0.97, 1.44], downbeats=[0.5],
+        sections=[Section(0.0, 30.0, "intro"), Section(30.0, 240.0, "drop")],
+        energy=7,
+    )
