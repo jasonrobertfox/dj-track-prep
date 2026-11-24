@@ -128,8 +128,9 @@ class _Header:
         return 144000 * self.bitrate // self.sample_rate + self.padding
 
     def same_stream(self, other: _Header) -> bool:
-        return (self.layer, self.version, self.sample_rate) == (
-            other.layer, other.version, other.sample_rate)
+        """Same layer, version, sample rate and channel count."""
+        return (self.layer, self.version, self.sample_rate, self.mono) == (
+            other.layer, other.version, other.sample_rate, other.mono)
 
 
 def _has_sync(data: bytes, pos: int) -> bool:
@@ -207,7 +208,8 @@ def _audio_start(data: bytes) -> int:
 
 
 def _audio_end(data: bytes, start: int) -> int:
-    """Where the audio stops: before any trailing ID3v1, APEv2 or Lyrics3 v2 tags."""
+    """Where the audio stops: before any trailing ID3v1, APEv2, Lyrics3 (v1 or v2) or
+    appended ID3v2 tags, in any order. Their bytes are never scanned for frames."""
     end = len(data)
     while True:
         if end - 128 >= start and data[end - 128:end - 125] == b"TAG":
@@ -228,17 +230,59 @@ def _audio_end(data: bytes, start: int) -> int:
                 if end - total >= start and data[end - total:end - total + 11] == b"LYRICSBEGIN":
                     end -= total
                     continue
+        if end - 20 >= start and data[end - 9:end] == b"LYRICSEND":
+            # Lyrics3 v1: LYRICSBEGIN, at most 5100 bytes of lyrics, LYRICSEND.
+            begin = data.rfind(b"LYRICSBEGIN", max(start, end - 9 - 5100 - 11), end - 9)
+            if begin >= 0:
+                end = begin
+                continue
+        if end - 20 >= start and data[end - 10:end - 7] == b"3DI":
+            # An ID3v2 tag appended at the end, found by its footer: "3DI", version 2,
+            # flags 1, syncsafe size 4 (the tag body, without header or footer).
+            size_bytes = data[end - 4:end]
+            if not any(b & 0x80 for b in size_bytes):
+                size = ((size_bytes[0] << 21) | (size_bytes[1] << 14) | (size_bytes[2] << 7)
+                        | size_bytes[3])
+                total = 10 + size + 10
+                if end - total >= start and data[end - total:end - total + 3] == b"ID3":
+                    end -= total
+                    continue
         return end
 
 
-def _chains(data: bytes, pos: int, header: _Header, end: int) -> bool:
-    """True when the frame at `pos` ends exactly at `end` or right where another frame of
-    the same stream starts: the check that tells a real frame from a chance sync pattern."""
+# A frame found by searching (before the first frame, or after junk) must be followed by
+# this many frames of the same stream, or run exactly to the end of the audio in fewer. One
+# following frame was not enough: random bytes with planted sync patterns passed it often.
+_CHAIN_FRAMES = 3
+
+
+def _chains(data: bytes, pos: int, header: _Header, end: int, alone_ok: bool) -> bool:
+    """True when the frame at `pos` is followed by `_CHAIN_FRAMES` frames of the same
+    stream, back to back, or the chain ends exactly at `end` first: the check that tells a
+    real frame from a chance sync pattern.
+
+    A frame that alone runs exactly to `end` counts only when `alone_ok` (no stream found
+    yet: a file of a single frame). After a gap in a stream it does not: one chance sync
+    pattern whose length happens to land on the end would otherwise be edited.
+    """
+    current = header
+    for following in range(_CHAIN_FRAMES):
+        pos += current.length
+        if pos == end:
+            return following > 0 or alone_ok
+        nxt = _read_header(data, pos, end)
+        if nxt is None or nxt.bitrate == 0 or not nxt.same_stream(header):
+            return False
+        current = nxt
+    return True
+
+
+def _continues(data: bytes, pos: int, header: _Header, end: int) -> bool:
+    """True when the frame at `pos` reaches or passes `end` (the last frame, perhaps cut
+    short) or a sync pattern follows it. A sync that is not a readable frame of the same
+    stream is then refused on the next pass, so damage is never mistaken for a gap."""
     following = pos + header.length
-    if following == end:
-        return True
-    nxt = _read_header(data, following, end)
-    return nxt is not None and nxt.bitrate != 0 and nxt.same_stream(header)
+    return following >= end or _has_sync(data, following)
 
 
 def _frames(data: bytes) -> list[_Frame]:
@@ -259,7 +303,15 @@ def _frames(data: bytes) -> list[_Frame]:
                 raise FrameGainError(f"free-format frame at byte {pos}")
             if not header.same_stream(stream):
                 raise FrameGainError(f"the stream changes format at byte {pos}")
-        elif header is None or header.bitrate == 0 or not _chains(data, pos, header, end):
+            if not _continues(data, pos, header, end):
+                # A same-stream header followed by neither a frame nor the end: a real last
+                # frame before unknown trailing data, or a chance pattern in junk. Either
+                # way it is not edited; the search below looks for any frames after it.
+                pos += 1
+                expect_frame = False
+                continue
+        elif (header is None or header.bitrate == 0
+              or not _chains(data, pos, header, end, alone_ok=stream is None)):
             pos += 1  # junk (or before the first frame): look further
             expect_frame = False
             continue

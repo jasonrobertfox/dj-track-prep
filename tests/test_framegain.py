@@ -260,16 +260,88 @@ def test_junk_between_frames_is_left_alone_and_frames_after_it_still_change(make
     junk = b"junk between frames \xff\x00\xff\xfb" + bytes(range(40))
     p.write_bytes(d0[:cut] + junk + d0[cut:])
     gains_before = global_gains(p)
-    assert len(gains_before) == len(frames)
+    # The frame just before the junk is not edited: where a frame is followed by neither
+    # a frame nor the end, it cannot be told from a chance pattern, so it is left alone.
+    assert len(gains_before) == len(frames) - 1
 
     apply_gain(p, -2)
 
     d1 = p.read_bytes()
     assert d1[cut:cut + len(junk)] == junk
+    i, n = frames[len(frames) // 2 - 1]
+    assert d1[i:i + n] == d0[i:i + n]
     after = global_gains(p)
-    assert len(after) == len(frames)
+    assert len(after) == len(frames) - 1
     last_before, last_after = gains_before[-1], after[-1]
     assert [b - a for a, b in zip(last_before, last_after)] == [-2] * len(last_before)
+
+
+def _random_tail(seed: int, header: bytes, size: int = 100_000, plants: int = 1000) -> bytes:
+    """Random bytes with planted sync patterns: `FF FB` pairs, half of them followed by the
+    rest of a real header from the stream, so they look like frames of the same stream."""
+    rng = np.random.default_rng(seed)
+    tail = bytearray(rng.integers(0, 256, size, dtype=np.uint8).tobytes())
+    for n, at in enumerate(rng.integers(0, size - 4, plants)):
+        tail[at:at + 2] = b"\xff\xfb"
+        if n % 2:
+            tail[at + 2:at + 4] = header[2:4]
+    return bytes(tail)
+
+
+def test_random_junk_after_the_audio_is_refused_or_left_byte_identical(make_encoded):
+    # The review's probe: a real file, then random bytes full of frame-like patterns.
+    p = make_encoded("cbr_stereo_44k")
+    d0 = p.read_bytes()
+    i, _ = _frames(d0)[5]
+    header = d0[i:i + 4]
+    edited = []
+    for seed in range(40):
+        tail = _random_tail(seed, header)
+        p.write_bytes(d0 + tail)
+        try:
+            apply_gain(p, -2)
+        except FrameGainError:
+            assert p.read_bytes() == d0 + tail
+            continue
+        if p.read_bytes()[len(d0):] != tail:
+            edited.append(seed)
+    assert edited == []
+
+
+def _frame_like_bytes(d0: bytes) -> bytes:
+    """Six consecutive real frames: bytes that chain like audio wherever they are copied."""
+    frames = _frames(d0)
+    return d0[frames[5][0]:frames[11][0]]
+
+
+def _syncsafe(n: int) -> bytes:
+    return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+
+
+def test_an_id3v2_tag_appended_at_the_end_is_left_byte_identical(make_encoded):
+    p = make_encoded("cbr_stereo_44k")
+    d0 = p.read_bytes()
+    picture = b"\xff\xd8\xff\xe0" + _frame_like_bytes(d0) + b"\xff\xd9"
+    apic = b"\x00image/jpeg\x00\x03\x00" + picture
+    body = b"APIC" + _syncsafe(len(apic)) + b"\x00\x00" + apic
+    size = _syncsafe(len(body))
+    tag = b"ID3\x04\x00\x10" + size + body + b"3DI\x04\x00\x10" + size  # footer flag set
+    p.write_bytes(d0 + tag)
+    assert apply_gain(p, -2) > 0
+    after = p.read_bytes()
+    assert after[len(d0):] == tag
+    assert len(global_gains(p)) == len(_frames(d0))
+
+
+def test_a_lyrics3_v1_block_is_left_byte_identical(make_encoded):
+    p = make_encoded("cbr_stereo_44k")
+    d0 = p.read_bytes()
+    lyrics = b"LYRICSBEGIN" + b"words " + _frame_like_bytes(d0) + b"LYRICSEND"
+    id3v1 = b"TAG" + bytes(125)
+    p.write_bytes(d0 + lyrics + id3v1)
+    assert apply_gain(p, -2) > 0
+    assert p.read_bytes()[len(d0):] == lyrics + id3v1
+    assert len(global_gains(p)) == len(_frames(d0))
 
 
 def test_zero_gain_fields_stay_zero(make_mp3):
