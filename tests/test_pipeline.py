@@ -621,3 +621,39 @@ def test_a_track_serato_has_analyzed_is_filed_with_its_audio_untouched(
     assert store.get_track(r.track_id)["gain_steps"] == 0
     assert "TXXX:TRACKPREP_GAIN_STEPS" not in ID3(r.final_path)
     assert "not leveled: Already analyzed by Serato" in _log_text(settings)
+
+
+def test_a_working_copy_that_cannot_be_restored_parks_the_track(pipeline, settings, store,
+                                                                make_tone, monkeypatch,
+                                                                log_file):
+    from trackprep.framegain import apply_gain
+
+    def changes_then_fails(path, *args, **kwargs):
+        apply_gain(path, -6)
+        raise RuntimeError("could not put the backup back")
+
+    real_copyfile = shutil.copyfile
+    copies_into_work = []
+
+    def copyfile(src, dst, *args, **kwargs):
+        if Path(dst).parent.name.startswith("trackprep-") and Path(dst).name == "a - b.mp3":
+            copies_into_work.append(dst)
+            if len(copies_into_work) > 1:  # the restore after leveling: it comes out wrong
+                Path(dst).write_bytes(b"not the track")
+                return dst
+        return real_copyfile(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline_module, "level", changes_then_fails)
+    monkeypatch.setattr(pipeline_module.shutil, "copyfile", copyfile)
+    src = _loud(make_tone)
+    data = src.read_bytes()
+    r = pipeline.process(_to_inbox(settings, src))
+    assert not r.ok
+    assert r.reason == "Could not process this file: volume leveling failed"
+    assert _sidecar(settings, "a - b.mp3") == r.reason
+    assert (settings.needs_attention / "a - b.mp3").read_bytes() == data  # not lost
+    assert (settings.originals / "a - b.mp3").read_bytes() == data
+    assert list(settings.set_bucket.iterdir()) == []
+    assert store.recent_tracks() == []
+    assert len(copies_into_work) == 2
+    assert "working copy could not be restored" in _log_text(settings)

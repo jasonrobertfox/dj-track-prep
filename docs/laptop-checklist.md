@@ -62,6 +62,8 @@ next to it in your Music folder, outside the tool's own folders.
   Pass: the dump lists frames Serato added (such as `Serato Analysis` or `Serato Overview`),
   which shows Serato saved the file, and read_cues still lists C1 to C8 at 0:05, 0:30, 1:00,
   1:30, 2:00, 2:30, 3:00 and ten seconds before the end.
+  Also: note whether the dump lists a frame described exactly `Serato Autotags`. The tool
+  uses that frame to recognize a track Serato has already analyzed and leave its level alone.
   If cues 5 to 8 are gone: note it. Pads 5 to 8 can be put back later with
   `trackprep rewrite-cues` (README, "Moving to an 8-pad controller"); also do 6.
   If no Serato frames were added: Serato did not save; load the copy again, let it analyze,
