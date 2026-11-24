@@ -142,3 +142,55 @@ class FakeStructure:
 @pytest.fixture
 def fake_structure() -> FakeStructure:
     return FakeStructure()
+
+
+class FakeEmbedder:
+    """An Embedder whose text vectors are one-hot: one axis per prompted word, one for "music".
+
+    Two spare axes, "x" and "y", sit at right angles to every prompt, so audio near them
+    has no first guess at all.
+    """
+
+    def __init__(self, prompts: dict[str, str]) -> None:
+        import numpy as np
+
+        self._np = np
+        self.axes = list(prompts) + ["music", "x", "y"]
+        self._word_for_prompt = {text: word for word, text in prompts.items()}
+        self._word_for_prompt["music"] = "music"
+        self.text_calls: list[str] = []
+
+    def axis(self, name: str):
+        v = self._np.zeros(len(self.axes), dtype=self._np.float32)
+        v[self.axes.index(name)] = 1.0
+        return v
+
+    def mix(self, weights: dict[str, float]):
+        v = sum(w * self.axis(name) for name, w in weights.items())
+        return (v / self._np.linalg.norm(v)).astype(self._np.float32)
+
+    def vec_near(self, name: str):
+        return self.axis(name)
+
+    def vec_between(self, a: str, b: str, lean: float):
+        """Unit vector `lean` of the way from `a` towards `b`."""
+        return self.mix({a: 1.0 - lean, b: lean})
+
+    def audio(self, path: Path):
+        return self.vec_near(Path(path).stem)
+
+    def text(self, prompt: str):
+        self.text_calls.append(prompt)
+        return self.axis(self._word_for_prompt[prompt])
+
+
+@pytest.fixture
+def prompts() -> dict[str, str]:
+    from trackprep.config import DEFAULT_MOOD_PROMPTS
+
+    return dict(DEFAULT_MOOD_PROMPTS)
+
+
+@pytest.fixture
+def fake_embedder(prompts) -> FakeEmbedder:
+    return FakeEmbedder(prompts)

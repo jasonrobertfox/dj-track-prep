@@ -101,10 +101,17 @@ def test_embedding_round_trip_is_float32(store, tid):
 
 
 def test_tags_round_trip(store, tid):
-    store.set_tags(tid, {"dirty", "filthy"}, 9, True)
-    assert store.get_tags(tid) == ({"dirty", "filthy"}, 9, True)
+    store.set_tags(tid, {"dirty", "exotic"}, 9, True)
+    assert store.get_tags(tid) == ({"dirty", "exotic"}, 9, True)
     store.set_tags(tid, {"chill"}, 2, False)
     assert store.get_tags(tid) == ({"chill"}, 2, False)
+
+
+def test_dirty_and_filthy_together_are_rejected(store, tid):
+    store.set_tags(tid, {"chill"}, 2, True)
+    with pytest.raises(ValueError, match="dirty.*filthy"):
+        store.set_tags(tid, {"dirty", "filthy", "fresh"}, 9, True)
+    assert store.get_tags(tid) == ({"chill"}, 2, True)
 
 
 def test_unknown_tag_word_is_rejected(store, tid):

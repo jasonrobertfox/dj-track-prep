@@ -146,6 +146,8 @@ class Store:
         unknown = set(words) - ids.keys()
         if unknown:
             raise ValueError(f"not in vocabulary: {sorted(unknown)}")
+        if {"dirty", "filthy"} <= set(words):
+            raise ValueError("dirty and filthy are one scale: a track gets one or neither")
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO tags VALUES (?, ?, ?)",
                              (track_id, energy, int(confirmed)))

@@ -1,0 +1,289 @@
+import importlib.util
+import sys
+
+import numpy as np
+import pytest
+
+from trackprep.moods import (
+    CLAP_MODEL,
+    ClapEmbedder,
+    MoodModel,
+    apply_grit_rule,
+    clap_windows,
+    first_guess,
+)
+from trackprep.store import Store
+from trackprep.models import TrackName
+
+VOCAB = ["dirty", "filthy", "chill", "cool down", "exotic", "erotic", "fresh"]
+
+
+def _noisy(vec, rng, noise=0.05):
+    return (vec + rng.normal(0.0, noise, vec.shape)).astype(np.float32)
+
+
+def _examples(emb, word, n_with, n_without, with_near="x", without_near="y", seed=0):
+    """`n_with` tracks tagged {word} near `with_near`, `n_without` untagged near `without_near`."""
+    rng = np.random.default_rng(seed)
+    base_with = emb.vec_near(with_near) if isinstance(with_near, str) else with_near
+    base_without = emb.vec_near(without_near) if isinstance(without_near, str) else without_near
+    return ([(_noisy(base_with, rng), {word}) for _ in range(n_with)]
+            + [(_noisy(base_without, rng), set()) for _ in range(n_without)])
+
+
+# -- first guess ------------------------------------------------------------------
+
+
+def test_first_guess_picks_the_closest_word(fake_embedder, prompts):
+    assert first_guess(fake_embedder.vec_near("chill"), fake_embedder, prompts) == {"chill"}
+
+
+def test_first_guess_returns_nothing_for_neutral_audio(fake_embedder, prompts):
+    assert first_guess(fake_embedder.vec_near("music"), fake_embedder, prompts) == set()
+
+
+def test_first_guess_returns_nothing_for_audio_unlike_every_prompt(fake_embedder, prompts):
+    # Every similarity is 0, so all 8 softmax entries are 1/8, under 0.20.
+    assert first_guess(fake_embedder.vec_near("x"), fake_embedder, prompts) == set()
+
+
+def test_first_guess_keeps_every_word_at_or_above_point_two(fake_embedder, prompts):
+    vec = fake_embedder.mix({"chill": 1.0, "fresh": 1.0})
+    assert first_guess(vec, fake_embedder, prompts) == {"chill", "fresh"}
+
+
+def test_at_most_three_words(fake_embedder, prompts):
+    # Four nearly equal words, each near 0.25: all clear 0.20, the weakest is cut.
+    vec = fake_embedder.mix({"chill": 1.0, "fresh": 0.995, "erotic": 0.99, "cool down": 0.985})
+    assert first_guess(vec, fake_embedder, prompts) == {"chill", "fresh", "erotic"}
+
+
+def test_first_guess_normalizes_the_audio_vector(fake_embedder, prompts):
+    assert first_guess(7.5 * fake_embedder.vec_near("chill"), fake_embedder, prompts) == {"chill"}
+
+
+def test_first_guess_with_no_prompts_is_empty(fake_embedder):
+    assert first_guess(fake_embedder.vec_near("chill"), fake_embedder, {}) == set()
+
+
+# -- dirty / filthy ---------------------------------------------------------------
+
+
+def test_dirty_and_filthy_never_both(fake_embedder, prompts):
+    words = MoodModel().predict(fake_embedder.vec_between("dirty", "filthy", lean=0.6),
+                                fake_embedder, prompts)
+    assert words == {"filthy"}
+
+
+@pytest.mark.parametrize("lean, kept", [(0.52, "filthy"), (0.48, "dirty")])
+def test_grit_rule_keeps_the_higher_when_both_clear_the_threshold(fake_embedder, prompts,
+                                                                  lean, kept):
+    # At lean 0.52 the softmax gives about 0.69 / 0.31: both clear 0.20 on their own.
+    vec = fake_embedder.vec_between("dirty", "filthy", lean=lean)
+    assert first_guess(vec, fake_embedder, prompts) == {kept}
+    assert MoodModel().predict(vec, fake_embedder, prompts) == {kept}
+
+
+def test_grit_rule_runs_after_the_cap(fake_embedder, prompts):
+    # Top three are filthy, dirty, chill; fresh is cut by the cap and stays cut
+    # when the grit rule then drops dirty.
+    vec = fake_embedder.mix({"filthy": 1.0, "dirty": 0.99, "chill": 0.98, "fresh": 0.97})
+    assert first_guess(vec, fake_embedder, prompts) == {"filthy", "chill"}
+
+
+def test_apply_grit_rule_drops_the_lower_score():
+    words = {"dirty", "filthy", "chill"}
+    assert apply_grit_rule(words, {"dirty": 0.3, "filthy": 0.6, "chill": 0.9}) == {"filthy", "chill"}
+    assert apply_grit_rule(words, {"dirty": 0.7, "filthy": 0.6, "chill": 0.9}) == {"dirty", "chill"}
+    assert words == {"dirty", "filthy", "chill"}  # input left alone
+
+
+def test_apply_grit_rule_leaves_other_sets_alone():
+    assert apply_grit_rule({"dirty", "chill"}, {"dirty": 0.9, "chill": 0.1}) == {"dirty", "chill"}
+    assert apply_grit_rule({"chill", "fresh"}, {"chill": 0.5, "fresh": 0.5}) == {"chill", "fresh"}
+    assert apply_grit_rule(set(), {}) == set()
+
+
+# -- learning ---------------------------------------------------------------------
+
+
+def test_word_is_not_learned_below_ten_examples(fake_embedder):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 9, 20), VOCAB)
+    assert "exotic" not in model.learned_words()
+    model.fit(_examples(fake_embedder, "exotic", 20, 9), VOCAB)
+    assert "exotic" not in model.learned_words()
+
+
+def test_word_is_learned_at_ten_with_and_ten_without(fake_embedder):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 10, 10), VOCAB)
+    assert model.learned_words() == {"exotic"}
+
+
+def test_learned_word_overrides_first_guess(fake_embedder, prompts):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 12, 12), VOCAB)
+    probe = fake_embedder.vec_near("x")
+    assert first_guess(probe, fake_embedder, prompts) == set()
+    assert model.predict(probe, fake_embedder, prompts) == {"exotic"}
+
+
+def test_learned_word_can_say_no_where_the_first_guess_says_yes(fake_embedder, prompts):
+    probe = fake_embedder.mix({"chill": 1.2, "fresh": 1.0, "exotic": 1.0, "erotic": 1.0})
+    # With chill in the softmax: chill ~0.57, the other three ~0.145 each.
+    assert first_guess(probe, fake_embedder, prompts) == {"chill"}
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "chill", 12, 12, with_near="x", without_near=probe), VOCAB)
+    assert model.learned_words() == {"chill"}
+    # chill's model says no, and with chill out of the softmax the other three reach ~0.33.
+    assert model.predict(probe, fake_embedder, prompts) == {"fresh", "exotic", "erotic"}
+
+
+def test_cap_applies_across_learned_and_guessed_words(fake_embedder, prompts):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 12, 12), VOCAB)
+    probe = fake_embedder.mix({"x": 1.0, "chill": 1.0, "fresh": 0.99, "erotic": 0.98,
+                               "cool down": 0.97})
+    # exotic's model is near 1.0; the four guessed words sit around 0.21 to 0.27.
+    assert model.predict(probe, fake_embedder, prompts) == {"exotic", "chill", "fresh"}
+
+
+def test_new_word_added_to_vocabulary_is_learnable(fake_embedder, prompts):
+    assert "hypnotic" not in prompts
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "hypnotic", 9, 10), VOCAB + ["hypnotic"])
+    assert "hypnotic" not in model.learned_words()
+    probe = fake_embedder.vec_near("x")
+    assert "hypnotic" not in model.predict(probe, fake_embedder, prompts)  # no prompt: never guessed
+    model.fit(_examples(fake_embedder, "hypnotic", 10, 10), VOCAB + ["hypnotic"])
+    assert model.learned_words() == {"hypnotic"}
+    assert model.predict(probe, fake_embedder, prompts) == {"hypnotic"}
+
+
+def test_word_outside_the_vocabulary_is_not_learned(fake_embedder):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "spicy", 12, 12), VOCAB)
+    assert model.learned_words() == set()
+
+
+def test_fit_with_a_single_class_does_not_raise(fake_embedder):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "chill", 25, 0), VOCAB)
+    assert model.learned_words() == set()
+
+
+def test_refit_forgets_words_that_no_longer_qualify(fake_embedder):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 12, 12), VOCAB)
+    model.fit(_examples(fake_embedder, "exotic", 5, 12), VOCAB)
+    assert model.learned_words() == set()
+
+
+def test_fit_is_deterministic(fake_embedder):
+    examples = _examples(fake_embedder, "exotic", 15, 15, seed=3)
+    a, b = MoodModel(), MoodModel()
+    a.fit(examples, VOCAB)
+    b.fit(list(examples), VOCAB)
+    np.testing.assert_array_equal(a._models["exotic"].coef_, b._models["exotic"].coef_)
+    np.testing.assert_array_equal(a._models["exotic"].intercept_, b._models["exotic"].intercept_)
+
+
+def test_fit_normalizes_vectors(fake_embedder):
+    examples = _examples(fake_embedder, "exotic", 12, 12, seed=4)
+    scaled = [(vec * (3.0 + i), words) for i, (vec, words) in enumerate(examples)]
+    a, b = MoodModel(), MoodModel()
+    a.fit(examples, VOCAB)
+    b.fit(scaled, VOCAB)
+    np.testing.assert_allclose(a._models["exotic"].coef_, b._models["exotic"].coef_, rtol=1e-5)
+
+
+# -- predict before and without learning ------------------------------------------
+
+
+@pytest.mark.parametrize("weights", [
+    {"chill": 1.0}, {"music": 1.0}, {"dirty": 0.48, "filthy": 0.52},
+    {"chill": 1.0, "fresh": 0.995, "erotic": 0.99, "cool down": 0.985},
+])
+def test_predict_before_fit_and_after_empty_fit_is_the_first_guess(fake_embedder, prompts,
+                                                                   weights):
+    vec = fake_embedder.mix(weights)
+    expected = first_guess(vec, fake_embedder, prompts)
+    assert MoodModel().predict(vec, fake_embedder, prompts) == expected
+    model = MoodModel()
+    model.fit([], VOCAB)
+    assert model.learned_words() == set()
+    assert model.predict(vec, fake_embedder, prompts) == expected
+
+
+def test_after_fit_a_prompt_outside_the_vocabulary_is_not_guessed(fake_embedder, prompts):
+    model = MoodModel()
+    model.fit([], [w for w in VOCAB if w != "chill"])
+    assert model.predict(fake_embedder.vec_near("chill"), fake_embedder, prompts) == set()
+
+
+def test_learns_from_the_store(settings, sample_analysis, fake_embedder, prompts):
+    store = Store(settings.db_path)
+    store.add_word("hypnotic")
+    for i, (vec, words) in enumerate(_examples(fake_embedder, "hypnotic", 10, 10, seed=5)):
+        tid = store.add_track(f"h{i}", settings.root / f"{i}.mp3", TrackName("A", f"T{i}", None),
+                              sample_analysis)
+        store.save_embedding(tid, vec * 4.0)  # stored un-normalized
+        store.set_tags(tid, words, 5, True)
+    model = MoodModel()
+    model.fit(store.confirmed_examples(), store.vocabulary())
+    assert model.learned_words() == {"hypnotic"}
+    assert model.predict(fake_embedder.vec_near("x"), fake_embedder, prompts) == {"hypnotic"}
+
+
+# -- CLAP embedder ----------------------------------------------------------------
+
+
+def test_clap_windows_are_ten_seconds_centred_at_quarters():
+    sr = 10
+    samples = np.arange(100 * sr, dtype=np.float32)
+    windows = clap_windows(samples, sr)
+    assert [len(w) for w in windows] == [10 * sr] * 3
+    assert [w[0] / sr for w in windows] == [20.0, 45.0, 70.0]
+
+
+def test_clap_windows_stay_inside_a_short_track():
+    sr = 10
+    samples = np.arange(12 * sr, dtype=np.float32)
+    windows = clap_windows(samples, sr)
+    assert [len(w) for w in windows] == [10 * sr] * 3
+    assert [w[0] / sr for w in windows] == [0.0, 1.0, 2.0]
+
+
+def test_clap_windows_use_the_whole_track_once_under_ten_seconds():
+    samples = np.arange(60, dtype=np.float32)
+    windows = clap_windows(samples, 10)
+    assert len(windows) == 1
+    np.testing.assert_array_equal(windows[0], samples)
+
+
+def test_clap_embedder_without_the_models_extra_raises_a_clear_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "transformers", None)
+    with pytest.raises(RuntimeError, match="models"):
+        ClapEmbedder()
+
+
+def _clap_is_cached() -> bool:
+    if importlib.util.find_spec("torch") is None or importlib.util.find_spec("transformers") is None:
+        return False
+    from huggingface_hub import try_to_load_from_cache
+
+    return isinstance(try_to_load_from_cache(CLAP_MODEL, "config.json"), str)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not _clap_is_cached(),
+                    reason="torch/transformers (models extra) or the cached CLAP model missing")
+def test_clap_embedder_on_real_audio(make_mp3):
+    emb = ClapEmbedder()
+    audio = emb.audio(make_mp3(seconds=30))
+    text = emb.text("relaxed, mellow, laid-back music")
+    assert audio.shape == text.shape and audio.ndim == 1
+    assert abs(np.linalg.norm(audio) - 1.0) < 1e-5
+    assert abs(np.linalg.norm(text) - 1.0) < 1e-5

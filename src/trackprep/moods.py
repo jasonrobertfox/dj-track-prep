@@ -1,0 +1,177 @@
+"""Mood tagging: a first guess from text prompts, then a small learned model per word."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Protocol
+
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+
+from trackprep.analysis import load_audio
+
+NEUTRAL_PROMPT = "music"
+TEMPERATURE = 0.07
+GUESS_THRESHOLD = 0.20
+MAX_WORDS = 3
+MIN_EXAMPLES = 10  # confirmed tracks with the word, and again without it, before it is learned
+LEARNED_THRESHOLD = 0.5
+
+CLAP_MODEL = "laion/larger_clap_music"
+CLAP_SR = 48000
+WINDOW_SECONDS = 10.0
+WINDOW_CENTRES = (0.25, 0.50, 0.75)
+
+
+class Embedder(Protocol):
+    def audio(self, path: Path) -> np.ndarray: ...  # L2-normalized
+    def text(self, prompt: str) -> np.ndarray: ...  # L2-normalized
+
+
+def _unit(vec: np.ndarray) -> np.ndarray:
+    vec = np.asarray(vec, dtype=np.float64).ravel()
+    norm = np.linalg.norm(vec)
+    return vec / norm if norm > 0 else vec
+
+
+def _guess_scores(vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) -> dict[str, float]:
+    """Softmax probability of each prompted word against the others and the neutral prompt."""
+    if not prompts:
+        return {}
+    words = list(prompts)
+    audio = _unit(vec)
+    sims = np.array([audio @ _unit(embedder.text(prompts[w])) for w in words]
+                    + [audio @ _unit(embedder.text(NEUTRAL_PROMPT))])
+    logits = sims / TEMPERATURE
+    exp = np.exp(logits - logits.max())
+    probs = exp / exp.sum()
+    return {w: float(p) for w, p in zip(words, probs)}
+
+
+def _choose(candidates: dict[str, float], order: list[str]) -> set[str]:
+    """The MAX_WORDS highest-scoring candidates, then the grit rule. Ties go to `order`."""
+    rank = {w: i for i, w in enumerate(order)}
+    top = sorted(candidates, key=lambda w: (-candidates[w], rank.get(w, len(rank))))[:MAX_WORDS]
+    return apply_grit_rule(set(top), candidates)
+
+
+def apply_grit_rule(words: set[str], scores: dict[str, float]) -> set[str]:
+    """`dirty` and `filthy` are one scale: if both are in `words`, keep the higher score.
+
+    A tie keeps `filthy`.
+    """
+    words = set(words)
+    if {"dirty", "filthy"} <= words:
+        lower = "dirty" if scores.get("dirty", 0.0) <= scores.get("filthy", 0.0) else "filthy"
+        words.discard(lower)
+    return words
+
+
+def first_guess(vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) -> set[str]:
+    """Words whose prompt sits closest to the audio, before any confirmed examples exist."""
+    scores = _guess_scores(vec, embedder, prompts)
+    candidates = {w: p for w, p in scores.items() if p >= GUESS_THRESHOLD}
+    return _choose(candidates, list(prompts))
+
+
+class MoodModel:
+    """First guess for every word, replaced per word by a classifier once it has enough examples."""
+
+    def __init__(self) -> None:
+        self._models: dict[str, LogisticRegression] = {}
+        self._vocabulary: list[str] | None = None  # None until fit: every prompt is guessed
+
+    def fit(self, examples: list[tuple[np.ndarray, set[str]]], vocabulary: list[str]) -> None:
+        self._vocabulary = list(vocabulary)
+        self._models = {}
+        if not examples:
+            return
+        X = np.stack([_unit(vec) for vec, _ in examples])
+        for word in self._vocabulary:
+            y = np.array([word in words for _, words in examples], dtype=int)
+            n_with = int(y.sum())
+            if n_with < MIN_EXAMPLES or len(y) - n_with < MIN_EXAMPLES:
+                continue
+            model = LogisticRegression(class_weight="balanced", max_iter=1000)
+            model.fit(X, y)
+            self._models[word] = model
+
+    def learned_words(self) -> set[str]:
+        return set(self._models)
+
+    def predict(self, vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) -> set[str]:
+        audio = _unit(vec).reshape(1, -1)
+        candidates: dict[str, float] = {}
+        for word, model in self._models.items():
+            p = float(model.predict_proba(audio)[0, 1])
+            if p >= LEARNED_THRESHOLD:
+                candidates[word] = p
+
+        allowed = prompts.keys() if self._vocabulary is None else set(self._vocabulary)
+        guess_prompts = {w: t for w, t in prompts.items()
+                         if w in allowed and w not in self._models}
+        for word, p in _guess_scores(vec, embedder, guess_prompts).items():
+            if p >= GUESS_THRESHOLD:
+                candidates[word] = p
+
+        order = self._vocabulary if self._vocabulary is not None else list(prompts)
+        return _choose(candidates, order)
+
+
+def clap_windows(samples: np.ndarray, sr: int) -> list[np.ndarray]:
+    """Three WINDOW_SECONDS windows centred at 25%, 50% and 75%, kept inside the track.
+
+    A track shorter than one window is used whole, once.
+    """
+    size = int(round(WINDOW_SECONDS * sr))
+    n = len(samples)
+    if n <= size:
+        return [samples]
+    windows = []
+    for centre in WINDOW_CENTRES:
+        start = int(round(centre * n)) - size // 2
+        start = min(max(start, 0), n - size)
+        windows.append(samples[start:start + size])
+    return windows
+
+
+class ClapEmbedder:
+    """Audio and text embeddings from the CLAP music model. Needs the `models` extra.
+
+    Loads the model from the local Hugging Face cache only; it never downloads.
+    """
+
+    def __init__(self, model_id: str = CLAP_MODEL) -> None:
+        try:
+            import torch
+            from transformers import ClapModel, ClapProcessor
+        except (ImportError, OSError) as e:  # OSError: a torch build whose native libraries fail
+            raise RuntimeError(
+                f"mood tagging needs torch and transformers ({e}); "
+                "install the `models` extra: pip install 'trackprep[models]'"
+            ) from e
+        try:
+            self._model = ClapModel.from_pretrained(model_id, local_files_only=True).eval()
+            self._processor = ClapProcessor.from_pretrained(model_id, local_files_only=True)
+        except OSError as e:
+            raise RuntimeError(
+                f"CLAP model {model_id!r} is not in the local Hugging Face cache ({e})"
+            ) from e
+        self._torch = torch
+        self._text_cache: dict[str, np.ndarray] = {}
+
+    def audio(self, path: Path) -> np.ndarray:
+        samples = load_audio(path, sr=CLAP_SR)
+        windows = clap_windows(samples, CLAP_SR)
+        inputs = self._processor.feature_extractor(
+            windows, sampling_rate=CLAP_SR, return_tensors="pt")
+        with self._torch.no_grad():
+            feats = self._model.get_audio_features(**inputs).cpu().numpy()
+        return _unit(np.mean([_unit(f) for f in feats], axis=0)).astype(np.float32)
+
+    def text(self, prompt: str) -> np.ndarray:
+        if prompt not in self._text_cache:
+            inputs = self._processor.tokenizer([prompt], padding=True, return_tensors="pt")
+            with self._torch.no_grad():
+                feats = self._model.get_text_features(**inputs).cpu().numpy()
+            self._text_cache[prompt] = _unit(feats[0]).astype(np.float32)
+        return self._text_cache[prompt]
