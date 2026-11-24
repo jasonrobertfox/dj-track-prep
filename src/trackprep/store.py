@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     version TEXT,
     analysis TEXT NOT NULL,
     art_source TEXT,
-    file_stale INTEGER NOT NULL DEFAULT 0
+    file_stale INTEGER NOT NULL DEFAULT 0,
+    cover_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS cues (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -103,6 +104,8 @@ class Store:
             if "file_stale" not in columns:  # a database made before the flag existed
                 self._db.execute(
                     "ALTER TABLE tracks ADD COLUMN file_stale INTEGER NOT NULL DEFAULT 0")
+            if "cover_hash" not in columns:  # a database made before covers were hashed
+                self._db.execute("ALTER TABLE tracks ADD COLUMN cover_hash TEXT")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(words)")}
             for column, kind in (("prompt", "TEXT"), ("scale", "TEXT"), ("scale_rank", "INTEGER")):
                 if column not in columns:  # a database made before words carried these
@@ -156,6 +159,7 @@ class Store:
             "analysis": _analysis_from_json(row["analysis"]),
             "art_source": row["art_source"],
             "file_stale": bool(row["file_stale"]),
+            "cover_hash": row["cover_hash"],
         }
 
     @_locked
@@ -319,12 +323,17 @@ class Store:
     # -- artwork -------------------------------------------------------------
 
     @_locked
-    def set_art_source(self, track_id: int, source: str) -> None:
+    def set_art_source(self, track_id: int, source: str, cover_hash: str | None = None) -> None:
+        """Where the track's cover came from, and for a cover the tool drew, the SHA-256 of
+        the bytes it embedded. Any other source clears the hash."""
         if source not in ART_SOURCES:
             raise ValueError(f"art source must be one of {ART_SOURCES}, got {source!r}")
+        if cover_hash is not None and source != "generated":
+            raise ValueError("only a generated cover has a stored hash")
         with self._db:
-            cur = self._db.execute("UPDATE tracks SET art_source = ? WHERE id = ?",
-                                   (source, track_id))
+            cur = self._db.execute(
+                "UPDATE tracks SET art_source = ?, cover_hash = ? WHERE id = ?",
+                (source, cover_hash, track_id))
         if cur.rowcount == 0:
             raise KeyError(track_id)
 

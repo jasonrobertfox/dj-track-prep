@@ -124,7 +124,9 @@ class Pipeline:
             final = self._place(track, name)
             self._add_to_crate(final)
             step = "saving the track record"
-            track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source)
+            cover_hash = hashlib.sha256(art).hexdigest() if art_source == "generated" else None
+            track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source,
+                                  cover_hash)
         except _Park as e:
             return self._park(inbox_file, e.reason)
         except Exception:
@@ -176,7 +178,8 @@ class Pipeline:
             log.exception("%s: filed, but could not add it to the Set Bucket crate", final.name)
 
     def _save(self, file_hash: str, final: Path, name: TrackName, analysis: Analysis,
-              cues: list[Cue], vec: np.ndarray, moods: list[str], art_source: str) -> int:
+              cues: list[Cue], vec: np.ndarray, moods: list[str], art_source: str,
+              cover_hash: str | None) -> int:
         """Store the track; on failure leave no record and take the file out of Set Bucket."""
         track_id = None
         try:
@@ -184,7 +187,7 @@ class Pipeline:
             self.store.save_cues(track_id, cues)
             self.store.save_embedding(track_id, vec)
             self.store.set_tags(track_id, set(moods), analysis.energy, confirmed=False)
-            self.store.set_art_source(track_id, art_source)
+            self.store.set_art_source(track_id, art_source, cover_hash)
             return track_id
         except BaseException:
             if track_id is not None:

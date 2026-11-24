@@ -264,6 +264,8 @@ def make_stored_track(settings, store, make_mp3, make_mp3_with_art, sample_analy
     confirmed=False) -> the stored track dict. `art` is the art source: "generated" embeds
     the generated cover, "file" a small JPEG of the file's own, "lookup" another JPEG.
     """
+    import hashlib
+
     import numpy as np
 
     from trackprep.artwork import generate_cover
@@ -294,7 +296,9 @@ def make_stored_track(settings, store, make_mp3, make_mp3_with_art, sample_analy
         track_id = store.add_track(f"hash-{n}", path, name, sample_analysis)
         store.save_embedding(track_id, np.full(4, float(n), dtype=np.float32))
         store.set_tags(track_id, set(words), energy, confirmed)
-        store.set_art_source(track_id, art)
+        # As the pipeline does: a cover the tool drew is recorded by its hash.
+        store.set_art_source(track_id, art,
+                             hashlib.sha256(cover).hexdigest() if art == "generated" else None)
         return store.get_track(track_id)
 
     return _make

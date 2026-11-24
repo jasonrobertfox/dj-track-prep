@@ -153,6 +153,22 @@ def test_new_track_has_no_art_source(store, tid):
     assert store.get_art_source(tid) is None
 
 
+def test_cover_hash_is_stored_with_a_generated_cover_and_cleared_otherwise(store, tid):
+    assert store.get_track(tid)["cover_hash"] is None
+    store.set_art_source(tid, "generated", cover_hash="ab" * 32)
+    assert store.get_track(tid)["cover_hash"] == "ab" * 32
+    assert store.recent_tracks()[0]["cover_hash"] == "ab" * 32
+    store.set_art_source(tid, "file")
+    assert store.get_track(tid)["art_source"] == "file"
+    assert store.get_track(tid)["cover_hash"] is None
+
+
+def test_cover_hash_only_goes_with_a_generated_cover(store, tid):
+    with pytest.raises(ValueError):
+        store.set_art_source(tid, "file", cover_hash="ab" * 32)
+    assert store.get_track(tid)["art_source"] is None
+
+
 def test_make_mp3_builds_real_files(make_mp3):
     import mutagen.mp3
     for kind in ("sine", "clicks", "silence"):
@@ -307,6 +323,30 @@ def test_a_database_made_before_the_flag_existed_opens_and_gains_it(settings, sa
         assert s.get_track(track["id"])["file_stale"] is True
     with Store(settings.db_path) as again:  # opening twice does not add the column twice
         assert again.get_track(track["id"])["file_stale"] is True
+
+
+def test_a_database_made_before_the_cover_hash_existed_opens_and_gains_it(settings,
+                                                                          sample_analysis):
+    import sqlite3
+
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    old = sqlite3.connect(settings.db_path)
+    old.executescript("""
+        CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, file_hash TEXT NOT NULL UNIQUE,
+            path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, version TEXT,
+            analysis TEXT NOT NULL, art_source TEXT, file_stale INTEGER NOT NULL DEFAULT 0);
+    """)
+    old.execute("INSERT INTO tracks (file_hash, path, artist, title, analysis, art_source)"
+                " VALUES ('h', 'a.mp3', 'A', 'B', ?, 'generated')",
+                (__import__("json").dumps(__import__("dataclasses").asdict(sample_analysis)),))
+    old.commit()
+    old.close()
+    with Store(settings.db_path) as s:
+        [track] = s.recent_tracks()
+        assert track["art_source"] == "generated" and track["cover_hash"] is None
+        s.set_art_source(track["id"], "generated", cover_hash="cd" * 32)
+    with Store(settings.db_path) as again:  # opening twice does not add the column twice
+        assert again.get_track(track["id"])["cover_hash"] == "cd" * 32
 
 
 # -- word identity: prompt and scale travel with the word --------------------------

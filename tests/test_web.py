@@ -451,6 +451,122 @@ def test_file_cover_is_not_redrawn_on_correction(client, make_stored_track, art)
     assert _genre(t["path"]) == "chill, fresh"
 
 
+def _sha(data):
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _jpeg(color):
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _put_own_cover(path, data):
+    """The owner replaces the cover in Serato or a tagger."""
+    tags = _id3(path)
+    tags.delall("APIC")
+    tags.add(mutagen.id3.APIC(encoding=3, mime="image/jpeg",
+                              type=mutagen.id3.PictureType.COVER_FRONT, desc="", data=data))
+    tags.save(path, v2_version=4)
+
+
+def test_redrawn_cover_is_recorded_by_its_hash(client, store, track_with_generated_art):
+    t = track_with_generated_art
+    client.post(f"/tracks/{t['id']}/words/fresh")
+    stored = store.get_track(t["id"])
+    assert stored["art_source"] == "generated"
+    assert stored["cover_hash"] == _sha(_apic(t["path"]))
+
+
+def test_a_cover_the_owner_put_on_is_never_redrawn(client, store, track_with_generated_art):
+    t = track_with_generated_art
+    own = _jpeg((1, 2, 3))
+    _put_own_cover(t["path"], own)
+    assert client.post(f"/tracks/{t['id']}/words/fresh").status_code == 200
+    assert _id3(t["path"]).getall("APIC")[0].data == own
+    assert len(_id3(t["path"]).getall("APIC")) == 1
+    assert _genre(t["path"]) == "chill, fresh"
+    stored = store.get_track(t["id"])
+    assert stored["art_source"] == "file" and stored["cover_hash"] is None
+    # and from then on it is left alone
+    assert client.post(f"/tracks/{t['id']}/energy", json={"delta": 1}).status_code == 200
+    assert client.post(f"/tracks/{t['id']}/words/chill").status_code == 200
+    assert _apic(t["path"]) == own
+    assert store.get_track(t["id"])["art_source"] == "file"
+
+
+def test_a_picture_the_owner_added_beside_the_cover_keeps_both(client, store,
+                                                               track_with_generated_art):
+    t = track_with_generated_art
+    tags = _id3(t["path"])
+    tags.add(mutagen.id3.APIC(encoding=3, mime="image/jpeg",
+                              type=mutagen.id3.PictureType.COVER_BACK, desc="back",
+                              data=_jpeg((9, 9, 9))))
+    tags.save(t["path"], v2_version=4)
+    before = [p.data for p in _id3(t["path"]).getall("APIC")]
+    client.post(f"/tracks/{t['id']}/words/fresh")
+    assert [p.data for p in _id3(t["path"]).getall("APIC")] == before
+    assert store.get_track(t["id"])["art_source"] == "file"
+
+
+def test_a_removed_cover_is_not_put_back(client, store, track_with_generated_art):
+    t = track_with_generated_art
+    tags = _id3(t["path"])
+    tags.delall("APIC")
+    tags.save(t["path"], v2_version=4)
+    client.post(f"/tracks/{t['id']}/words/fresh")
+    assert _id3(t["path"]).getall("APIC") == []
+    assert store.get_track(t["id"])["art_source"] == "file"
+
+
+def test_rename_leaves_a_cover_the_owner_put_on(client, store, track_tagged_fresh):
+    t = track_tagged_fresh
+    own = _jpeg((1, 2, 3))
+    _put_own_cover(t["path"], own)
+    client.post("/vocabulary/fresh/rename", json={"to": "crisp"})
+    assert _apic(t["path"]) == own
+    assert _genre(t["path"]) == "crisp"
+    assert store.get_track(t["id"])["art_source"] == "file"
+
+
+def test_a_track_from_before_the_hash_with_its_generated_cover_is_adopted(
+        client, store, track_with_generated_art, sample_analysis):
+    t = track_with_generated_art
+    store.set_art_source(t["id"], "generated")  # as stored before covers were hashed
+    assert store.get_track(t["id"])["cover_hash"] is None
+    client.post(f"/tracks/{t['id']}/words/fresh")
+    redrawn = generate_cover(t["name"], sample_analysis.energy_curve, ["chill", "fresh"], 5)
+    assert _apic(t["path"]) == redrawn
+    stored = store.get_track(t["id"])
+    assert stored["art_source"] == "generated" and stored["cover_hash"] == _sha(redrawn)
+
+
+def test_a_track_from_before_the_hash_with_the_owners_cover_is_left_alone(
+        client, store, track_with_generated_art):
+    t = track_with_generated_art
+    store.set_art_source(t["id"], "generated")  # as stored before covers were hashed
+    own = _jpeg((1, 2, 3))
+    _put_own_cover(t["path"], own)
+    client.post(f"/tracks/{t['id']}/words/fresh")
+    assert _apic(t["path"]) == own
+    assert store.get_track(t["id"])["art_source"] == "file"
+
+
+def test_a_locked_file_leaves_the_cover_record_as_it_was(client, store,
+                                                        track_with_generated_art, monkeypatch):
+    t = track_with_generated_art
+    before = store.get_track(t["id"])
+    _locked(monkeypatch)
+    assert client.post(f"/tracks/{t['id']}/words/fresh").status_code == 409
+    assert store.get_track(t["id"]) == before
+
+
 def test_art_route_serves_the_embedded_cover(client, track_with_file_art):
     t = track_with_file_art
     r = client.get(f"/art/{t['id']}")

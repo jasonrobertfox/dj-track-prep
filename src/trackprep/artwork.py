@@ -53,6 +53,11 @@ def embedded_art(path: Path) -> bytes | None:
     return pictures[0].data if pictures else None
 
 
+def embedded_pictures(path: Path) -> list[bytes]:
+    """The bytes of every picture embedded in the file, in tag order."""
+    return [pic.data for pic in _pictures(path)]
+
+
 def choose_art(
     path: Path,
     lookup_art: bytes | None,

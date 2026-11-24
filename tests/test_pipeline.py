@@ -124,12 +124,21 @@ def test_every_processed_track_has_a_cover(pipeline, settings, store, make_mp3):
     assert store.get_art_source(r.track_id) == "generated"
 
 
+def test_a_generated_cover_is_recorded_by_its_hash(pipeline, settings, store, make_mp3):
+    import hashlib
+
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    [picture] = ID3(r.final_path).getall("APIC")
+    assert store.get_track(r.track_id)["cover_hash"] == hashlib.sha256(picture.data).hexdigest()
+
+
 def test_art_already_in_the_file_is_untouched(pipeline, settings, store, make_mp3_with_art):
     src = make_mp3_with_art(name="a - b.mp3")
     before = [p.data for p in ID3(src).getall("APIC")]
     r = pipeline.process(_to_inbox(settings, src))
     assert [p.data for p in ID3(r.final_path).getall("APIC")] == before
     assert store.get_art_source(r.track_id) == "file"
+    assert store.get_track(r.track_id)["cover_hash"] is None
 
 
 # --- lookup --------------------------------------------------------------------------
@@ -148,6 +157,7 @@ def test_lookup_result_wins_and_brings_its_art(make_pipeline, settings, store, m
     tags = ID3(r.final_path)
     assert tags.getall("APIC")[0].data == art and str(tags["TDRC"].text[0]) == "1999"
     assert store.get_art_source(r.track_id) == "lookup"
+    assert store.get_track(r.track_id)["cover_hash"] is None
 
 
 def test_tags_win_over_filename_when_lookup_finds_nothing(make_pipeline, settings, make_mp3):

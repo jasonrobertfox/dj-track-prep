@@ -13,13 +13,14 @@ removal across many tracks therefore copies each of those files once.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from typing import Callable
 
 from mutagen import MutagenError
 
-from trackprep.artwork import generate_cover
+from trackprep.artwork import embedded_pictures, generate_cover
 from trackprep.models import TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
@@ -195,27 +196,57 @@ class Corrections:
         return skipped
 
     def _write(self, track: dict, vocabulary: list[str], words: set[str], energy: int) -> None:
-        """Write words (in vocabulary order) and energy into the file, redraw a generated
+        """Write words (in vocabulary order) and energy into the file, redraw the tool's own
         cover, and clear the track's out-of-date flag. Gone if the file has moved, Conflict
         if it cannot be written.
 
         Only the genre, the energy comment and the tool's own cover are written: a name, bpm
-        or key changed in the DJ software stays as it is."""
+        or key changed in the DJ software stays as it is. A cover is redrawn only while the
+        file still holds exactly the cover the tool last drew; once the owner has changed the
+        art, the track's art counts as the file's own and is never touched again. The store
+        is changed only after the file write succeeds.
+        """
         path = track["path"]
         if not path.is_file():
             raise Gone(FILE_GONE)
-        analysis = track["analysis"]
         moods = [w for w in vocabulary if w in words]
+        generated = track["art_source"] == "generated"
         cover = None
-        if track["art_source"] == "generated":
-            cover = generate_cover(track["name"], analysis.energy_curve, moods, energy)
         try:
+            if generated and self._cover_is_ours(track):
+                cover = generate_cover(track["name"], track["analysis"].energy_curve, moods,
+                                       energy)
             write_moods(path, moods, energy, artwork=cover)
         except (OSError, MutagenError) as e:
             log.warning("%s: could not write the correction: %s", path.name, e)
             raise Conflict(FILE_LOCKED) from e
+        if cover is not None:
+            self.store.set_art_source(track["id"], "generated",
+                                      hashlib.sha256(cover).hexdigest())
+        elif generated:
+            log.info("%s: the cover was changed outside trackprep; it is left as it is from now on",
+                     path.name)
+            self.store.set_art_source(track["id"], "file")
         if track["file_stale"]:
             self.store.set_file_stale(track["id"], False)
+
+    def _cover_is_ours(self, track: dict) -> bool:
+        """True when the file's only picture is the cover the tool last embedded.
+
+        Compared by SHA-256 with the stored hash. A track stored before hashes were kept has
+        none: its cover is "adopted" if it is byte-identical to the cover the tool would draw
+        for the words and energy the store holds now (the ones last written to the file).
+        """
+        pictures = embedded_pictures(track["path"])
+        if len(pictures) != 1:
+            return False
+        expected = track["cover_hash"]
+        if expected is None:
+            words, energy, _ = self.store.get_tags(track["id"])
+            moods = [w for w in self.store.vocabulary() if w in words]
+            drawn = generate_cover(track["name"], track["analysis"].energy_curve, moods, energy)
+            expected = hashlib.sha256(drawn).hexdigest()
+        return hashlib.sha256(pictures[0]).hexdigest() == expected
 
 
 class Refitter:
