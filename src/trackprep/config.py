@@ -28,6 +28,7 @@ class Settings:
     root: Path = DEFAULT_ROOT
     db_path: Path = DEFAULT_DB_PATH
     lookup_enabled: bool = True
+    acoustid_key: str | None = None
     setbucket_mode: str = "folder"
     structure_package: str = "all-in-one-infer"
     mood_prompts: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MOOD_PROMPTS))
@@ -64,7 +65,7 @@ def load_settings(path: Path | None = None) -> Settings:
     for key in ("root", "db_path"):
         if key in data:
             setattr(settings, key, Path(data[key]).expanduser())
-    for key in ("lookup_enabled", "setbucket_mode", "structure_package"):
+    for key in ("lookup_enabled", "acoustid_key", "setbucket_mode", "structure_package"):
         if key in data:
             setattr(settings, key, data[key])
     if "mood_prompts" in data:

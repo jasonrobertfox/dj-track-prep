@@ -294,3 +294,32 @@ def test_main_configures_logging(settings, fake_build, monkeypatch):
 
 def test_no_command_prints_help_and_fails(capsys):
     assert cli.main([]) != 0
+
+
+# --- building the pipeline ----------------------------------------------------------------
+
+@pytest.fixture
+def fake_models(monkeypatch, fake_structure, fake_embedder):
+    """Let build_pipeline run without torch, transformers or a cached model."""
+    from trackprep import moods
+
+    monkeypatch.setattr(cli, "_models_installed", lambda: True)
+    monkeypatch.setattr(moods, "ClapEmbedder", lambda: fake_embedder, raising=False)
+    monkeypatch.setattr(cli, "get_structure_model", lambda settings: fake_structure)
+
+
+def test_build_pipeline_wires_in_the_lookup_when_there_is_a_key(settings, store, fake_models):
+    settings.acoustid_key = "abc123"
+    pipeline = cli.build_pipeline(settings, store)
+    from trackprep import lookup
+
+    assert pipeline.identify.func is lookup.identify
+    assert pipeline.identify.keywords == {"key": "abc123"}
+
+
+@pytest.mark.parametrize("enabled, key", [(True, None), (False, "abc123")])
+def test_build_pipeline_has_no_lookup_without_key_or_when_disabled(settings, store, fake_models,
+                                                                    enabled, key):
+    settings.lookup_enabled = enabled
+    settings.acoustid_key = key
+    assert cli.build_pipeline(settings, store).identify is None

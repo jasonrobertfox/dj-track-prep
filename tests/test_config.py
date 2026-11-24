@@ -55,3 +55,14 @@ def test_toml_paths_expand_user(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text('db_path = "~/x/t.db"\n')
     assert load_settings(cfg).db_path == Path("~/x/t.db").expanduser()
+
+
+def test_acoustid_key_defaults_to_none(tmp_path):
+    assert load_settings(tmp_path / "nope.toml").acoustid_key is None
+    assert Settings().acoustid_key is None
+
+
+def test_acoustid_key_read_from_toml(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('acoustid_key = "abc123"\n')
+    assert load_settings(cfg).acoustid_key == "abc123"

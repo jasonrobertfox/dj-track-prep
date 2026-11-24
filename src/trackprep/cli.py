@@ -7,6 +7,7 @@ from pathlib import Path
 
 from trackprep import serato
 from trackprep.config import Settings, load_settings
+from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.moods import MoodModel
 from trackprep.pipeline import Pipeline, ProcessResult, configure_logging
@@ -84,8 +85,8 @@ def build_pipeline(settings: Settings, store: Store) -> Pipeline:
         raise SetupError(f"Check structure_package in the config file: {e}.") from e
     mood_model = MoodModel()
     mood_model.fit(store.confirmed_examples(), store.vocabulary())
-    # The optional title lookup is not wired in yet; the pipeline works without it.
-    return Pipeline(settings, store, structure, embedder, mood_model, identify=None)
+    return Pipeline(settings, store, structure, embedder, mood_model,
+                    identify=make_identify(settings))
 
 
 def _models_installed() -> bool:
