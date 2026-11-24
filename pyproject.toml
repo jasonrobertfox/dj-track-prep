@@ -11,7 +11,7 @@ dependencies = [
     "numpy",
     "scikit-learn",
     "pyacoustid",
-    "musicbrainzngs",
+    "requests",
     "Pillow",
     "fastapi",
     "uvicorn",

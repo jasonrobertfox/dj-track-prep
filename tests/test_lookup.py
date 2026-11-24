@@ -1,42 +1,30 @@
 import io
+import json
 import socket
-import urllib.error
-import urllib.request
+import threading
+import time
 
 import acoustid
-import musicbrainzngs
 import pytest
-from musicbrainzngs import musicbrainz as mb_module
+import requests
 from PIL import Image
+from urllib3.response import HTTPResponse
 
 from trackprep import lookup
 from trackprep.config import Settings
-from trackprep.lookup import MAX_ART_BYTES, identify, make_identify
+from trackprep.lookup import MAX_ART_BYTES, MAX_JSON_BYTES, identify, make_identify
 from trackprep.models import Metadata
 
 KEY = "test-key"
 
-
-# -- no network, ever ----------------------------------------------------------------------
-
-@pytest.fixture(autouse=True)
-def no_network(monkeypatch):
-    """Fail the test if anything tries a real connection or a DNS lookup."""
-
-    def _refuse(*args, **kwargs):
-        pytest.fail(f"a test tried to use the network: {args!r}")
-
-    monkeypatch.setattr(socket.socket, "connect", _refuse)
-    monkeypatch.setattr(socket.socket, "connect_ex", _refuse)
-    monkeypatch.setattr(socket, "getaddrinfo", _refuse)
-    monkeypatch.setattr(socket, "create_connection", _refuse)
-    # musicbrainzngs sleeps between requests to stay under one a second; not needed here.
-    monkeypatch.setattr(mb_module, "do_rate_limit", False)
+pytestmark = pytest.mark.usefixtures("no_network")
 
 
 def test_network_guard_catches_a_real_connection():
     with pytest.raises(pytest.fail.Exception):
         socket.create_connection(("musicbrainz.org", 443), timeout=1)
+    with pytest.raises(pytest.fail.Exception):
+        socket.getaddrinfo("musicbrainz.org", 443)
     s = socket.socket()
     try:
         with pytest.raises(pytest.fail.Exception):
@@ -45,7 +33,7 @@ def test_network_guard_catches_a_real_connection():
         s.close()
 
 
-# -- fakes for the three services -------------------------------------------------------------
+# -- fakes -------------------------------------------------------------------------------------
 
 def _jpeg() -> bytes:
     buf = io.BytesIO()
@@ -59,77 +47,121 @@ def _png() -> bytes:
     return buf.getvalue()
 
 
-def _recording(artist_credit=None, title="Song", releases=None):
-    rec = {"id": "rec-1", "title": title,
-           "artist-credit": [{"artist": {"id": "a1", "name": "Artist"}}]
-           if artist_credit is None else artist_credit}
-    rec["release-list"] = ([{"id": "rel-1", "date": "2019-05-01"}]
-                           if releases is None else releases)
-    return {"recording": rec}
+def _acoustid(score=0.95, rid="rec-1"):
+    return {"status": "ok", "results": [{"id": "x", "score": score, "recordings": [{"id": rid}]}]}
 
 
-_DEFAULT = object()
+def _credit(name, join="", credited=None):
+    return {"name": credited or name, "joinphrase": join, "artist": {"id": name, "name": name}}
 
 
-class Services:
-    """Stands in for fingerprinting, AcoustID, MusicBrainz and the Cover Art Archive."""
+def _recording(credit=None, title="Song", releases=None):
+    return {
+        "id": "rec-1", "title": title,
+        "artist-credit": [_credit("Artist")] if credit is None else credit,
+        "releases": ([{"id": "rel-1", "date": "2019-05-01", "release-group": {"id": "rg-1"}}]
+                     if releases is None else releases),
+    }
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeRaw:
+    def __init__(self, body: bytes, piece: int, clock: FakeClock | None, per_read: float,
+                 at_end: float):
+        self._buf = io.BytesIO(body)
+        self.piece = piece
+        self.clock = clock
+        self.per_read = per_read
+        self.at_end = at_end
+        self.bytes_read = 0
+        self.reads = 0
+
+    def read1(self, amt):
+        self.reads += 1
+        chunk = self._buf.read(min(amt, self.piece))
+        self.bytes_read += len(chunk)
+        if self.clock is not None:
+            self.clock.now += self.per_read if chunk else self.at_end
+        return chunk
+
+
+class FakeResponse:
+    def __init__(self, body=b"", status=200, piece=1 << 30, clock=None, per_read=0.0,
+                 at_end=0.0):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.status_code = status
+        self.raw = FakeRaw(body, piece, clock, per_read, at_end)
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class FakeNet:
+    """Stands in for `lookup._send`: answers by service, records every request."""
 
     def __init__(self):
-        self.score = 0.95
-        self.acoustid_response = _DEFAULT  # when set, returned as is
-        self.recording = _recording()
-        self.cover = musicbrainzngs.ResponseError("404: no cover")
-        self.fingerprint_error = None
-        self.lookup_error = None
-        self.mb_error = None
-        self.fingerprint_calls = []
-        self.lookup_calls = []
-        self.mb_calls = []
-        self.cover_calls = []
+        self.answers = {"acoustid": _acoustid(), "musicbrainz": _recording(),
+                        "coverartarchive": FakeResponse(status=404)}
+        self.requests = []
+        self.responses = []
 
-    def fingerprint_file(self, path, *args, **kwargs):
-        self.fingerprint_calls.append(path)
-        if self.fingerprint_error is not None:
-            raise self.fingerprint_error
-        return 30.0, b"AQAAfingerprint"
+    def send(self, method, url, *, timeout, allow_redirects, data=None):
+        self.requests.append({"method": method, "url": url, "timeout": timeout,
+                              "allow_redirects": allow_redirects, "data": data})
+        service = next(s for s in self.answers if s in url)
+        answer = self.answers[service]
+        if isinstance(answer, BaseException):
+            raise answer
+        if callable(answer):
+            answer = answer()
+        response = answer if isinstance(answer, FakeResponse) else FakeResponse(answer)
+        self.responses.append(response)
+        return response
 
-    def lookup(self, apikey, fingerprint, duration, meta=None, timeout=None):
-        self.lookup_calls.append({"apikey": apikey, "fingerprint": fingerprint,
-                                  "duration": duration, "meta": meta, "timeout": timeout})
-        if self.lookup_error is not None:
-            raise self.lookup_error
-        if self.acoustid_response is not _DEFAULT:
-            return self.acoustid_response
-        return {"status": "ok",
-                "results": [{"id": "x", "score": self.score, "recordings": [{"id": "rec-1"}]}]}
+    def urls(self):
+        return [r["url"] for r in self.requests]
 
-    def get_recording_by_id(self, recording_id, includes=()):
-        self.mb_calls.append((recording_id, list(includes)))
-        if self.mb_error is not None:
-            raise self.mb_error
-        return self.recording
 
-    def get_image_front(self, release_id, size=None):
-        self.cover_calls.append((release_id, size))
-        if isinstance(self.cover, BaseException):
-            raise self.cover
-        return self.cover
+class Fingerprints:
+    def __init__(self):
+        self.error = None
+        self.calls = []
+
+    def __call__(self, path, *args, **kwargs):
+        self.calls.append(path)
+        if self.error is not None:
+            raise self.error
+        return 30.4, b"AQAAfingerprint"
 
 
 @pytest.fixture
-def acoustid_fakes(monkeypatch):
-    s = Services()
-    monkeypatch.setattr(acoustid, "fingerprint_file", s.fingerprint_file)
-    monkeypatch.setattr(acoustid, "lookup", s.lookup)
-    return s
+def fingerprints(monkeypatch):
+    fp = Fingerprints()
+    monkeypatch.setattr(acoustid, "fingerprint_file", fp)
+    return fp
 
 
 @pytest.fixture
-def services(acoustid_fakes, monkeypatch):
-    s = acoustid_fakes
-    monkeypatch.setattr(musicbrainzngs, "get_recording_by_id", s.get_recording_by_id)
-    monkeypatch.setattr(musicbrainzngs, "get_image_front", s.get_image_front)
-    return s
+def net(monkeypatch, fingerprints):
+    fake = FakeNet()
+    monkeypatch.setattr(lookup, "_send", fake.send)
+    return fake
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = FakeClock()
+    monkeypatch.setattr(lookup, "_clock", c)
+    return c
 
 
 @pytest.fixture
@@ -137,68 +169,74 @@ def track(make_mp3):
     return make_mp3(seconds=1, name="Some - Track.mp3")
 
 
-# -- the brief's four ---------------------------------------------------------------------------
+# -- the brief's four --------------------------------------------------------------------------
 
-def test_returns_none_when_offline(track, services):
-    services.lookup_error = acoustid.WebServiceError("HTTP request failed: no network")
+def test_returns_none_when_offline(track, net):
+    net.answers["acoustid"] = requests.ConnectionError("no network")
     assert identify(track, key=KEY) is None
-    assert services.mb_calls == []
+    assert len(net.requests) == 1
 
 
-def test_returns_none_below_confidence(track, services):
-    services.score = 0.6
+def test_returns_none_below_confidence(track, net):
+    net.answers["acoustid"] = _acoustid(score=0.6)
     assert identify(track, key=KEY) is None
-    assert services.mb_calls == [] and services.cover_calls == []
+    assert len(net.requests) == 1
 
 
-def test_returns_metadata_at_high_confidence(track, services):
-    services.score = 0.95
+def test_returns_metadata_at_high_confidence(track, net):
+    net.answers["acoustid"] = _acoustid(score=0.95)
     assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
 
 
-@pytest.mark.parametrize("where", ["fingerprint", "lookup", "musicbrainz"])
-def test_never_raises(track, services, where):
-    error = RuntimeError("boom")
+@pytest.mark.parametrize("where", ["fingerprint", "acoustid", "musicbrainz"])
+def test_never_raises(track, net, fingerprints, where):
     if where == "fingerprint":
-        services.fingerprint_error = error
-    elif where == "lookup":
-        services.lookup_error = error
+        fingerprints.error = RuntimeError("boom")
     else:
-        services.mb_error = error
+        net.answers[where] = RuntimeError("boom")
     assert identify(track, key=KEY) is None
 
 
-# -- every failure is None ------------------------------------------------------------------------
+# -- every failure is None -----------------------------------------------------------------------
 
-def test_exactly_the_minimum_score_passes(track, services):
-    services.score = 0.85
+def test_exactly_the_minimum_score_passes(track, net):
+    net.answers["acoustid"] = _acoustid(score=0.85)
     assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
 
 
-def test_just_below_the_minimum_score_fails(track, services):
-    services.score = 0.8499
+def test_just_below_the_minimum_score_fails(track, net):
+    net.answers["acoustid"] = _acoustid(score=0.8499)
     assert identify(track, key=KEY) is None
 
 
 @pytest.mark.parametrize("key", [None, "", "   "])
-def test_no_key_means_no_fingerprint_and_no_network(track, services, key):
+def test_no_key_means_no_fingerprint_and_no_network(track, net, fingerprints, key):
     assert identify(track, key=key) is None
-    assert services.fingerprint_calls == [] and services.lookup_calls == []
+    assert fingerprints.calls == [] and net.requests == []
 
 
-def test_missing_fingerprint_tool_gives_none(track, services):
-    services.fingerprint_error = acoustid.NoBackendError("fpcalc not found")
+def test_missing_fingerprint_tool_gives_none(track, net, fingerprints):
+    fingerprints.error = acoustid.NoBackendError("fpcalc not found")
     assert identify(track, key=KEY) is None
-    assert services.lookup_calls == []
+    assert net.requests == []
 
 
-def test_timeout_gives_none(track, services):
-    services.lookup_error = acoustid.WebServiceError("HTTP request timed out (8.0s)")
+def test_undecodable_file_gives_none(track, net, fingerprints):
+    fingerprints.error = acoustid.FingerprintGenerationError("audio could not be decoded")
+    assert identify(track, key=KEY) is None
+    assert net.requests == []
+
+
+@pytest.mark.parametrize("error", [requests.Timeout("slow"), requests.ConnectionError("dns")])
+def test_network_errors_give_none(track, net, error):
+    net.answers["musicbrainz"] = error
     assert identify(track, key=KEY) is None
 
 
-def test_musicbrainz_error_gives_none(track, services):
-    services.mb_error = musicbrainzngs.NetworkError("down")
+@pytest.mark.parametrize("service", ["acoustid", "musicbrainz"])
+@pytest.mark.parametrize("status", [301, 404, 500, 503])
+def test_non_200_answers_give_none(track, net, service, status):
+    net.answers[service] = FakeResponse(b"{}", status=status)
     assert identify(track, key=KEY) is None
 
 
@@ -211,37 +249,44 @@ def test_musicbrainz_error_gives_none(track, services):
     {"status": "ok", "results": [{"score": 0.99, "recordings": [{"title": "no id"}]}]},
     {"status": "ok", "results": ["junk"]},
 ])
-def test_malformed_acoustid_response_gives_none(track, services, response):
-    services.acoustid_response = response
+def test_malformed_acoustid_answer_gives_none(track, net, response):
+    net.answers["acoustid"] = response
     assert identify(track, key=KEY) is None
 
 
-@pytest.mark.parametrize("recording", [
-    None, {}, {"recording": None}, {"recording": "junk"}, {"recording": {"title": "Song"}},
-])
-def test_malformed_musicbrainz_response_gives_none(track, services, recording):
-    services.recording = recording
+@pytest.mark.parametrize("body", [b"<html>not json</html>", b"\xff\xfe", b""])
+def test_acoustid_answer_that_is_not_json_gives_none(track, net, body):
+    net.answers["acoustid"] = FakeResponse(body)
     assert identify(track, key=KEY) is None
 
 
-def test_no_artist_gives_none(track, services):
-    services.recording = _recording(artist_credit=[])
+@pytest.mark.parametrize("recording", [None, [], "junk", {}, {"title": "Song"}])
+def test_malformed_musicbrainz_answer_gives_none(track, net, recording):
+    net.answers["musicbrainz"] = recording
     assert identify(track, key=KEY) is None
 
 
-def test_blank_title_gives_none(track, services):
-    services.recording = _recording(title="  ")
+def test_no_artist_gives_none(track, net):
+    net.answers["musicbrainz"] = _recording(credit=[])
     assert identify(track, key=KEY) is None
 
 
-def test_undecodable_file_gives_none(track, services):
-    services.fingerprint_error = acoustid.FingerprintGenerationError("audio could not be decoded")
+def test_blank_title_gives_none(track, net):
+    net.answers["musicbrainz"] = _recording(title="  ")
     assert identify(track, key=KEY) is None
-    assert services.lookup_calls == []
 
 
-def test_failure_logs_one_line_with_the_reason(track, services, caplog):
-    services.score = 0.6
+@pytest.mark.parametrize("service", ["acoustid", "musicbrainz"])
+def test_json_answer_over_1_mb_gives_none_and_is_not_read_to_the_end(track, net, service):
+    response = FakeResponse(b" " * (3 * MAX_JSON_BYTES), piece=lookup.READ_CHUNK)
+    net.answers[service] = response
+    assert identify(track, key=KEY) is None
+    assert response.raw.bytes_read <= MAX_JSON_BYTES + lookup.READ_CHUNK
+    assert response.closed
+
+
+def test_failure_logs_one_line_with_the_reason(track, net, caplog):
+    net.answers["acoustid"] = _acoustid(score=0.6)
     with caplog.at_level("DEBUG", logger="trackprep.lookup"):
         identify(track, key=KEY)
     records = [r for r in caplog.records if r.name == "trackprep.lookup"]
@@ -250,248 +295,238 @@ def test_failure_logs_one_line_with_the_reason(track, services, caplog):
     assert "0.6" in records[0].getMessage() and track.name in records[0].getMessage()
 
 
-# -- which recording, artist, title and year ---------------------------------------------------
+# -- what is asked -------------------------------------------------------------------------------
 
-def test_takes_the_best_scoring_recording(track, services):
-    services.acoustid_response = {"status": "ok", "results": [
+def test_acoustid_request(track, net):
+    identify(track, key=KEY)
+    first = net.requests[0]
+    assert first["method"] == "POST"
+    assert first["url"] == "https://api.acoustid.org/v2/lookup"
+    assert first["data"] == {"client": KEY, "duration": "30", "fingerprint": "AQAAfingerprint",
+                             "meta": "recordingids", "format": "json"}
+    assert first["allow_redirects"] is False
+
+
+def test_musicbrainz_request_is_for_the_best_scoring_recording(track, net):
+    net.answers["acoustid"] = {"status": "ok", "results": [
         {"score": 0.90, "recordings": [{"id": "rec-a"}]},
         {"score": 0.97, "recordings": [{"id": "rec-b"}, {"id": "rec-c"}]},
         {"score": 0.88, "recordings": [{"id": "rec-d"}]},
     ]}
     assert identify(track, key=KEY) is not None
-    assert [call[0] for call in services.mb_calls] == ["rec-b"]
+    second = net.requests[1]
+    assert second["method"] == "GET"
+    assert second["url"] == ("https://musicbrainz.org/ws/2/recording/rec-b"
+                             "?inc=artists+releases+release-groups&fmt=json")
+    assert second["allow_redirects"] is False
 
 
-def test_asks_musicbrainz_for_artists_and_releases(track, services):
+def test_one_request_per_service_and_only_the_cover_follows_redirects(track, net):
+    net.answers["coverartarchive"] = FakeResponse(_jpeg())
     identify(track, key=KEY)
-    assert services.mb_calls == [("rec-1", ["artists", "releases"])]
+    assert net.urls() == [
+        "https://api.acoustid.org/v2/lookup",
+        "https://musicbrainz.org/ws/2/recording/rec-1?inc=artists+releases+release-groups&fmt=json",
+        "https://coverartarchive.org/release-group/rg-1/front-500",
+    ]
+    assert [r["allow_redirects"] for r in net.requests] == [False, False, True]
+    assert all(r.closed for r in net.responses)
 
 
-def test_passes_the_key_fingerprint_and_timeout_to_acoustid(track, services):
-    identify(track, timeout=3.5, key=KEY)
-    [call] = services.lookup_calls
-    assert call["apikey"] == KEY
-    assert call["fingerprint"] == b"AQAAfingerprint"
-    assert call["duration"] == 30.0
-    assert call["timeout"] == 3.5
+def test_send_streams_with_the_user_agent_and_timeout(monkeypatch):
+    calls = []
 
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return "response"
 
-def test_artists_joined_by_their_join_phrases(track, services):
-    services.recording = _recording(artist_credit=[
-        {"artist": {"name": "Alpha"}}, " feat. ",
-        {"artist": {"name": "Beta"}}, " & ",
-        {"artist": {"name": "Gamma"}},
-    ])
-    assert identify(track, key=KEY).artist == "Alpha feat. Beta & Gamma"
-
-
-def test_artists_without_join_phrases_joined_with_comma(track, services):
-    services.recording = _recording(artist_credit=[
-        {"artist": {"name": "Alpha"}}, {"artist": {"name": "Beta"}},
-    ])
-    assert identify(track, key=KEY).artist == "Alpha, Beta"
-
-
-def test_credited_name_wins_over_artist_name(track, services):
-    services.recording = _recording(artist_credit=[
-        {"artist": {"name": "Real Name"}, "name": "Stage Name"},
-    ])
-    assert identify(track, key=KEY).artist == "Stage Name"
-
-
-def test_year_is_from_the_earliest_release(track, services):
-    services.recording = _recording(releases=[
-        {"id": "rel-late", "date": "2021-02-03"},
-        {"id": "rel-undated"},
-        {"id": "rel-early", "date": "2017-11"},
-        {"id": "rel-junk", "date": "soon"},
-    ])
-    assert identify(track, key=KEY).year == "2017"
-
-
-def test_year_is_none_without_dated_releases(track, services):
-    services.recording = _recording(releases=[{"id": "rel-1"}, {"id": "rel-2", "date": ""}])
-    meta = identify(track, key=KEY)
-    assert meta == Metadata("Artist", "Song", None, None)
-
-
-# -- cover art -------------------------------------------------------------------------------
-
-def test_jpeg_cover_is_returned(track, services):
-    services.cover = _jpeg()
-    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", services.cover)
-
-
-def test_png_cover_is_returned(track, services):
-    services.cover = _png()
-    assert identify(track, key=KEY).artwork == services.cover
-
-
-def test_cover_comes_from_the_earliest_release(track, services):
-    services.cover = _jpeg()
-    services.recording = _recording(releases=[
-        {"id": "rel-late", "date": "2021"}, {"id": "rel-early", "date": "2017-11"},
-    ])
-    identify(track, key=KEY)
-    assert [call[0] for call in services.cover_calls] == ["rel-early"]
-
-
-def test_cover_that_is_not_jpeg_or_png_is_dropped(track, services):
-    services.cover = b"GIF89a" + b"\x00" * 64
-    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
-
-
-def test_cover_larger_than_5_mb_is_dropped(track, services):
-    services.cover = _jpeg() + b"\x00" * MAX_ART_BYTES
-    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
-
-
-def test_cover_of_exactly_5_mb_is_kept(track, services):
-    jpeg = _jpeg()
-    services.cover = jpeg + b"\x00" * (MAX_ART_BYTES - len(jpeg))
-    assert identify(track, key=KEY).artwork == services.cover
-
-
-@pytest.mark.parametrize("error", [
-    musicbrainzngs.ResponseError("404"), musicbrainzngs.NetworkError("timed out"),
-    TimeoutError("slow"), RuntimeError("boom"),
-])
-def test_cover_failure_keeps_the_rest(track, services, error):
-    services.cover = error
-    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
-
-
-def test_no_release_means_no_cover_request(track, services):
-    services.recording = _recording(releases=[])
-    assert identify(track, key=KEY) == Metadata("Artist", "Song", None, None)
-    assert services.cover_calls == []
-
-
-def test_one_request_per_service(track, services):
-    services.cover = _jpeg()
-    identify(track, key=KEY)
-    assert len(services.lookup_calls) == 1
-    assert len(services.mb_calls) == 1
-    assert len(services.cover_calls) == 1
-
-
-# -- what actually goes over the wire (musicbrainzngs with a fake HTTP layer) ------------------
-
-class FakeResponse(io.BytesIO):
-    def __init__(self, data: bytes):
-        super().__init__(data)
-        self.bytes_read = 0
-
-    def read(self, size=-1):
-        chunk = super().read(size)
-        self.bytes_read += len(chunk)
-        return chunk
-
-
-class FakeHttp:
-    """Replaces urllib's OpenerDirector.open; answers by URL, records each request."""
-
-    def __init__(self):
-        self.requests = []  # (url, user agent, timeout)
-        self.answers = {}  # url fragment -> bytes or exception
-        self.responses = []
-
-    def open(self, opener, req, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
-        url = req.full_url if hasattr(req, "full_url") else req
-        self.requests.append((url, req.get_header("User-agent"), timeout))
-        for fragment, answer in self.answers.items():
-            if fragment in url:
-                if isinstance(answer, BaseException):
-                    raise answer
-                response = FakeResponse(answer)
-                self.responses.append(response)
-                return response
-        raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
-
-
-RECORDING_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
-<metadata xmlns="http://musicbrainz.org/ns/mmd-2.0#"><recording id="rec-1"><title>Song</title>
-<artist-credit><name-credit joinphrase=" feat. "><artist id="a1"><name>Artist</name></artist>
-</name-credit><name-credit><artist id="a2"><name>Guest</name></artist></name-credit>
-</artist-credit><release-list count="1"><release id="rel-1"><title>Album</title>
-<date>2019-05-01</date></release></release-list></recording></metadata>"""
-
-
-@pytest.fixture
-def http(monkeypatch, acoustid_fakes):
-    """Real musicbrainzngs calls over a fake HTTP layer; fingerprint and AcoustID stay faked."""
-    fake = FakeHttp()
-    monkeypatch.setattr(urllib.request.OpenerDirector, "open",
-                        lambda self, req, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT:
-                        fake.open(self, req, data, timeout))
-    fake.answers["/ws/2/recording/rec-1"] = RECORDING_XML
-    return fake
-
-
-def test_real_client_end_to_end(track, http):
-    http.answers["coverartarchive.org/release/rel-1/front"] = _jpeg()
-    meta = identify(track, timeout=2.5, key=KEY)
-    assert meta == Metadata("Artist feat. Guest", "Song", "2019", _jpeg())
-    urls = [url for url, _, _ in http.requests]
-    assert len(urls) == 2
-    assert "musicbrainz.org/ws/2/recording/rec-1" in urls[0]
-    assert "coverartarchive.org/release/rel-1/front" in urls[1]
-
-
-def test_every_musicbrainz_request_carries_the_timeout(track, http):
-    http.answers["coverartarchive.org/release/rel-1/front"] = _jpeg()
-    identify(track, timeout=2.5, key=KEY)
-    assert [timeout for _, _, timeout in http.requests] == [2.5, 2.5]
-
-
-def test_user_agent_names_the_tool_and_its_home(track, http):
-    identify(track, key=KEY)
-    agents = {agent for _, agent, _ in http.requests}
-    assert len(agents) == 1
-    [agent] = agents
+    monkeypatch.setattr(requests, "request", fake_request)
+    assert lookup._send("GET", "https://example.org/x", timeout=2.5,
+                        allow_redirects=False) == "response"
+    [(method, url, kwargs)] = calls
+    assert (method, url) == ("GET", "https://example.org/x")
+    assert kwargs["timeout"] == (2.5, 2.5)
+    assert kwargs["stream"] is True
+    assert kwargs["allow_redirects"] is False
+    agent = kwargs["headers"]["User-Agent"]
     assert agent.startswith(f"trackprep/{lookup.APP_VERSION} ")
     assert "https://github.com/jasonrobertfox/dj-track-prep" in agent
 
 
-@pytest.mark.parametrize("error", [
-    urllib.error.HTTPError("u", 503, "Service Unavailable", {}, io.BytesIO(b"")),
-    socket.timeout("timed out"),
-    ConnectionResetError(104, "Connection reset by peer"),
-])
-def test_no_retries_on_musicbrainz_errors(track, http, error):
-    # Left alone, musicbrainzngs retries these up to eight times with growing pauses.
-    http.answers["/ws/2/recording/rec-1"] = error
-    assert identify(track, key=KEY) is None
-    assert len(http.requests) == 1
+def test_read_some_returns_at_most_one_chunk_from_a_real_urllib3_response():
+    raw = HTTPResponse(body=io.BytesIO(b"x" * (3 * lookup.READ_CHUNK)), preload_content=False)
+
+    class Wrapped:
+        pass
+
+    response = Wrapped()
+    response.raw = raw
+    sizes = []
+    while chunk := lookup._read_some(response):
+        sizes.append(len(chunk))
+    assert sum(sizes) == 3 * lookup.READ_CHUNK
+    assert max(sizes) <= lookup.READ_CHUNK
 
 
-def test_no_retries_on_cover_errors(track, http):
-    http.answers["coverartarchive.org"] = urllib.error.HTTPError(
-        "u", 503, "Service Unavailable", {}, io.BytesIO(b""))
-    assert identify(track, key=KEY) == Metadata("Artist feat. Guest", "Song", "2019", None)
-    assert len(http.requests) == 2
+# -- artist, title and year ----------------------------------------------------------------------
+
+def test_artists_joined_by_their_join_phrases(track, net):
+    net.answers["musicbrainz"] = _recording(credit=[
+        _credit("Alpha", " feat. "), _credit("Beta", " & "), _credit("Gamma")])
+    assert identify(track, key=KEY).artist == "Alpha feat. Beta & Gamma"
 
 
-def test_oversized_cover_is_not_read_to_the_end(track, http):
-    big = _jpeg() + b"\x00" * (3 * MAX_ART_BYTES)
-    http.answers["coverartarchive.org/release/rel-1/front"] = big
-    meta = identify(track, key=KEY)
-    assert meta == Metadata("Artist feat. Guest", "Song", "2019", None)
-    cover_response = http.responses[-1]
-    assert cover_response.bytes_read <= MAX_ART_BYTES + lookup.READ_CHUNK
+def test_artists_without_join_phrases_joined_with_comma(track, net):
+    net.answers["musicbrainz"] = _recording(credit=[
+        _credit("Alpha"), {"artist": {"name": "Beta"}}])
+    assert identify(track, key=KEY).artist == "Alpha, Beta"
 
 
-def test_slow_body_is_cut_off_at_the_deadline(track, http, monkeypatch):
-    clock = iter(range(0, 1000, 10))  # every look at the clock moves it 10 s on
-    monkeypatch.setattr(lookup, "_clock", lambda: float(next(clock)))
-    assert identify(track, timeout=8.0, key=KEY) is None
-    assert len(http.requests) == 1
+def test_credited_name_wins_over_artist_name(track, net):
+    net.answers["musicbrainz"] = _recording(credit=[_credit("Real Name", credited="Stage Name")])
+    assert identify(track, key=KEY).artist == "Stage Name"
 
 
-def test_library_settings_are_restored_afterwards(track, http):
-    before = mb_module._safe_read
+def test_year_is_from_the_earliest_release(track, net):
+    net.answers["musicbrainz"] = _recording(releases=[
+        {"id": "rel-late", "date": "2021-02-03", "release-group": {"id": "rg-late"}},
+        {"id": "rel-undated", "release-group": {"id": "rg-x"}},
+        {"id": "rel-early", "date": "2017-11", "release-group": {"id": "rg-early"}},
+        {"id": "rel-junk", "date": "soon", "release-group": {"id": "rg-y"}},
+    ])
+    assert identify(track, key=KEY).year == "2017"
+
+
+def test_year_is_none_without_dated_releases(track, net):
+    net.answers["musicbrainz"] = _recording(releases=[
+        {"id": "rel-1", "release-group": {"id": "rg-1"}}, {"id": "rel-2", "date": ""}])
+    assert identify(track, key=KEY) == Metadata("Artist", "Song", None, None)
+
+
+# -- cover art -----------------------------------------------------------------------------------
+
+def test_jpeg_cover_is_returned(track, net):
+    net.answers["coverartarchive"] = FakeResponse(_jpeg())
+    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", _jpeg())
+
+
+def test_png_cover_is_returned(track, net):
+    net.answers["coverartarchive"] = FakeResponse(_png())
+    assert identify(track, key=KEY).artwork == _png()
+
+
+def test_cover_is_the_earliest_releases_group(track, net):
+    net.answers["coverartarchive"] = FakeResponse(_jpeg())
+    net.answers["musicbrainz"] = _recording(releases=[
+        {"id": "rel-late", "date": "2021", "release-group": {"id": "rg-late"}},
+        {"id": "rel-early", "date": "2017-11", "release-group": {"id": "rg-early"}},
+    ])
     identify(track, key=KEY)
-    assert mb_module._safe_read is before
+    assert net.urls()[-1] == "https://coverartarchive.org/release-group/rg-early/front-500"
+
+
+def test_cover_that_is_not_jpeg_or_png_is_dropped(track, net):
+    net.answers["coverartarchive"] = FakeResponse(b"GIF89a" + b"\x00" * 64)
+    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
+
+
+def test_cover_larger_than_5_mb_is_dropped_and_not_read_to_the_end(track, net):
+    response = FakeResponse(_jpeg() + b"\x00" * (3 * MAX_ART_BYTES), piece=lookup.READ_CHUNK)
+    net.answers["coverartarchive"] = response
+    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
+    assert response.raw.bytes_read <= MAX_ART_BYTES + lookup.READ_CHUNK
+
+
+def test_cover_of_exactly_5_mb_is_kept(track, net):
+    jpeg = _jpeg()
+    body = jpeg + b"\x00" * (MAX_ART_BYTES - len(jpeg))
+    net.answers["coverartarchive"] = FakeResponse(body, piece=lookup.READ_CHUNK)
+    assert identify(track, key=KEY).artwork == body
+
+
+@pytest.mark.parametrize("answer", [
+    FakeResponse(status=404), FakeResponse(status=503), requests.Timeout("slow"),
+    requests.ConnectionError("reset"), RuntimeError("boom"),
+])
+def test_cover_failure_keeps_the_rest(track, net, answer):
+    net.answers["coverartarchive"] = answer
+    assert identify(track, key=KEY) == Metadata("Artist", "Song", "2019", None)
+    assert len(net.requests) == 3  # no retry
+
+
+@pytest.mark.parametrize("releases", [[], [{"id": "rel-1", "date": "2019"}]])
+def test_no_release_group_means_no_cover_request(track, net, releases):
+    net.answers["musicbrainz"] = _recording(releases=releases)
+    meta = identify(track, key=KEY)
+    assert meta is not None and meta.artwork is None
+    assert len(net.requests) == 2
+
+
+# -- the timeout bounds the whole network part -------------------------------------------------
+
+def test_each_request_gets_only_the_time_left(track, net, clock):
+    # Every answer takes one (fake) second to arrive in full.
+    net.answers["acoustid"] = lambda: FakeResponse(_acoustid(), clock=clock, at_end=1.0)
+    net.answers["musicbrainz"] = lambda: FakeResponse(_recording(), clock=clock, at_end=1.0)
+    net.answers["coverartarchive"] = lambda: FakeResponse(_jpeg(), clock=clock, at_end=1.0)
+    assert identify(track, timeout=3.5, key=KEY).artwork == _jpeg()
+    assert [r["timeout"] for r in net.requests] == [3.5, 2.5, 1.5]
+
+
+def test_trickling_answer_is_cut_off_at_the_deadline(track, net, clock):
+    # One byte per read, each read takes half a (fake) second.
+    response = FakeResponse(_acoustid(), piece=1, clock=clock, per_read=0.5)
+    net.answers["acoustid"] = response
+    assert identify(track, timeout=1.0, key=KEY) is None
+    assert clock.now <= 1.0 + 0.5  # stopped at the first read past the deadline
+    assert response.raw.reads <= 3
+    assert len(net.requests) == 1
+
+
+def test_no_request_is_started_once_the_deadline_has_passed(track, net, clock):
+    # AcoustID's answer finishes arriving just as the deadline passes.
+    net.answers["acoustid"] = lambda: FakeResponse(_acoustid(), clock=clock, at_end=2.0)
+    assert identify(track, timeout=2.0, key=KEY) is None
+    assert net.urls() == ["https://api.acoustid.org/v2/lookup"]
+
+
+def test_cover_not_asked_for_once_the_deadline_has_passed(track, net, clock):
+    net.answers["musicbrainz"] = lambda: FakeResponse(_recording(), clock=clock, at_end=5.0)
+    assert identify(track, timeout=5.0, key=KEY) == Metadata("Artist", "Song", "2019", None)
+    assert len(net.requests) == 2
+
+
+def test_network_part_that_never_returns_gives_none_within_the_timeout(track, net):
+    release = threading.Event()
+
+    def hang():
+        release.wait(10)
+        return FakeResponse(_acoustid())
+
+    net.answers["acoustid"] = hang
+    try:
+        started = time.monotonic()
+        assert identify(track, timeout=0.2, key=KEY) is None
+        assert time.monotonic() - started < 1.0
+    finally:
+        release.set()
+        for worker in threading.enumerate():
+            if worker.name == lookup.WORKER_NAME:
+                worker.join(5)
+    assert not any(t.name == lookup.WORKER_NAME for t in threading.enumerate())
+
+
+def test_worker_is_a_daemon(track, net):
+    seen = []
+
+    def watch():
+        seen.append(threading.current_thread())
+        return FakeResponse(_acoustid(score=0.1))
+
+    net.answers["acoustid"] = watch
+    identify(track, key=KEY)
+    [worker] = seen
+    assert worker.daemon and worker.name == lookup.WORKER_NAME
 
 
 # -- the factory ---------------------------------------------------------------------------------
@@ -505,9 +540,7 @@ def test_factory_gives_nothing_without_a_key(key):
     assert make_identify(Settings(acoustid_key=key)) is None
 
 
-def test_factory_binds_the_key(track, services):
+def test_factory_binds_the_key(track, net):
     found = make_identify(Settings(acoustid_key=KEY))
-    assert callable(found)
     assert found(track) == Metadata("Artist", "Song", "2019", None)
-    assert services.lookup_calls[0]["apikey"] == KEY
-    assert services.lookup_calls[0]["timeout"] == lookup.DEFAULT_TIMEOUT
+    assert net.requests[0]["data"]["client"] == KEY

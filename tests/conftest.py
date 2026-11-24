@@ -1,5 +1,6 @@
 import io
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,19 @@ _SOURCES = {
     "clicks": "aevalsrc='if(lt(mod(t,0.5),0.002),sin(2*PI*1000*t),0)':s=44100",
     "silence": "anullsrc=r=44100:cl=mono",
 }
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """Fail the test if anything tries a real connection or a DNS lookup, from any thread."""
+
+    def _refuse(*args, **kwargs):
+        pytest.fail(f"a test tried to use the network: {args!r}")
+
+    monkeypatch.setattr(socket.socket, "connect", _refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", _refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", _refuse)
+    monkeypatch.setattr(socket, "create_connection", _refuse)
 
 
 @pytest.fixture

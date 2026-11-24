@@ -6,26 +6,27 @@ for a front cover. Only metadata and a cover image are fetched; never audio.
 
 Strictly optional. `identify` never raises: no network, a timeout, a service error, an odd
 answer, a missing fingerprint tool, a missing key or a weak match all give None, with one
-log line saying why. A polite client: one request to each service per track, no retries.
+log line saying why. A polite client: one request to each service per track, no retries,
+and a user agent that names the tool.
 
-musicbrainzngs has no timeout and retries failed requests up to eight times. While it runs
-for us, its one internal reader (`_safe_read`) is swapped for one that makes a single
-attempt with our timeout and stops reading a body past 5 MB.
+`timeout` bounds the whole network part, wall clock. It runs in a daemon worker thread
+that `identify` waits on for at most `timeout` seconds; inside, every request gets only the
+time left before one shared deadline, and every body is read in small pieces with the
+deadline and a size cap checked after each piece.
 """
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 
 import acoustid
-import musicbrainzngs
-from musicbrainzngs import musicbrainz as _mb
+import requests
 
 from trackprep.config import Settings
 from trackprep.models import Metadata
@@ -33,23 +34,28 @@ from trackprep.models import Metadata
 log = logging.getLogger(__name__)
 
 MIN_SCORE = 0.85
-DEFAULT_TIMEOUT = 8.0  # seconds, for each network call
+DEFAULT_TIMEOUT = 8.0  # seconds, for the whole network part of one lookup
 MAX_ART_BYTES = 5 * 1024 * 1024
-MAX_RESPONSE_BYTES = MAX_ART_BYTES  # no MusicBrainz or cover answer we use is bigger
-READ_CHUNK = 64 * 1024
-COVER_SIZE = "500"  # the Cover Art Archive's 500 px front image
+MAX_JSON_BYTES = 1024 * 1024
+READ_CHUNK = 8 * 1024
 APP_NAME = "trackprep"
 APP_URL = "https://github.com/jasonrobertfox/dj-track-prep"
+
+ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
+RECORDING_URL = \
+    "https://musicbrainz.org/ws/2/recording/{id}?inc=artists+releases+release-groups&fmt=json"
+COVER_URL = "https://coverartarchive.org/release-group/{id}/front-500"
 
 try:
     APP_VERSION = importlib_metadata.version(APP_NAME)
 except importlib_metadata.PackageNotFoundError:  # running from a source tree
     APP_VERSION = "0"
+USER_AGENT = f"{APP_NAME}/{APP_VERSION} ( {APP_URL} )"
+WORKER_NAME = "trackprep-lookup"
 
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _clock = time.monotonic
-_musicbrainz_lock = threading.Lock()
 
 
 class _GaveUp(Exception):
@@ -72,7 +78,10 @@ def identify(path: Path, timeout: float = DEFAULT_TIMEOUT, *,
         log.debug("%s: no title lookup, there is no AcoustID key", name)
         return None
     try:
-        return _identify(Path(path), timeout, key.strip(), name)
+        # Local work, outside the network bound.
+        duration, fingerprint = acoustid.fingerprint_file(str(path))
+        return _bounded(functools.partial(_ask, key.strip(), fingerprint, duration, name),
+                        timeout)
     except _GaveUp as e:
         log.info("%s: title lookup found nothing: %s", name, e)
     except Exception as e:
@@ -80,28 +89,102 @@ def identify(path: Path, timeout: float = DEFAULT_TIMEOUT, *,
     return None
 
 
-def _identify(path: Path, timeout: float, key: str, name: str) -> Metadata:
-    duration, fingerprint = acoustid.fingerprint_file(str(path))
-    response = acoustid.lookup(key, fingerprint, duration, meta="recordingids", timeout=timeout)
-    score, recording_id = _best_recording(response)
+def _bounded(ask: Callable[[float], Metadata], timeout: float) -> Metadata:
+    """Run the network part in a daemon thread; give up on it after `timeout` seconds."""
+    deadline = _clock() + timeout
+    outcome: dict[str, object] = {}
+
+    def work() -> None:
+        try:
+            outcome["result"] = ask(deadline)
+        except BaseException as e:  # handed to the caller, never printed by the thread
+            outcome["error"] = e
+
+    worker = threading.Thread(target=work, name=WORKER_NAME, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError(f"no answer within {timeout:g} s")
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    return outcome["result"]  # type: ignore[return-value]
+
+
+def _ask(key: str, fingerprint: bytes | str, duration: float, name: str,
+         deadline: float) -> Metadata:
+    """The network part: AcoustID, then MusicBrainz, then the cover."""
+    if isinstance(fingerprint, bytes):
+        fingerprint = fingerprint.decode("ascii")
+    answer = _json(_fetch("POST", ACOUSTID_URL, deadline, MAX_JSON_BYTES, data={
+        "client": key, "duration": str(int(duration)), "fingerprint": fingerprint,
+        "meta": "recordingids", "format": "json"}))
+    score, recording_id = _best_recording(answer)
     if score < MIN_SCORE:
         raise _GaveUp(f"best match scored {score:.2f}, below {MIN_SCORE}")
 
-    with _musicbrainz(timeout):
-        answer = musicbrainzngs.get_recording_by_id(recording_id,
-                                                    includes=["artists", "releases"])
-        recording = answer.get("recording") if isinstance(answer, dict) else None
-        if not isinstance(recording, dict):
-            raise _GaveUp("MusicBrainz sent no recording")
-        artist = _artist(recording.get("artist-credit"))
-        title = recording.get("title")
-        title = title.strip() if isinstance(title, str) else ""
-        if not artist or not title:
-            raise _GaveUp("MusicBrainz has no artist or no title for it")
-        year, release_id = _earliest_release(recording.get("release-list"))
-        artwork = _cover(release_id, name) if release_id else None
+    recording = _json(_fetch("GET", RECORDING_URL.format(id=recording_id), deadline,
+                             MAX_JSON_BYTES))
+    if not isinstance(recording, dict):
+        raise _GaveUp("MusicBrainz sent no recording")
+    artist = _artist(recording.get("artist-credit"))
+    title = recording.get("title")
+    title = title.strip() if isinstance(title, str) else ""
+    if not artist or not title:
+        raise _GaveUp("MusicBrainz has no artist or no title for it")
+    year, group_id = _earliest_release(recording.get("releases"))
+    artwork = _cover(group_id, deadline, name) if group_id else None
     return Metadata(artist, title, year, artwork)
 
+
+# -- HTTP ----------------------------------------------------------------------------------
+
+def _send(method: str, url: str, *, timeout: float, allow_redirects: bool,
+          data: dict | None = None) -> requests.Response:
+    """One streamed request. The only place that talks to the network; tests replace it."""
+    return requests.request(
+        method, url, data=data, timeout=(timeout, timeout), stream=True,
+        allow_redirects=allow_redirects,
+        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+
+
+def _fetch(method: str, url: str, deadline: float, cap: int, *,
+           allow_redirects: bool = False, data: dict | None = None) -> bytes:
+    """The body of a 200 answer, read before `deadline` and no longer than `cap` bytes."""
+    remaining = deadline - _clock()
+    if remaining <= 0:
+        raise TimeoutError(f"no time left to ask {url}")
+    response = _send(method, url, timeout=remaining, allow_redirects=allow_redirects,
+                     data=data)
+    try:
+        if response.status_code != 200:
+            raise _GaveUp(f"{url} answered HTTP {response.status_code}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = _read_some(response)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > cap:
+                raise _GaveUp(f"{url} answer is larger than {cap} bytes")
+            if _clock() > deadline:
+                raise TimeoutError(f"{url} answer was not complete in time")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        response.close()
+
+
+def _read_some(response: requests.Response) -> bytes:
+    """What one socket read brings, at most READ_CHUNK bytes; b"" at the end."""
+    return response.raw.read1(READ_CHUNK)
+
+
+def _json(body: bytes) -> object:
+    return json.loads(body.decode("utf-8"))
+
+
+# -- reading the answers -------------------------------------------------------------------
 
 def _best_recording(response: object) -> tuple[float, str]:
     """(score, recording id) of the best-scoring recording in an AcoustID answer."""
@@ -131,80 +214,56 @@ def _artist(credit: object) -> str:
     """Credited artists joined by MusicBrainz's join phrases, or `, ` where it gives none."""
     if not isinstance(credit, list):
         return ""
-    parts: list[str] = []
-    after_name = False
+    names: list[tuple[str, str]] = []  # (credited name, join phrase after it)
     for item in credit:
-        if isinstance(item, str):
-            parts.append(item)
-            after_name = False
-        elif isinstance(item, dict):
-            artist = item.get("artist")
-            name = item.get("name") or (artist.get("name") if isinstance(artist, dict) else None)
-            if not isinstance(name, str) or not name.strip():
-                continue
-            if after_name:
-                parts.append(", ")
-            parts.append(name.strip())
-            after_name = True
+        if not isinstance(item, dict):
+            continue
+        artist = item.get("artist")
+        name = item.get("name") or (artist.get("name") if isinstance(artist, dict) else None)
+        if not isinstance(name, str) or not name.strip():
+            continue
+        join = item.get("joinphrase")
+        names.append((name.strip(), join if isinstance(join, str) else ""))
+    parts: list[str] = []
+    for i, (name, join) in enumerate(names):
+        parts.append(name)
+        if i < len(names) - 1:
+            parts.append(join or ", ")
     return "".join(parts).strip()
 
 
 def _earliest_release(releases: object) -> tuple[str | None, str | None]:
-    """(year, release id) of the earliest dated release; undated: (None, first release id)."""
+    """(year, release group id) of the earliest dated release.
+
+    With no dated release: no year, and the first release's group.
+    """
     if not isinstance(releases, list):
         return None, None
-    ids = [r for r in releases if isinstance(r, dict) and isinstance(r.get("id"), str)]
-    dated = [r for r in ids
-             if isinstance(r.get("date"), str) and r["date"][:4].isdigit() and len(r["date"]) >= 4]
+    usable = [r for r in releases if isinstance(r, dict)]
+    dated = [r for r in usable if isinstance(r.get("date"), str)
+             and len(r["date"]) >= 4 and r["date"][:4].isdigit()]
     if dated:
         first = min(dated, key=lambda r: r["date"])
-        return first["date"][:4], first["id"]
-    return None, (ids[0]["id"] if ids else None)
+        return first["date"][:4], _group_id(first)
+    return None, (_group_id(usable[0]) if usable else None)
 
 
-def _cover(release_id: str, name: str) -> bytes | None:
-    """The release's front cover if it is a JPEG or PNG of at most 5 MB, else None."""
+def _group_id(release: dict) -> str | None:
+    group = release.get("release-group")
+    gid = group.get("id") if isinstance(group, dict) else None
+    return gid if isinstance(gid, str) and gid else None
+
+
+def _cover(group_id: str, deadline: float, name: str) -> bytes | None:
+    """The release group's front cover if it is a JPEG or PNG of at most 5 MB, else None."""
     try:
-        data = musicbrainzngs.get_image_front(release_id, size=COVER_SIZE)
+        # The Cover Art Archive redirects to where the image is stored; follow that one.
+        data = _fetch("GET", COVER_URL.format(id=group_id), deadline, MAX_ART_BYTES,
+                      allow_redirects=True)
     except Exception as e:
         log.debug("%s: no cover from the Cover Art Archive: %s: %s", name, type(e).__name__, e)
-        return None
-    if not isinstance(data, bytes) or len(data) > MAX_ART_BYTES:
-        log.debug("%s: cover dropped, not bytes or larger than 5 MB", name)
         return None
     if not (data.startswith(_JPEG_MAGIC) or data.startswith(_PNG_MAGIC)):
         log.debug("%s: cover dropped, it is not a JPEG or PNG", name)
         return None
     return data
-
-
-@contextmanager
-def _musicbrainz(timeout: float) -> Iterator[None]:
-    """musicbrainzngs with our user agent, one attempt per request and our timeout."""
-    with _musicbrainz_lock:
-        musicbrainzngs.set_useragent(APP_NAME, APP_VERSION, APP_URL)
-        original = _mb._safe_read
-        _mb._safe_read = functools.partial(_read_once, timeout=timeout)
-        try:
-            yield
-        finally:
-            _mb._safe_read = original
-
-
-def _read_once(opener, req, body=None, *args, timeout: float, **kwargs) -> bytes:
-    """Stand-in for musicbrainzngs' reader: one attempt, bounded in time and size."""
-    deadline = _clock() + timeout
-    with opener.open(req, body, timeout) as response:
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            if _clock() > deadline:
-                raise TimeoutError(f"answer took longer than {timeout:g} s")
-            chunk = response.read(READ_CHUNK)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > MAX_RESPONSE_BYTES:
-                raise _GaveUp("answer is larger than 5 MB")
-            chunks.append(chunk)
-    return b"".join(chunks)
