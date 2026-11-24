@@ -159,6 +159,7 @@ class FakeEmbedder:
         self._word_for_prompt = {text: word for word, text in prompts.items()}
         self._word_for_prompt["music"] = "music"
         self.text_calls: list[str] = []
+        self.audio_vec = None  # when set, audio() returns it for every file
 
     def axis(self, name: str):
         v = self._np.zeros(len(self.axes), dtype=self._np.float32)
@@ -177,6 +178,8 @@ class FakeEmbedder:
         return self.mix({a: 1.0 - lean, b: lean})
 
     def audio(self, path: Path):
+        if self.audio_vec is not None:
+            return self.audio_vec
         return self.vec_near(Path(path).stem)
 
     def text(self, prompt: str):
@@ -194,3 +197,30 @@ def prompts() -> dict[str, str]:
 @pytest.fixture
 def fake_embedder(prompts) -> FakeEmbedder:
     return FakeEmbedder(prompts)
+
+
+@pytest.fixture
+def store(settings):
+    from trackprep.store import Store
+
+    return Store(settings.db_path)
+
+
+@pytest.fixture
+def make_pipeline(settings, store, fake_structure, fake_embedder):
+    """Factory for a Pipeline on the fakes; audio always sounds "chill". Accepts `identify`."""
+    from trackprep.moods import MoodModel
+    from trackprep.pipeline import Pipeline
+
+    settings.ensure_folders()
+    fake_embedder.audio_vec = fake_embedder.vec_near("chill")
+
+    def _make(identify=None):
+        return Pipeline(settings, store, fake_structure, fake_embedder, MoodModel(), identify)
+
+    return _make
+
+
+@pytest.fixture
+def pipeline(make_pipeline):
+    return make_pipeline()

@@ -8,7 +8,7 @@ from PIL import Image
 
 from trackprep import tags as tags_module
 from trackprep.models import TrackName
-from trackprep.tags import place_in, read_basic_tags, write_tags
+from trackprep.tags import copy_into, move_into, place_in, read_basic_tags, write_tags
 
 NAME = TrackName("A", "B", "C Remix")
 
@@ -300,3 +300,54 @@ def test_place_in_counter_fits_windows_name_limit(tmp_path, make_mp3):
     second = place_in(out, make_mp3(name="2.mp3"), name)
     assert len(first.name) == 255
     assert len(second.name) <= 255 and second.name.endswith("x (2).mp3")
+
+
+# --- copy_into / move_into -------------------------------------------------------
+
+def test_copy_into_keeps_name_and_source(tmp_path):
+    src = tmp_path / "in" / "My Song.mp3"
+    src.parent.mkdir()
+    src.write_bytes(b"audio")
+    result = copy_into(tmp_path / "Originals", src)
+    assert result == tmp_path / "Originals" / "My Song.mp3"
+    assert result.read_bytes() == b"audio"
+    assert src.read_bytes() == b"audio"
+
+
+def test_copy_into_never_overwrites_a_different_file(tmp_path):
+    out = tmp_path / "Originals"
+    out.mkdir()
+    (out / "My Song.mp3").write_bytes(b"older")
+    (out / "My Song (2).mp3").write_bytes(b"older 2")
+    src = tmp_path / "My Song.mp3"
+    src.write_bytes(b"newer")
+    result = copy_into(out, src)
+    assert result.name == "My Song (3).mp3" and result.read_bytes() == b"newer"
+    assert (out / "My Song.mp3").read_bytes() == b"older"
+    assert (out / "My Song (2).mp3").read_bytes() == b"older 2"
+
+
+def test_move_into_keeps_any_extension_and_removes_source(tmp_path):
+    out = tmp_path / "Needs attention"
+    out.mkdir()
+    (out / "notes.wav").write_bytes(b"older")
+    src = tmp_path / "notes.wav"
+    src.write_bytes(b"newer")
+    result = move_into(out, src)
+    assert result.name == "notes (2).wav" and result.read_bytes() == b"newer"
+    assert not src.exists()
+
+
+def test_move_into_failed_copy_leaves_source_and_no_partial(tmp_path):
+    src = tmp_path / "a.mp3"
+    src.write_bytes(b"audio")
+    out = tmp_path / "out"
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    with mock.patch.object(tags_module.shutil, "copyfileobj", boom):
+        with pytest.raises(OSError):
+            move_into(out, src)
+    assert src.read_bytes() == b"audio"
+    assert list(out.iterdir()) == []

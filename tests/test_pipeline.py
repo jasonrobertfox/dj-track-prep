@@ -1,0 +1,316 @@
+import shutil
+import tempfile
+from pathlib import Path
+
+import mutagen.id3
+import pytest
+from mutagen.id3 import ID3
+
+from trackprep import pipeline as pipeline_module
+from trackprep.models import Cue, Metadata
+from trackprep.serato import has_cues, read_cues, write_cues
+
+
+def _to_inbox(settings, path):
+    return Path(shutil.move(path, settings.inbox / path.name))
+
+
+def _sidecar(settings, name):
+    return (settings.needs_attention / f"{name}.txt").read_text(encoding="utf-8").strip()
+
+
+def _log_text(settings):
+    return (settings.db_path.parent / "trackprep.log").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def work_root(tmp_path, monkeypatch):
+    """Point the system temp directory at an empty folder, to see what the pipeline leaves."""
+    root = tmp_path / "systemp"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    return root
+
+
+# --- the happy path --------------------------------------------------------------
+
+def test_happy_path(pipeline, settings, store, make_mp3):
+    src = make_mp3(seconds=240, name="artist - song (official video).mp3")
+    shutil.move(src, settings.inbox)
+    r = pipeline.process(settings.inbox / src.name)
+    assert r.ok and r.final_path == settings.set_bucket / "Artist - Song.mp3"
+    assert r.reason is None and r.track_id is not None
+    assert (settings.originals / "artist - song (official video).mp3").exists()
+    assert not (settings.inbox / src.name).exists()
+    assert has_cues(r.final_path)
+    tags = mutagen.id3.ID3(r.final_path)
+    assert tags["COMM::eng"].text[0].startswith("E")
+    assert tags["TCON"].text[0] == "chill"
+    assert tags["TPE1"].text[0] == "Artist" and tags["TIT2"].text[0] == "Song"
+
+
+def test_store_gets_the_whole_record(pipeline, settings, store, make_mp3):
+    src = make_mp3(seconds=60, name="a - b.mp3")
+    r = pipeline.process(_to_inbox(settings, src))
+    track = store.get_track(r.track_id)
+    assert track["path"] == r.final_path
+    assert (track["name"].artist, track["name"].title) == ("A", "B")
+    assert track["analysis"].bpm == 120.0
+    assert [c.pad for c in store.get_cues(r.track_id)] == [c.pad for c in read_cues(r.final_path)]
+    assert store.get_embedding(r.track_id).shape[0] > 0
+    words, energy, confirmed = store.get_tags(r.track_id)
+    assert words == {"chill"} and confirmed is False
+    assert energy == track["analysis"].energy
+    assert store.get_art_source(r.track_id) == "generated"
+
+
+def test_mood_words_are_written_in_vocabulary_order(pipeline, settings, fake_embedder, make_mp3):
+    fake_embedder.audio_vec = fake_embedder.mix({"fresh": 1.0, "chill": 1.0})
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert ID3(r.final_path)["TCON"].text[0] == "chill, fresh"
+
+
+def test_no_beat_found_still_writes_tags(pipeline, settings, fake_structure, make_mp3):
+    fake_structure.bpm, fake_structure.beats, fake_structure.downbeats = 0.0, [], []
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok
+    assert ID3(r.final_path)["TBPM"].text[0] == "0"
+
+
+def test_temp_copy_is_removed_after_success(pipeline, settings, make_mp3, work_root):
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok and list(work_root.iterdir()) == []
+
+
+# --- cover art ---------------------------------------------------------------------
+
+def test_every_processed_track_has_a_cover(pipeline, settings, store, make_mp3):
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    pictures = ID3(r.final_path).getall("APIC")
+    assert len(pictures) == 1 and pictures[0].data.startswith(b"\xff\xd8")
+    assert store.get_art_source(r.track_id) == "generated"
+
+
+def test_art_already_in_the_file_is_untouched(pipeline, settings, store, make_mp3_with_art):
+    src = make_mp3_with_art(name="a - b.mp3")
+    before = [p.data for p in ID3(src).getall("APIC")]
+    r = pipeline.process(_to_inbox(settings, src))
+    assert [p.data for p in ID3(r.final_path).getall("APIC")] == before
+    assert store.get_art_source(r.track_id) == "file"
+
+
+# --- lookup --------------------------------------------------------------------------
+
+def test_lookup_result_wins_and_brings_its_art(make_pipeline, settings, store, make_mp3):
+    art = b"\xff\xd8\xff\xe0 lookup cover"
+    seen = []
+
+    def identify(path):
+        seen.append(path)
+        return Metadata(artist="Real Artist", title="Real Title", year="1999", artwork=art)
+
+    r = make_pipeline(identify).process(_to_inbox(settings, make_mp3(name="wrong - name.mp3")))
+    assert r.final_path.name == "Real Artist - Real Title.mp3"
+    assert len(seen) == 1 and seen[0] != settings.inbox / "wrong - name.mp3"
+    tags = ID3(r.final_path)
+    assert tags.getall("APIC")[0].data == art and str(tags["TDRC"].text[0]) == "1999"
+    assert store.get_art_source(r.track_id) == "lookup"
+
+
+def test_tags_win_over_filename_when_lookup_finds_nothing(make_pipeline, settings, make_mp3):
+    src = make_mp3(name="wrong - name.mp3")
+    tags = ID3(src)
+    tags.add(mutagen.id3.TPE1(encoding=3, text=["Tag Artist"]))
+    tags.add(mutagen.id3.TIT2(encoding=3, text=["Tag Title"]))
+    tags.save(src)
+    r = make_pipeline(lambda path: None).process(_to_inbox(settings, src))
+    assert r.ok and r.final_path.name == "Tag Artist - Tag Title.mp3"
+
+
+def test_lookup_failure_does_not_fail_the_track(make_pipeline, settings, make_mp3):
+    def identify(path):
+        raise ConnectionError("no network")
+
+    r = make_pipeline(identify).process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok and r.final_path.name == "A - B.mp3"
+
+
+def test_lookup_is_not_called_when_disabled(make_pipeline, settings, make_mp3):
+    settings.lookup_enabled = False
+    calls = []
+    r = make_pipeline(calls.append).process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok and calls == []
+
+
+# --- cues ------------------------------------------------------------------------------
+
+def test_hand_set_cues_survive(pipeline, settings, store, make_mp3):
+    src = make_mp3(name="a - b.mp3")
+    mine = [Cue(3, 12.5, "My cue", "#123456")]
+    assert write_cues(src, mine)
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok
+    assert read_cues(r.final_path) == mine
+    assert len(store.get_cues(r.track_id)) > 1  # the picked cues are still kept for later
+
+
+def test_cue_data_we_cannot_rewrite_skips_cues_only(pipeline, settings, store, make_mp3,
+                                                    monkeypatch):
+    def refuse(*args, **kwargs):
+        raise ValueError("Serato Markers2 holds entries that cannot be rewritten safely")
+
+    monkeypatch.setattr(pipeline_module, "write_cues", refuse)
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok and not has_cues(r.final_path)
+    assert store.get_cues(r.track_id)
+    assert "cannot be rewritten safely" in _log_text(settings)
+
+
+# --- Originals ---------------------------------------------------------------------------
+
+def test_originals_copy_is_byte_identical(pipeline, settings, make_mp3):
+    src = make_mp3(name="a - b.mp3")
+    data = src.read_bytes()
+    pipeline.process(_to_inbox(settings, src))
+    assert (settings.originals / "a - b.mp3").read_bytes() == data
+
+
+def test_originals_never_overwrites_a_different_file(pipeline, settings, make_mp3):
+    (settings.originals / "a - b.mp3").write_bytes(b"someone else's file")
+    src = make_mp3(name="a - b.mp3")
+    data = src.read_bytes()
+    assert pipeline.process(_to_inbox(settings, src)).ok
+    assert (settings.originals / "a - b.mp3").read_bytes() == b"someone else's file"
+    assert (settings.originals / "a - b (2).mp3").read_bytes() == data
+
+
+# --- Needs attention -----------------------------------------------------------------------
+
+def test_corrupt_file_goes_to_needs_attention(pipeline, settings):
+    bad = settings.inbox / "broken.mp3"
+    bad.write_bytes(b"not audio")
+    r = pipeline.process(bad)
+    assert not r.ok
+    assert (settings.needs_attention / "broken.mp3").exists()
+    assert (settings.needs_attention / "broken.mp3.txt").read_text().strip() == "Could not read this file as audio"
+    assert r.reason == "Could not read this file as audio"
+    assert not bad.exists()
+    assert (settings.originals / "broken.mp3").read_bytes() == b"not audio"
+
+
+def test_non_mp3_goes_to_needs_attention(pipeline, settings):
+    wav = settings.inbox / "track.wav"
+    wav.write_bytes(b"RIFF....WAVE")
+    r = pipeline.process(wav)
+    assert not r.ok and r.reason == "Not an mp3 file"
+    assert (settings.needs_attention / "track.wav").read_bytes() == b"RIFF....WAVE"
+    assert _sidecar(settings, "track.wav") == "Not an mp3 file"
+    assert not wav.exists()
+
+
+def test_same_audio_twice_is_not_processed_twice(pipeline, settings, store, make_mp3):
+    src = make_mp3(name="a - b.mp3")
+    data = src.read_bytes()
+    first = pipeline.process(_to_inbox(settings, src))
+    again = settings.inbox / "copy of a - b.mp3"
+    again.write_bytes(data)
+    r = pipeline.process(again)
+    assert first.ok and not r.ok
+    assert r.reason == "Already processed as A - B.mp3"
+    assert _sidecar(settings, "copy of a - b.mp3") == "Already processed as A - B.mp3"
+    assert (settings.needs_attention / "copy of a - b.mp3").read_bytes() == data
+    assert [p.name for p in settings.set_bucket.iterdir()] == ["A - B.mp3"]
+    assert len(store.recent_tracks()) == 1
+
+
+def test_needs_attention_never_overwrites(pipeline, settings):
+    (settings.needs_attention / "broken.mp3").write_bytes(b"older")
+    bad = settings.inbox / "broken.mp3"
+    bad.write_bytes(b"not audio")
+    pipeline.process(bad)
+    assert (settings.needs_attention / "broken.mp3").read_bytes() == b"older"
+    assert (settings.needs_attention / "broken (2).mp3").read_bytes() == b"not audio"
+    assert _sidecar(settings, "broken (2).mp3") == "Could not read this file as audio"
+
+
+def test_locked_file_is_retried_then_parked(pipeline, settings, store, make_mp3, monkeypatch):
+    attempts, sleeps = [], []
+
+    def locked(folder, src, name):
+        attempts.append(folder)
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(pipeline_module, "place_in", locked)
+    monkeypatch.setattr(pipeline_module.time, "sleep", sleeps.append)
+    src = make_mp3(name="a - b.mp3")
+    r = pipeline.process(_to_inbox(settings, src))
+    assert attempts == [settings.set_bucket] * 3
+    assert sleeps == [2, 2]
+    assert not r.ok and r.reason == "File is in use by another program"
+    assert _sidecar(settings, "a - b.mp3") == "File is in use by another program"
+    assert (settings.originals / "a - b.mp3").exists()
+    assert list(settings.set_bucket.iterdir()) == [] and list(settings.inbox.iterdir()) == []
+    assert store.recent_tracks() == []
+
+
+def test_lock_that_clears_on_a_retry_is_fine(pipeline, settings, make_mp3, monkeypatch):
+    real = pipeline_module.place_in
+    calls = []
+
+    def locked_once(folder, src, name):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(13, "busy")
+        return real(folder, src, name)
+
+    monkeypatch.setattr(pipeline_module, "place_in", locked_once)
+    monkeypatch.setattr(pipeline_module.time, "sleep", lambda s: None)
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok and len(calls) == 2 and r.final_path.exists()
+
+
+def test_no_inbox_file_is_ever_lost(pipeline, settings, make_mp3, monkeypatch, work_root):
+    def boom(path, structure):
+        raise RuntimeError(f"model crashed on {path}")
+
+    monkeypatch.setattr(pipeline_module, "analyze", boom)
+    src = make_mp3(name="a - b.mp3")
+    data = src.read_bytes()
+    r = pipeline.process(_to_inbox(settings, src))
+    assert not r.ok
+    assert (settings.needs_attention / "a - b.mp3").read_bytes() == data
+    assert (settings.originals / "a - b.mp3").read_bytes() == data
+    assert list(settings.inbox.iterdir()) == []
+    reason = _sidecar(settings, "a - b.mp3")
+    assert reason == r.reason and reason.startswith("Could not process this file: ")
+    assert "/" not in reason and "Traceback" not in reason
+    log = _log_text(settings)
+    assert "Traceback" in log and "model crashed" in log
+    assert list(work_root.iterdir()) == []
+
+
+def test_failure_after_filing_takes_the_file_back_out(pipeline, settings, store, make_mp3,
+                                                     monkeypatch):
+    def broken_store(*args, **kwargs):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(store, "add_track", broken_store)
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert not r.ok and r.reason.startswith("Could not process this file: ")
+    assert list(settings.set_bucket.iterdir()) == []
+    assert (settings.needs_attention / "a - b.mp3").exists()
+
+
+def test_inbox_file_that_will_not_delete_still_counts_as_processed(pipeline, settings, make_mp3,
+                                                                    monkeypatch):
+    inbox_file = _to_inbox(settings, make_mp3(name="a - b.mp3"))
+    real_unlink = type(inbox_file).unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == inbox_file:
+            raise PermissionError(13, "busy")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(inbox_file), "unlink", unlink)
+    r = pipeline.process(inbox_file)
+    assert r.ok and r.final_path.exists() and inbox_file.exists()

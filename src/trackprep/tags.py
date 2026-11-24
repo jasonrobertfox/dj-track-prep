@@ -83,13 +83,41 @@ def place_in(folder: Path, src: Path, name: TrackName) -> Path:
     by copying, so this works across filesystems (a Windows drive under WSL). The source
     is removed only after the copy succeeds.
     """
-    folder.mkdir(parents=True, exist_ok=True)
     base = format_filename(name)[: -len(_SUFFIX)]
+    dest, copied = _copy_unique(folder, src, base, _SUFFIX)
+    if copied:
+        os.unlink(src)
+    return dest
+
+
+def copy_into(folder: Path, src: Path) -> Path:
+    """Copy `src` into `folder` under its own name, with the same never-overwrite rule as
+    `place_in` (` (2)`, ` (3)`, ... before the extension). The source is left in place."""
+    src = Path(src)
+    return _copy_unique(folder, src, src.stem, src.suffix)[0]
+
+
+def move_into(folder: Path, src: Path) -> Path:
+    """Like `copy_into`, then remove the source once the copy is complete."""
+    src = Path(src)
+    dest, copied = _copy_unique(folder, src, src.stem, src.suffix)
+    if copied:
+        os.unlink(src)
+    return dest
+
+
+def _copy_unique(folder: Path, src: Path, base: str, suffix: str) -> tuple[Path, bool]:
+    """Copy `src` to the first free `base[ (n)]suffix` in `folder` and return (path, True).
+
+    A candidate that is `src` itself is returned as (path, False) with nothing copied.
+    A partial copy is never left behind.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
     counter = 1
     while True:
-        dest = folder / _candidate(base, counter)
-        if dest.exists() and dest.resolve() == src.resolve():
-            return dest
+        dest = folder / _candidate(base, counter, suffix)
+        if dest.exists() and dest.resolve() == Path(src).resolve():
+            return dest, False
         try:
             out = open(dest, "xb")
         except FileExistsError:
@@ -102,14 +130,13 @@ def place_in(folder: Path, src: Path, name: TrackName) -> Path:
         except BaseException:
             dest.unlink(missing_ok=True)
             raise
-        os.unlink(src)
-        return dest
+        return dest, True
 
 
-def _candidate(base: str, counter: int) -> str:
+def _candidate(base: str, counter: int, suffix: str) -> str:
     if counter == 1:
-        return base + _SUFFIX
-    tail = f" ({counter}){_SUFFIX}"
+        return base + suffix
+    tail = f" ({counter}){suffix}"
     return cap_length(base, MAX_FILENAME_UNITS - len(tail)) + tail
 
 
