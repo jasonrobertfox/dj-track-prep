@@ -53,6 +53,68 @@ def make_mp3(tmp_path):
     return _make
 
 
+# Real encodes in every mp3 variant the frame-gain code handles: name -> (encoder args, source).
+# The stereo source has a different tone in each channel. The joint source is mostly the same
+# in both channels, with a small difference, so LAME codes it as mid/side. Every tone peaks
+# at about -20 dBFS, so raising it a few steps cannot clip.
+_TONE_MONO = "aevalsrc='0.1*sin(2*PI*440*t)':s=44100"
+_TONE_STEREO = "aevalsrc='0.1*sin(2*PI*440*t)|0.1*sin(2*PI*660*t)':s=44100"
+_TONE_JOINT = ("aevalsrc='0.1*sin(2*PI*440*t)+0.01*sin(2*PI*660*t)"
+               "|0.1*sin(2*PI*440*t)-0.01*sin(2*PI*660*t)':s=44100")
+ENCODES = {
+    "cbr_stereo_44k": (["-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k",
+                        "-joint_stereo", "0"], _TONE_STEREO),
+    "vbr_stereo_44k": (["-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-q:a", "4",
+                        "-joint_stereo", "0"], _TONE_STEREO),
+    "cbr_mono_44k": (["-ar", "44100", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k"],
+                     _TONE_MONO),
+    "cbr_stereo_22k": (["-ar", "22050", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "64k",
+                        "-joint_stereo", "0"], _TONE_STEREO),
+    "cbr_mono_22k": (["-ar", "22050", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "32k"],
+                     _TONE_MONO),
+    "cbr_mono_11k": (["-ar", "11025", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "32k"],
+                     _TONE_MONO),
+    "cbr_joint_11k": (["-ar", "11025", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "32k",
+                       "-joint_stereo", "1"], _TONE_JOINT),
+    "cbr_joint_48k": (["-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k",
+                       "-joint_stereo", "1"], _TONE_JOINT),
+    # A second, unrelated encoder (shine), so the code is not proven against LAME alone.
+    "shine_stereo_44k": (["-ar", "44100", "-ac", "2", "-c:a", "libshine", "-b:a", "128k"],
+                         _TONE_STEREO),
+}
+ENCODE_SECONDS = 3
+
+
+@pytest.fixture(scope="session")
+def _encode_cache(tmp_path_factory):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not on PATH")
+    return tmp_path_factory.mktemp("encodes")
+
+
+@pytest.fixture
+def make_encoded(_encode_cache, tmp_path):
+    """A fresh copy of a real ffmpeg encode from `ENCODES`, made once per test session.
+
+    make_encoded(encode, name=None) -> path in this test's tmp_path.
+    """
+
+    def _make(encode: str, name: str | None = None) -> Path:
+        cached = _encode_cache / f"{encode}.mp3"
+        if not cached.exists():
+            args, source = ENCODES[encode]
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                 "-i", source, "-t", str(ENCODE_SECONDS), *args, str(cached)],
+                check=True,
+            )
+        out = tmp_path / (name or f"{encode}.mp3")
+        shutil.copyfile(cached, out)
+        return out
+
+    return _make
+
+
 @pytest.fixture
 def make_mp3_with_art(make_mp3):
     """Like make_mp3, but the file carries a small generated JPEG as its front cover."""
