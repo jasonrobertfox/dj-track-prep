@@ -19,8 +19,9 @@ Before you start: Ubuntu 24.04 must be installed in WSL. If it is not, run
 
        git clone https://github.com/jasonrobertfox/dj-track-prep ~/dj-track-prep && ~/dj-track-prep/scripts/install_wsl.sh
 
-2. In PowerShell opened as administrator, run the command the install prints at the end. It
-   looks like this:
+2. In PowerShell opened as administrator, run the command the install prints at the end. Use
+   "Run as administrator" from your own Windows account, not a separate administrator
+   account: the startup task is set up for whoever runs it. It looks like this:
 
        powershell -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-24.04\home\<you>\dj-track-prep\scripts\register_startup.ps1"
 
@@ -77,8 +78,10 @@ several words.
 - Add, rename or remove words at the bottom of the review page. Renaming keeps what the tool
   has learned and updates every track. Removing a word takes it off every track. A new word
   has no description, so the tool only starts suggesting it once it has learned it from you.
-- The descriptions are in `[mood_prompts]` in `~/.trackprep/config.toml`, but editing them
-  there only affects a brand-new database. After the first run, changes there do nothing.
+- Each starting word's description was stored with the word when the tool's database was
+  first created. Renaming a word on the review page keeps its description. You can add a
+  `[mood_prompts]` table to `~/.trackprep/config.toml`, but it only affects a brand-new
+  database; after the first run, changes there do nothing.
 
 ## Needs attention
 
@@ -124,7 +127,9 @@ lost. Without `--yes` it only lists which cues would be lost.
 Every finished track has a cover. Artwork already in the file is kept. Otherwise the online
 lookup's cover is used, if that is on. Otherwise the tool draws one: the track's energy shape
 on a color from its mood words, with artist, title and energy. A drawn cover is redrawn when
-you change the track's words or energy; real artwork is never replaced.
+you change the track's words or energy; real artwork is never replaced. If you later put your
+own artwork on a track (in Serato or another tagger), the tool notices and leaves it alone
+from then on.
 
 ## Optional online lookup
 
@@ -158,8 +163,8 @@ model, also from the checklist) and `acoustid_key`. Restart the tool after chang
 
 ## Uninstall
 
-1. In PowerShell as administrator: run the same `register_startup.ps1` command with
-   `-Uninstall` added. This removes the startup task and the firewall rules. If you want WSL
+1. In PowerShell as administrator (from your own account, as when installing): run the same
+   `register_startup.ps1` command with `-Uninstall` added. This removes the startup task and the firewall rules. If you want WSL
    back on its old networking, delete the `networkingMode=mirrored` line from
    `%UserProfile%\.wslconfig` (a copy of your earlier file is beside it as
    `.wslconfig.before-trackprep`, if you had one).

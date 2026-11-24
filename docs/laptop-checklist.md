@@ -14,7 +14,7 @@ between sections.
   Serato. Called the *known track* below.
 - A second track, also with no cues. Called the *second track*.
 - Five more tracks you have not used for anything else, at least one a well-known commercial
-  release (for the optional lookup in item 19).
+  release (for the optional lookup in item 18).
 - A large mp3 (100 MB or more if you have one) on a USB stick.
 - Your phone, on the same wifi as the laptop.
 
@@ -83,6 +83,10 @@ next to it in your Music folder, outside the tool's own folders.
   Pass: the payload starts `01 01 43 55 45` (version, then `CUE`), not `01 01 43 4f 4c 4f 52`
   (`COLOR`), so the file Serato read in item 1 had no track color; if item 1 passed, this
   passes too.
+  If the payload starts with `COLOR` (`01 01 43 4f 4c 4f 52`): that track was loaded in
+  Serato at some point before, and the color is Serato's own track color, not something the
+  tool wrote, so this check tells us nothing. Repeat items 1 and 4 with a track that has
+  never been loaded in Serato (point `KNOWN` at it first).
   If item 1 failed: this may be why; tell Claude (the tool would need to write a color entry).
   Observed:
 
@@ -122,6 +126,9 @@ next to it in your Music folder, outside the tool's own folders.
 
 - [ ] **8. The tool can add a track to a Serato crate.**
   Do: in Explorer check that `_Serato_\Subcrates` is in your Music folder, next to `TrackPrep`.
+  If it is not there: stop here, write down where your `_Serato_` folder is (or that you
+  cannot find one), and do not run the command below; it would create a stray folder that
+  Serato never reads. Tell Claude.
   Close Serato, then write the crate the way the tool would:
   `uv run python -c 'import sys; from pathlib import Path; from trackprep.config import load_settings; from trackprep.serato import add_to_set_bucket_crate; s = load_settings(); s.setbucket_mode = "crate"; add_to_set_bucket_crate(Path(sys.argv[1]), s)' "$TP/Set Bucket/$(basename "$SECOND")"`
   Open Serato and open the crate named `Set Bucket`.
@@ -133,6 +140,12 @@ next to it in your Music folder, outside the tool's own folders.
   Observed:
 
 ## 3. The models
+
+Items 9 and 12 run the tool by hand with `trackprep process`. If you have logged off and on
+to Windows (or restarted) since installing, the startup task has already started trackprep
+in the background, and the command would race it for the same file. Stop it first, in
+Ubuntu: `pkill -INT -f "trackprep run"`, and wait a few seconds. Do this again after any
+later logon until you reach section 4.
 
 - [ ] **9. The section model installed, and how long one track takes.**
   Do: read the last lines the install printed: `Section model: all-in-one-infer` or
@@ -173,32 +186,39 @@ next to it in your Music folder, outside the tool's own folders.
 Start the tool the way it runs every day: in PowerShell, `Start-ScheduledTask -TaskName TrackPrep`.
 After a minute `http://localhost:8765` should show the review page.
 
-- [ ] **16. Three tracks go all the way through.**
+- [ ] **13. Three tracks go all the way through.**
   Do: drop three of the unused tracks into `Inbox` with Explorer. Wait (item 9's time, per
   track).
   Pass, for each: it is in `Set Bucket` under a cleaned `Artist - Title (Version).mp3` name;
   in Serato pads 1 to 4 have cues, the genre column shows mood words, comments show `E1` to
   `E10`, and there is a cover image; it is on the review page.
   If one lands in `Needs attention`: the `.txt` beside it says why (README, "Needs attention").
+  Note: the tool always saves its finished files with ID3 version 2.4 tags, while the cue
+  checks in section 1 used a copy at the track's own tag version. So if the pads are empty
+  here although item 1 passed, the version 2.4 conversion is the likely cause; tell Claude.
+  Also: press pad 2 on one of them and note whether it lands right on the beat, or slightly
+  early or late. Different mp3 decoders can disagree by tens of milliseconds.
   Observed:
 
-- [ ] **13. A slow copy is not picked up half-finished.**
+- [ ] **14. A slow copy is not picked up half-finished.**
   Do: copy the large mp3 from the USB stick straight into `Inbox` with Explorer.
   Pass: it ends up in `Set Bucket` (not `Needs attention`), and plays to its end in Serato at
   the right length.
   If not: tell Claude, with the `.txt` reason and the end of `~/.trackprep/trackprep.log`.
   Observed:
 
-- [ ] **14. A track open in Serato is not changed under it.**
-  Do: load one of item 16's tracks in Serato and play it. On the review page, tap one of its
+- [ ] **15. A track open in Serato is not changed under it.**
+  Do: load one of item 13's tracks in Serato and play it. On the review page, tap one of its
   mood words.
   Pass: the row shows "Could not update the file -- it may be open in your DJ software. Close
   it there and try again." and the word does not change. Eject the track in Serato, tap again:
   it changes.
-  If the change went through while it played: note whether playback glitched; tell Claude.
+  If instead the change went through while Serato had the track loaded: note that, and note
+  whether playback glitched. Then, in Serato, check that the track still plays from start to
+  end and still shows its cues on pads 1 to 4. Tell Claude either way.
   Observed:
 
-- [ ] **15. Tapping words while a track plays on the review page does not disturb playback.**
+- [ ] **16. Tapping words while a track plays on the review page does not disturb playback.**
   Do: on the review page press play on a track, then tap its own mood words on and off
   several times while it plays.
   Pass: playback carries on without stopping, skipping or restarting.
@@ -216,7 +236,7 @@ After a minute `http://localhost:8765` should show the review page.
   added, tell Claude.
   Observed:
 
-- [ ] **19. Optional: the online lookup.**
+- [ ] **18. Optional: the online lookup.**
   Only if you want it. Do: get a free AcoustID key (README, "Optional online lookup") and add
   `acoustid_key = "<key>"` to `~/.trackprep/config.toml`. Restart the tool:
   `pkill -INT -f "trackprep run"`, wait for it to stop, then `Start-ScheduledTask -TaskName TrackPrep`.
@@ -226,7 +246,7 @@ After a minute `http://localhost:8765` should show the review page.
   If not: copy the lookup lines from `~/.trackprep/trackprep.log` for Claude.
   Observed:
 
-- [ ] **18. Everything starts by itself after a restart.**
+- [ ] **19. Everything starts by itself after a restart.**
   Do: restart Windows and log in. Do not open Ubuntu or anything else. Drop the last unused
   track into `Inbox`.
   Pass: it appears in `Set Bucket` and on the review page.
