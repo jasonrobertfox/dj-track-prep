@@ -149,9 +149,10 @@ Restart the tool after either. Tracks already filed are not changed.
 The untouched original is always in `Originals`. The amount applied is recorded in the file
 itself, in a tag named `TRACKPREP_GAIN_STEPS` (the number of 1.5 dB steps, negative for
 quieter), and in the log. After the change the tool measures and decodes the result, and keeps
-it only if the level moved by the intended amount throughout the track and nothing else
-changed. If it cannot measure a track, or the result does not pass, it files the track as it
-came in and says why in the log.
+it only if the level moved by the intended amount and nothing else changed. The level is
+compared second by second, and a small share of seconds that moved by another amount is
+tolerated. If it cannot measure a track, or the result does not pass, it files the track as
+it came in and says why in the log.
 
 ## Optional online lookup
 
