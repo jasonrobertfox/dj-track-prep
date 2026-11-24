@@ -116,6 +116,34 @@ def make_encoded(_encode_cache, tmp_path):
 
 
 @pytest.fixture
+def make_tone(tmp_path):
+    """make_tone(peak_dbfs, name, kind="sine", seconds=4) -> a mono 1 kHz mp3 peaking at
+    `peak_dbfs`.
+
+    kind="bursts" gives 20 ms bursts of the tone twice a second: the same peak, much less
+    loudness, so raising it is limited by its peak.
+    """
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not on PATH")
+
+    def _make(peak_dbfs: float, name: str, kind: str = "sine", seconds: float = 4) -> Path:
+        amp = 10 ** (peak_dbfs / 20)
+        expr = f"{amp}*sin(2*PI*1000*t)"
+        if kind == "bursts":
+            expr = f"if(lt(mod(t,0.5),0.02),{expr},0)"
+        out = tmp_path / name
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+             "-i", f"aevalsrc='{expr}':s=44100", "-t", str(seconds), "-ac", "1",
+             "-c:a", "libmp3lame", "-b:a", "128k", str(out)],
+            check=True,
+        )
+        return out
+
+    return _make
+
+
+@pytest.fixture
 def make_mp3_with_art(make_mp3):
     """Like make_mp3, but the file carries a small generated JPEG as its front cover."""
 
@@ -306,8 +334,10 @@ def pipeline(make_pipeline):
 def processed_track(make_pipeline, settings, make_mp3, fake_structure, labelled_analysis):
     """A track with all eight cues, taken through the pipeline into Set Bucket.
 
-    Returns (track_id, final path).
+    Returns (track_id, final path). Leveling is off here: measuring a track this long twice
+    would slow every test that uses it, and the pipeline tests cover leveling with cues.
     """
+    settings.level_audio = False
     fake_structure.beats = list(labelled_analysis.beats)
     fake_structure.downbeats = list(labelled_analysis.downbeats)
     fake_structure.sections = list(labelled_analysis.sections)

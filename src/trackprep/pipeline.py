@@ -24,7 +24,8 @@ from trackprep.analysis import analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.cues import pick_cues
-from trackprep.models import Analysis, Cue, Metadata, TrackName
+from trackprep.loudness import STEP_DB, level
+from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
 from trackprep.moods import Embedder, MoodModel
 from trackprep.serato import add_to_set_bucket_crate, write_cues
 from trackprep.store import Store
@@ -107,26 +108,32 @@ class Pipeline:
             analysis = analyze(track, self.structure)
             step = "cue picking"
             cues = pick_cues(analysis)
-            self._write_cues(track, cues)
             step = "mood tagging"
             vec = self.embedder.audio(track)
             words = self.mood_model.predict(vec, self.embedder, self.store.prompts(),
                                             self.store.scale_groups())
             moods = [w for w in self.store.vocabulary() if w in words]
+            # Analysis and the embedding above hear the audio as it came in; everything
+            # written from here on (cues, cover, tags) lands on the leveled audio.
+            step = "volume leveling"
+            leveling = self._level(track, inbox_file, file_hash)
+            step = "cue writing"
+            self._write_cues(track, cues)
             step = "cover art"
             art, art_source = choose_art(track, meta.artwork if meta else None, name, analysis,
                                          moods, analysis.energy)
             step = "tag writing"
             write_tags(track, name, moods, analysis.energy, analysis.bpm, analysis.key,
                        year=meta.year if meta else None,
-                       artwork=art if art_source != "file" else None)
+                       artwork=art if art_source != "file" else None,
+                       gain_steps=leveling.steps if leveling and leveling.applied else None)
             step = "filing into Set Bucket"
             final = self._place(track, name)
             self._add_to_crate(final)
             step = "saving the track record"
             cover_hash = hashlib.sha256(art).hexdigest() if art_source == "generated" else None
             track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source,
-                                  cover_hash)
+                                  cover_hash, leveling)
         except _Park as e:
             return self._park(inbox_file, e.reason)
         except Exception:
@@ -162,6 +169,42 @@ class Pipeline:
         title = meta.title if meta and meta.title and meta.title.strip() else tag_title
         return clean_name(filename, artist, title)
 
+    def _level(self, track: Path, inbox_file: Path, file_hash: str) -> Leveling | None:
+        """Bring the working copy to the target loudness; None when leveling is switched off.
+
+        Never fails the track: any problem is logged and the track carries on unleveled.
+        `level` puts the original bytes back itself when its check fails; if it raised
+        instead, the working copy is checked against the inbox file's hash and copied
+        afresh from the inbox file if it changed.
+        """
+        if not self.settings.level_audio:
+            return None
+        try:
+            result = level(track, self.settings.target_lufs,
+                           protected_folders=self.settings.folders)
+        except Exception as e:
+            log.warning("%s: not leveled, leveling failed: %s", track.name, e)
+            self._restore_working_copy(track, inbox_file, file_hash)
+            return Leveling(None, 0, False, f"Leveling failed: {e}")
+        if result.applied:
+            log.info("%s: leveled by %+d steps (%+.1f dB), measured %.1f LUFS before",
+                     track.name, result.steps, result.steps * STEP_DB, result.measured_lufs)
+        elif result.note:
+            log.info("%s: not leveled: %s", track.name, result.note)
+        else:
+            log.info("%s: not leveled, already within a step of %.1f LUFS (measured %.1f)",
+                     track.name, self.settings.target_lufs, result.measured_lufs)
+        return result
+
+    def _restore_working_copy(self, track: Path, inbox_file: Path, file_hash: str) -> None:
+        """Make sure the working copy holds the inbox file's bytes; raise if it cannot."""
+        if _sha256(track) == file_hash:
+            return
+        log.warning("%s: leveling left the working copy changed; copying it again", track.name)
+        shutil.copyfile(inbox_file, track)
+        if _sha256(track) != file_hash:
+            raise RuntimeError("the working copy could not be restored after leveling failed")
+
     def _write_cues(self, track: Path, cues: list[Cue]) -> None:
         """Write picked cues unless the file has its own, or holds Serato data we must not touch."""
         try:
@@ -179,7 +222,7 @@ class Pipeline:
 
     def _save(self, file_hash: str, final: Path, name: TrackName, analysis: Analysis,
               cues: list[Cue], vec: np.ndarray, moods: list[str], art_source: str,
-              cover_hash: str | None) -> int:
+              cover_hash: str | None, leveling: Leveling | None) -> int:
         """Store the track; on failure leave no record and take the file out of Set Bucket."""
         track_id = None
         try:
@@ -188,6 +231,8 @@ class Pipeline:
             self.store.save_embedding(track_id, vec)
             self.store.set_tags(track_id, set(moods), analysis.energy, confirmed=False)
             self.store.set_art_source(track_id, art_source, cover_hash)
+            if leveling is not None:
+                self.store.set_leveling(track_id, leveling)
             return track_id
         except BaseException:
             if track_id is not None:

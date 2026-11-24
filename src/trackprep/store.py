@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from trackprep.config import DEFAULT_MOOD_PROMPTS, DEFAULT_SCALES, DEFAULT_VOCABULARY
-from trackprep.models import Analysis, Cue, Section, TrackName
+from trackprep.models import Analysis, Cue, Leveling, Section, TrackName
 
 ART_SOURCES = ("file", "lookup", "generated")
 
@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     analysis TEXT NOT NULL,
     art_source TEXT,
     file_stale INTEGER NOT NULL DEFAULT 0,
-    cover_hash TEXT
+    cover_hash TEXT,
+    gain_steps INTEGER NOT NULL DEFAULT 0,
+    measured_lufs REAL
 );
 CREATE TABLE IF NOT EXISTS cues (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -106,6 +108,11 @@ class Store:
                     "ALTER TABLE tracks ADD COLUMN file_stale INTEGER NOT NULL DEFAULT 0")
             if "cover_hash" not in columns:  # a database made before covers were hashed
                 self._db.execute("ALTER TABLE tracks ADD COLUMN cover_hash TEXT")
+            if "gain_steps" not in columns:  # a database made before volume leveling
+                self._db.execute(
+                    "ALTER TABLE tracks ADD COLUMN gain_steps INTEGER NOT NULL DEFAULT 0")
+            if "measured_lufs" not in columns:
+                self._db.execute("ALTER TABLE tracks ADD COLUMN measured_lufs REAL")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(words)")}
             for column, kind in (("prompt", "TEXT"), ("scale", "TEXT"), ("scale_rank", "INTEGER")):
                 if column not in columns:  # a database made before words carried these
@@ -160,6 +167,8 @@ class Store:
             "art_source": row["art_source"],
             "file_stale": bool(row["file_stale"]),
             "cover_hash": row["cover_hash"],
+            "gain_steps": row["gain_steps"],
+            "measured_lufs": row["measured_lufs"],
         }
 
     @_locked
@@ -340,6 +349,20 @@ class Store:
     @_locked
     def get_art_source(self, track_id: int) -> str | None:
         return self.get_track(track_id)["art_source"]
+
+    # -- volume leveling -----------------------------------------------------
+
+    @_locked
+    def set_leveling(self, track_id: int, leveling: Leveling) -> None:
+        """Record the loudness measured before leveling and the gain steps applied (0 when
+        leveling was not applied)."""
+        steps = leveling.steps if leveling.applied else 0
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE tracks SET gain_steps = ?, measured_lufs = ? WHERE id = ?",
+                (steps, leveling.measured_lufs, track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
 
     # -- file out of date ----------------------------------------------------
 

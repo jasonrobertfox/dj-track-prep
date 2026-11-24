@@ -749,3 +749,49 @@ def test_place_in_counts_a_claimed_name_as_filed_when_the_temp_name_will_not_go(
     assert not src.exists()
     assert sorted(p.name for p in out.iterdir() if p.suffix == ".mp3") == [dest.name]
     assert "temp" in caplog.text.lower()
+
+
+# --- the recorded gain shift ---------------------------------------------------------------
+
+def _gain_steps_frame(path):
+    frame = ID3(path).get("TXXX:TRACKPREP_GAIN_STEPS")
+    return None if frame is None else frame.text
+
+
+def test_gain_steps_are_written_as_a_txxx_frame(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-3)
+    assert _gain_steps_frame(p) == ["-3"]
+
+
+def test_gain_steps_frame_accumulates(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-2)
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-2)
+    assert _gain_steps_frame(p) == ["-4"]
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=5)
+    assert _gain_steps_frame(p) == ["1"]
+
+
+@pytest.mark.parametrize("gain_steps", [None, 0])
+def test_no_gain_steps_leaves_the_frame_alone(make_mp3, gain_steps):
+    fresh = make_mp3(name="fresh.mp3")
+    write_tags(fresh, NAME, ["chill"], 5, 120.0, None, gain_steps=gain_steps)
+    assert _gain_steps_frame(fresh) is None
+    leveled = make_mp3(name="leveled.mp3")
+    write_tags(leveled, NAME, ["chill"], 5, 120.0, None, gain_steps=-2)
+    write_tags(leveled, NAME, ["fresh"], 6, 120.0, None, gain_steps=gain_steps)
+    assert _gain_steps_frame(leveled) == ["-2"]
+
+
+@pytest.mark.parametrize("version", [3, 4])
+def test_write_moods_never_touches_the_gain_steps_frame(make_mp3, version):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 5, 120.0, None, gain_steps=-2)
+    if version == 3:
+        tags = ID3(p)
+        tags.save(p, v2_version=3)
+    before = ID3(p, translate=False)["TXXX:TRACKPREP_GAIN_STEPS"]
+    write_moods(p, ["fresh"], 8, artwork=_jpeg())
+    after = ID3(p, translate=False)["TXXX:TRACKPREP_GAIN_STEPS"]
+    assert after == before and after.text == ["-2"]

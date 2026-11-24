@@ -463,3 +463,60 @@ def test_two_stores_seeding_a_new_database_at_once_do_not_clash(settings, monkey
     monkeypatch.setattr(Store, "_meta", lambda self, key: False)
     with Store(settings.db_path) as again:
         assert again.vocabulary()[0] == "dirty"
+
+
+# --- volume leveling ---------------------------------------------------------------------
+
+def test_a_new_track_has_no_leveling(store, tid):
+    track = store.get_track(tid)
+    assert track["gain_steps"] == 0 and track["measured_lufs"] is None
+
+
+def test_leveling_round_trips(store, tid):
+    from trackprep.models import Leveling
+
+    store.set_leveling(tid, Leveling(-9.25, -3, True, None))
+    track = store.get_track(tid)
+    assert track["gain_steps"] == -3 and track["measured_lufs"] == -9.25
+    store.set_leveling(tid, Leveling(-14.2, 0, False, None))
+    track = store.get_track(tid)
+    assert track["gain_steps"] == 0 and track["measured_lufs"] == -14.2
+    store.set_leveling(tid, Leveling(None, 0, False, "Could not measure loudness"))
+    track = store.get_track(tid)
+    assert track["gain_steps"] == 0 and track["measured_lufs"] is None
+
+
+def test_set_leveling_on_unknown_track_raises(store):
+    from trackprep.models import Leveling
+
+    with pytest.raises(KeyError):
+        store.set_leveling(999, Leveling(-9.0, -3, True, None))
+
+
+def test_old_database_gains_the_two_columns(settings, sample_analysis):
+    import dataclasses
+    import json
+    import sqlite3
+
+    from trackprep.models import Leveling
+
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    old = sqlite3.connect(settings.db_path)
+    old.executescript("""
+        CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, file_hash TEXT NOT NULL UNIQUE,
+            path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, version TEXT,
+            analysis TEXT NOT NULL, art_source TEXT,
+            file_stale INTEGER NOT NULL DEFAULT 0, cover_hash TEXT);
+    """)
+    old.execute("INSERT INTO tracks (file_hash, path, artist, title, analysis)"
+                " VALUES ('h', 'a.mp3', 'A', 'B', ?)",
+                (json.dumps(dataclasses.asdict(sample_analysis)),))
+    old.commit()
+    old.close()
+    with Store(settings.db_path) as s:
+        [track] = s.recent_tracks()
+        assert track["gain_steps"] == 0 and track["measured_lufs"] is None
+        s.set_leveling(track["id"], Leveling(-8.0, -4, True, None))
+    with Store(settings.db_path) as again:  # opening twice does not add the columns twice
+        track = again.get_track(track["id"])
+        assert track["gain_steps"] == -4 and track["measured_lufs"] == -8.0

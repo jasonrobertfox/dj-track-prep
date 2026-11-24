@@ -1,6 +1,8 @@
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import mutagen.id3
 import pytest
@@ -286,7 +288,8 @@ def test_locked_file_is_retried_then_parked(pipeline, settings, store, make_mp3,
         raise PermissionError(13, "The process cannot access the file")
 
     monkeypatch.setattr(pipeline_module, "place_in", locked)
-    monkeypatch.setattr(pipeline_module.time, "sleep", sleeps.append)
+    # Only the pipeline's own sleeps: subprocess (ffmpeg, while leveling) sleeps too.
+    monkeypatch.setattr(pipeline_module, "time", SimpleNamespace(sleep=sleeps.append))
     src = make_mp3(name="a - b.mp3")
     r = pipeline.process(_to_inbox(settings, src))
     assert attempts == [settings.set_bucket] * 3
@@ -309,7 +312,7 @@ def test_lock_that_clears_on_a_retry_is_fine(pipeline, settings, make_mp3, monke
         return real(folder, src, name)
 
     monkeypatch.setattr(pipeline_module, "place_in", locked_once)
-    monkeypatch.setattr(pipeline_module.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pipeline_module, "time", SimpleNamespace(sleep=lambda s: None))
     r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
     assert r.ok and len(calls) == 2 and r.final_path.exists()
 
@@ -443,3 +446,157 @@ def test_park_of_an_undeletable_inbox_file_leaves_no_stray_copy(pipeline, settin
         assert not r.ok and r.reason == "Could not read this file as audio"
         assert list(settings.needs_attention.iterdir()) == []
         assert bad.read_bytes() == b"not audio"
+
+
+# --- volume leveling -------------------------------------------------------------------------
+
+def _loud(make_tone, name="a - b.mp3"):
+    """A 30 s 1 kHz tone peaking at -3 dBFS: about -6 LUFS, five steps above -14."""
+    return make_tone(-3.0, name, seconds=30)
+
+
+def test_pipeline_levels_the_track_and_records_it(pipeline, settings, store, make_tone,
+                                                  log_file):
+    from trackprep.loudness import measure
+
+    src = _loud(make_tone)
+    data = src.read_bytes()
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok, r.reason
+    original = settings.originals / "a - b.mp3"
+    assert original.read_bytes() == data
+    track = store.get_track(r.track_id)
+    steps = track["gain_steps"]
+    assert steps == -5
+    assert track["measured_lufs"] == pytest.approx(-6.0, abs=1.0)
+    assert ID3(r.final_path)["TXXX:TRACKPREP_GAIN_STEPS"].text == [str(steps)]
+    moved = measure(r.final_path).lufs - measure(original).lufs
+    assert moved == pytest.approx(steps * 1.5, abs=0.6)
+    assert "a - b.mp3: leveled by -5 steps (-7.5 dB)" in _log_text(settings)
+
+
+def test_energy_and_cues_are_the_same_with_and_without_leveling(
+        make_pipeline, settings, store, make_tone, fake_structure, fake_embedder, tmp_path):
+    from trackprep.config import Settings
+    from trackprep.moods import MoodModel
+    from trackprep.pipeline import Pipeline
+    from trackprep.store import Store
+
+    src = _loud(make_tone)
+    plain_settings = Settings(root=tmp_path / "plain", db_path=tmp_path / "plain.db",
+                              level_audio=False)
+    plain_settings.ensure_folders()
+    shutil.copyfile(src, plain_settings.inbox / src.name)
+    leveled = make_pipeline().process(_to_inbox(settings, src))
+    with Store(plain_settings.db_path) as plain_store:
+        plain = Pipeline(plain_settings, plain_store, fake_structure, fake_embedder,
+                         MoodModel()).process(plain_settings.inbox / src.name)
+        assert leveled.ok and plain.ok
+        assert store.get_track(leveled.track_id)["gain_steps"] != 0
+        assert plain_store.get_track(plain.track_id)["gain_steps"] == 0
+        assert (store.get_track(leveled.track_id)["analysis"]
+                == plain_store.get_track(plain.track_id)["analysis"])
+        assert store.get_cues(leveled.track_id) == plain_store.get_cues(plain.track_id)
+    assert read_cues(leveled.final_path) == read_cues(plain.final_path)
+    assert ID3(leveled.final_path)["COMM::eng"].text == ID3(plain.final_path)["COMM::eng"].text
+
+
+def test_leveling_off_in_settings_leaves_audio_untouched(pipeline, settings, store, make_tone,
+                                                        monkeypatch):
+    from trackprep.framegain import global_gains
+
+    settings.level_audio = False
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("level() ran with leveling switched off")
+
+    monkeypatch.setattr(pipeline_module, "level", must_not_run)
+    src = _loud(make_tone)
+    gains = global_gains(src)
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok, r.reason
+    assert global_gains(r.final_path) == gains
+    assert "TXXX:TRACKPREP_GAIN_STEPS" not in ID3(r.final_path)
+    track = store.get_track(r.track_id)
+    assert track["gain_steps"] == 0 and track["measured_lufs"] is None
+
+
+def test_leveling_failure_does_not_fail_the_track(pipeline, settings, store, make_tone,
+                                                  monkeypatch, log_file):
+    from trackprep.framegain import global_gains
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("loudnorm went wrong")
+
+    monkeypatch.setattr(pipeline_module, "level", broken)
+    src = _loud(make_tone)
+    gains = global_gains(src)
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok and r.reason is None
+    assert r.final_path == settings.set_bucket / "A - B.mp3"
+    assert global_gains(r.final_path) == gains
+    assert "TXXX:TRACKPREP_GAIN_STEPS" not in ID3(r.final_path)
+    assert store.get_track(r.track_id)["gain_steps"] == 0
+    assert "loudnorm went wrong" in _log_text(settings)
+
+
+def test_a_leveling_failure_that_changed_the_copy_is_undone(pipeline, settings, make_tone,
+                                                            monkeypatch):
+    from trackprep.framegain import apply_gain, global_gains
+
+    def changes_then_fails(path, *args, **kwargs):
+        apply_gain(path, -6)
+        raise RuntimeError("could not put the backup back")
+
+    monkeypatch.setattr(pipeline_module, "level", changes_then_fails)
+    src = _loud(make_tone)
+    gains = global_gains(src)
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok
+    assert global_gains(r.final_path) == gains
+
+
+def test_leveling_that_is_not_applied_writes_no_gain_frame(pipeline, settings, store,
+                                                           make_tone, monkeypatch, log_file):
+    from trackprep.models import Leveling
+
+    monkeypatch.setattr(pipeline_module, "level", lambda *a, **k: Leveling(
+        -6.0, 0, False, "The adjusted audio changed length, so the original was kept."))
+    r = pipeline.process(_to_inbox(settings, _loud(make_tone)))
+    assert r.ok
+    assert "TXXX:TRACKPREP_GAIN_STEPS" not in ID3(r.final_path)
+    track = store.get_track(r.track_id)
+    assert track["gain_steps"] == 0 and track["measured_lufs"] == -6.0
+    assert "not leveled: The adjusted audio changed length" in _log_text(settings)
+
+
+def test_level_is_given_the_working_copy_and_the_music_folders(pipeline, settings, make_tone,
+                                                               monkeypatch):
+    from trackprep import loudness
+
+    calls = []
+
+    def spy(path, target_lufs, *, protected_folders):
+        calls.append((Path(path), target_lufs, tuple(protected_folders)))
+        return loudness.level(path, target_lufs, protected_folders=protected_folders)
+
+    monkeypatch.setattr(pipeline_module, "level", spy)
+    settings.target_lufs = -12.0
+    assert pipeline.process(_to_inbox(settings, _loud(make_tone))).ok
+    [(path, target, folders)] = calls
+    assert target == -12.0 and folders == settings.folders
+    assert not any(path.resolve().is_relative_to(f.resolve()) for f in settings.folders)
+
+
+def test_leveled_file_keeps_its_cues_tags_and_cover(pipeline, settings, store, make_tone):
+    r = pipeline.process(_to_inbox(settings, _loud(make_tone)))
+    assert r.ok and store.get_track(r.track_id)["gain_steps"] != 0
+    assert has_cues(r.final_path)
+    assert read_cues(r.final_path) == store.get_cues(r.track_id)
+    tags = ID3(r.final_path)
+    assert tags["TCON"].text == ["chill"]
+    assert tags["COMM::eng"].text[0].startswith("E")
+    assert tags.getall("APIC")
+    check = subprocess.run(["ffmpeg", "-hide_banner", "-v", "warning", "-i", str(r.final_path),
+                            "-f", "null", "-"], capture_output=True, text=True)
+    assert check.returncode == 0 and check.stderr == ""

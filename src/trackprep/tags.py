@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 
 from mutagen.id3 import (
-    APIC, COMM, ID3, TBPM, TCON, TDRC, TIT2, TKEY, TPE1, ID3NoHeaderError, PictureType,
+    APIC, COMM, ID3, TBPM, TCON, TDRC, TIT2, TKEY, TPE1, TXXX, ID3NoHeaderError, PictureType,
 )
 
 from trackprep.atomic import fsync_dir, fsync_file, make_temp, save_atomically
@@ -25,6 +25,8 @@ from trackprep.titles import MAX_FILENAME_UNITS, cap_length, format_filename
 _UTF8 = 3  # ID3 text encoding
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _SUFFIX = ".mp3"
+# TXXX frame holding the total volume-leveling shift from the original audio, in 1.5 dB steps.
+GAIN_STEPS_DESC = "TRACKPREP_GAIN_STEPS"
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ def write_tags(
     key: str | None,
     year: str | None = None,
     artwork: bytes | None = None,
+    gain_steps: int | None = None,
 ) -> None:
     """Write the tool's frames and save as ID3v2.4, through `atomic.save_atomically`, so the
     file is either fully changed or left as it was.
@@ -54,7 +57,8 @@ def write_tags(
     For the pipeline's own working copy: it sets artist and title too. `key`, `year` and
     `artwork` set to None, and a `bpm` of 0 or less, leave whatever the file already has.
     An empty `moods` list removes the genre frame. Artwork bytes become the single
-    front-cover picture.
+    front-cover picture. A nonzero `gain_steps` (the volume-leveling shift just applied) is
+    added to the total in the TXXX:TRACKPREP_GAIN_STEPS frame; None or 0 leaves it alone.
     """
     try:
         tags = ID3(path)
@@ -71,8 +75,21 @@ def write_tags(
         tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
     if year is not None:
         tags.setall("TDRC", [TDRC(encoding=_UTF8, text=[year])])
+    if gain_steps:
+        total = _recorded_gain_steps(tags) + gain_steps
+        tags.setall(f"TXXX:{GAIN_STEPS_DESC}",
+                    [TXXX(encoding=_UTF8, desc=GAIN_STEPS_DESC, text=[str(total)])])
 
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=4))
+
+
+def _recorded_gain_steps(tags: ID3) -> int:
+    """The total shift the file already records, or 0 when it records none readable."""
+    frame = tags.get(f"TXXX:{GAIN_STEPS_DESC}")
+    try:
+        return int(str(frame.text[0]).strip())
+    except (AttributeError, IndexError, ValueError):
+        return 0
 
 
 def write_moods(path: Path, moods: list[str], energy: int, artwork: bytes | None = None) -> None:

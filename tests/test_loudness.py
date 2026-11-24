@@ -1,6 +1,5 @@
 """Measuring loudness with ffmpeg, choosing the steps, and leveling with a checked result."""
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,33 +10,6 @@ from trackprep.loudness import PEAK_CEILING_DB, Loudness, level, measure, steps_
 from trackprep.models import Leveling
 
 TARGET = -14.0
-
-
-@pytest.fixture
-def make_tone(tmp_path):
-    """make_tone(peak_dbfs, name, kind="sine") -> a 4 s mono 1 kHz mp3 peaking at `peak_dbfs`.
-
-    kind="bursts" gives 20 ms bursts of the tone twice a second: the same peak, much less
-    loudness, so raising it is limited by its peak.
-    """
-    if shutil.which("ffmpeg") is None:
-        pytest.skip("ffmpeg not on PATH")
-
-    def _make(peak_dbfs: float, name: str, kind: str = "sine") -> Path:
-        amp = 10 ** (peak_dbfs / 20)
-        expr = f"{amp}*sin(2*PI*1000*t)"
-        if kind == "bursts":
-            expr = f"if(lt(mod(t,0.5),0.02),{expr},0)"
-        out = tmp_path / name
-        subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-             "-i", f"aevalsrc='{expr}':s=44100", "-t", "4", "-ac", "1",
-             "-c:a", "libmp3lame", "-b:a", "128k", str(out)],
-            check=True,
-        )
-        return out
-
-    return _make
 
 
 @pytest.fixture
