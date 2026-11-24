@@ -1,6 +1,8 @@
 """Measuring loudness with ffmpeg, choosing the steps, and leveling with a checked result."""
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -276,6 +278,20 @@ def test_a_stretch_too_short_to_move_the_loudness_is_still_caught(make_tone, fol
     result = level(p, TARGET, protected_folders=folders)
     assert result.applied is False and "parts of the adjusted audio" in result.note
     assert p.read_bytes() == data
+
+
+def test_a_decode_that_hangs_is_stopped_and_counts_as_failed(make_tone, monkeypatch):
+    p = make_tone(-6.0, "x.mp3")
+    real_popen = subprocess.Popen
+
+    def hanging(args, **kwargs):  # an ffmpeg that never finishes
+        return real_popen([sys.executable, "-c", "import time; time.sleep(20)"], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", hanging)
+    monkeypatch.setattr(loudness_module, "MEASURE_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    assert loudness_module._decode(p) is None
+    assert time.monotonic() - started < 10
 
 
 def _block_peaks(path: Path) -> np.ndarray:

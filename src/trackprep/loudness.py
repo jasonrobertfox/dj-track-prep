@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -236,20 +237,33 @@ def _decode(path: Path) -> _Decoded | None:
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
         except OSError:
             return None
-        with proc:
-            while True:
-                chunk = proc.stdout.read(block_bytes)
-                if not chunk:
-                    break
-                frames = len(chunk) // (4 * channels)
-                if frames == 0:
-                    continue
-                block = np.frombuffer(chunk[:frames * 4 * channels], dtype="<f4")
-                block = block.reshape(frames, channels).astype(np.float64)
-                rms.append(np.sqrt(np.mean(block ** 2, axis=0)))
-                peak.append(np.max(np.abs(block), axis=0))
-                samples += frames
-        if proc.returncode != 0:
+        # The same bound as `measure`: past it ffmpeg is killed, and the decode has failed.
+        timed_out = threading.Event()
+
+        def stop() -> None:
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(MEASURE_TIMEOUT_SECONDS, stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            with proc:
+                while True:
+                    chunk = proc.stdout.read(block_bytes)
+                    if not chunk:
+                        break
+                    frames = len(chunk) // (4 * channels)
+                    if frames == 0:
+                        continue
+                    block = np.frombuffer(chunk[:frames * 4 * channels], dtype="<f4")
+                    block = block.reshape(frames, channels).astype(np.float64)
+                    rms.append(np.sqrt(np.mean(block ** 2, axis=0)))
+                    peak.append(np.max(np.abs(block), axis=0))
+                    samples += frames
+        finally:
+            timer.cancel()
+        if timed_out.is_set() or proc.returncode != 0:
             return None
         err.seek(0)
         lines = err.read().decode("utf-8", "replace").splitlines()
