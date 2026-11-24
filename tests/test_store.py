@@ -269,3 +269,41 @@ def test_a_store_is_safe_to_use_from_several_threads_at_once(settings, sample_an
         t.join()
     assert errors == []
     assert len(s.recent_tracks(limit=-1)) == 200
+
+
+def test_file_stale_flag_defaults_off_and_round_trips(store, tid):
+    assert store.get_track(tid)["file_stale"] is False
+    store.set_file_stale(tid, True)
+    assert store.get_track(tid)["file_stale"] is True
+    assert store.recent_tracks()[0]["file_stale"] is True
+    store.set_file_stale(tid, False)
+    assert store.get_track(tid)["file_stale"] is False
+
+
+def test_set_file_stale_on_unknown_track_raises(store):
+    with pytest.raises(KeyError):
+        store.set_file_stale(999, True)
+
+
+def test_a_database_made_before_the_flag_existed_opens_and_gains_it(settings, sample_analysis):
+    import sqlite3
+
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    old = sqlite3.connect(settings.db_path)
+    old.executescript("""
+        CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, file_hash TEXT NOT NULL UNIQUE,
+            path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, version TEXT,
+            analysis TEXT NOT NULL, art_source TEXT);
+    """)
+    old.execute("INSERT INTO tracks (file_hash, path, artist, title, analysis)"
+                " VALUES ('h', 'a.mp3', 'A', 'B', ?)",
+                (__import__("json").dumps(__import__("dataclasses").asdict(sample_analysis)),))
+    old.commit()
+    old.close()
+    with Store(settings.db_path) as s:
+        [track] = s.recent_tracks()
+        assert track["file_stale"] is False
+        s.set_file_stale(track["id"], True)
+        assert s.get_track(track["id"])["file_stale"] is True
+    with Store(settings.db_path) as again:  # opening twice does not add the column twice
+        assert again.get_track(track["id"])["file_stale"] is True

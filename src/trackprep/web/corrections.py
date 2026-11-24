@@ -2,7 +2,9 @@
 
 If the file cannot be written, the store is left as it was, so the two never disagree.
 The one exception is a vocabulary rename or removal, which touches many files: a file that
-cannot be written is skipped and named in the result, and the word itself still changes.
+cannot be written is skipped, named in the result and flagged in the store as out of date,
+and the word itself still changes. Any later successful write to that file clears the flag;
+"Looks right" on a flagged track writes the file.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ OTHER_END_OF_GRIT_SCALE = {"dirty": "filthy", "filthy": "dirty"}
 FILE_LOCKED = ("Could not update the file -- it may be open in your DJ software. "
                "Close it there and try again.")
 FILE_GONE = "This track's file is no longer where the tool left it."
+FILE_STALE = "The file still has old words -- tap Looks right to write them again."
 NO_SUCH_TRACK = "No such track."
 NOT_A_WORD = '"{word}" is not one of the mood words.'
 WORD_TAKEN = '"{word}" is already one of the mood words.'
@@ -115,9 +118,15 @@ class Corrections:
             self.store.set_tags(track_id, words, energy, confirmed=True)
 
     def confirm(self, track_id: int) -> None:
-        """"Looks right": mark the track's words and energy as confirmed. The file is untouched."""
+        """"Looks right": mark the track's words and energy as confirmed.
+
+        The file is untouched, unless it is flagged out of date: then it is written first,
+        and the track is confirmed only once that write succeeds.
+        """
         with self._lock:
-            _, words, energy = self._load(track_id)
+            track, words, energy = self._load(track_id)
+            if track["file_stale"]:
+                self._write(track, self.store.vocabulary(), words, energy)
             self.store.set_tags(track_id, words, energy, confirmed=True)
 
     # -- vocabulary ----------------------------------------------------------------
@@ -174,13 +183,15 @@ class Corrections:
             try:
                 self._write(track, vocabulary, change(words), energy)
             except (Conflict, Gone) as e:
+                self.store.set_file_stale(track_id, True)
                 skipped.append({"id": track_id, "name": display_name(track["name"]),
                                 "reason": e.message})
         return skipped
 
     def _write(self, track: dict, vocabulary: list[str], words: set[str], energy: int) -> None:
-        """Write words (in vocabulary order) and energy into the file, and redraw a generated
-        cover. Gone if the file has moved, Conflict if it cannot be written."""
+        """Write words (in vocabulary order) and energy into the file, redraw a generated
+        cover, and clear the track's out-of-date flag. Gone if the file has moved, Conflict
+        if it cannot be written."""
         path = track["path"]
         if not path.is_file():
             raise Gone(FILE_GONE)
@@ -195,6 +206,8 @@ class Corrections:
         except (OSError, MutagenError) as e:
             log.warning("%s: could not write the correction: %s", path.name, e)
             raise Conflict(FILE_LOCKED) from e
+        if track["file_stale"]:
+            self.store.set_file_stale(track["id"], False)
 
 
 class Refitter:

@@ -6,10 +6,14 @@ pipeline processes is guessed with it. Tracks are addressed by id only.
 """
 from __future__ import annotations
 
+import ipaddress
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, FastAPI, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import (
+    FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response,
+)
 from jinja2 import Environment, PackageLoader
 from mutagen import MutagenError
 from pydantic import BaseModel
@@ -19,7 +23,7 @@ from trackprep.config import Settings
 from trackprep.moods import MoodModel
 from trackprep.store import Store
 from trackprep.web.corrections import (
-    FILE_GONE, NO_SUCH_TRACK, CorrectionError, Corrections, Gone, NotFound, Refitter,
+    FILE_GONE, FILE_STALE, NO_SUCH_TRACK, CorrectionError, Corrections, Gone, NotFound, Refitter,
     display_name,
 )
 
@@ -28,6 +32,12 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 _templates = Environment(loader=PackageLoader("trackprep.web", "templates"), autoescape=True)
 _templates.globals["FILE_GONE"] = FILE_GONE
+_templates.globals["FILE_STALE"] = FILE_STALE
+
+SAFE_METHODS = ("GET", "HEAD")
+NO_HOST = "Missing Host header."
+WRONG_HOST = "This page answers only at localhost or at this computer's IP address."
+WRONG_ORIGIN = "Changes are accepted only from this page itself."
 
 
 class EnergyChange(BaseModel):
@@ -50,6 +60,23 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel) -> FastA
     app.state.mood_model = mood_model
     fixes = Corrections(store)
     refit = Refitter(store, mood_model)
+
+    @app.middleware("http")
+    async def same_site_only(request: Request, call_next):
+        """Refuse requests a page from another site could make: any request addressed to a
+        host name other than localhost (DNS rebinding), and changes from another origin."""
+        host = request.headers.get("host")
+        if not host:
+            return PlainTextResponse(NO_HOST, status_code=400)
+        here = _host_and_port(host, request.url.scheme)
+        if here is None or not _local_or_ip(here[0]):
+            return PlainTextResponse(WRONG_HOST, status_code=403)
+        origin = request.headers.get("origin")
+        if request.method not in SAFE_METHODS and origin is not None:
+            parts = urlsplit(origin)
+            if _host_and_port(parts.netloc, parts.scheme) != here:
+                return PlainTextResponse(WRONG_ORIGIN, status_code=403)
+        return await call_next(request)
 
     @app.exception_handler(CorrectionError)
     async def refused(request: Request, exc: CorrectionError) -> JSONResponse:
@@ -122,6 +149,28 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel) -> FastA
     return app
 
 
+def _host_and_port(netloc: str, scheme: str) -> tuple[str, int] | None:
+    """(lower-case hostname without IPv6 brackets, port) from `host[:port]`, or None."""
+    try:
+        parts = urlsplit("//" + netloc)
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return parts.hostname, port if port is not None else (443 if scheme == "https" else 80)
+
+
+def _local_or_ip(hostname: str) -> bool:
+    if hostname == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return True
+
+
 def _track(store: Store, track_id: int) -> dict:
     try:
         return store.get_track(track_id)
@@ -142,7 +191,8 @@ def _row(store: Store, track: dict) -> dict:
     except OSError:
         version, missing = 0, True
     return {"id": track["id"], "name": display_name(track["name"]), "words": words,
-            "energy": energy, "confirmed": confirmed, "missing": missing, "version": version}
+            "energy": energy, "confirmed": confirmed, "missing": missing, "version": version,
+            "stale": track["file_stale"]}
 
 
 def _row_html(store: Store, track_id: int) -> str:

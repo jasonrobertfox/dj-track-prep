@@ -16,7 +16,7 @@
     <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
     <button type="button" class="confirm">Looks right</button>
   </div>
-  <p class="msg" id="msg-{{ t.id }}" role="status">{% if t.missing %}{{ FILE_GONE }}{% endif %}</p>
+  <p class="msg" id="msg-{{ t.id }}" role="status">{% if t.missing %}{{ FILE_GONE }}{% elif t.stale %}{{ FILE_STALE }}{% endif %}</p>
 </li>
 {%- endmacro -%}
 
@@ -202,7 +202,7 @@ async function vocabulary(method, url, body) {
     if (skipped.length) {
       msg.textContent = "These files could not be updated and still show the old word: " +
         skipped.map((s) => s.name).join("; ") +
-        ". Changing one of their words or energy here later writes it again.";
+        ". Tap Looks right on those rows to write them again.";
     }
     return true;
   } catch (e) {

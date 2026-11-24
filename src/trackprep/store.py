@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     title TEXT NOT NULL,
     version TEXT,
     analysis TEXT NOT NULL,
-    art_source TEXT
+    art_source TEXT,
+    file_stale INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cues (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -88,6 +89,10 @@ class Store:
         self._db.execute("PRAGMA foreign_keys = ON")
         with self._db:
             self._db.executescript(_SCHEMA)
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(tracks)")}
+            if "file_stale" not in columns:  # a database made before the flag existed
+                self._db.execute(
+                    "ALTER TABLE tracks ADD COLUMN file_stale INTEGER NOT NULL DEFAULT 0")
             seeded = self._db.execute("SELECT 1 FROM meta WHERE key = 'vocab_seeded'").fetchone()
             if not seeded:
                 self._db.executemany("INSERT OR IGNORE INTO words (word) VALUES (?)",
@@ -124,6 +129,7 @@ class Store:
             "name": TrackName(row["artist"], row["title"], row["version"]),
             "analysis": _analysis_from_json(row["analysis"]),
             "art_source": row["art_source"],
+            "file_stale": bool(row["file_stale"]),
         }
 
     @_locked
@@ -276,3 +282,15 @@ class Store:
     @_locked
     def get_art_source(self, track_id: int) -> str | None:
         return self.get_track(track_id)["art_source"]
+
+    # -- file out of date ----------------------------------------------------
+
+    @_locked
+    def set_file_stale(self, track_id: int, stale: bool) -> None:
+        """Mark that the track's file does not yet hold the words and energy stored here
+        (a vocabulary change could not write it)."""
+        with self._db:
+            cur = self._db.execute("UPDATE tracks SET file_stale = ? WHERE id = ?",
+                                   (int(stale), track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)

@@ -13,6 +13,7 @@ from trackprep.web.app import create_app
 
 LOCKED = "Could not update the file -- it may be open in your DJ software. Close it there and try again."
 GONE = "This track's file is no longer where the tool left it."
+STALE = "The file still has old words -- tap Looks right to write them again."
 
 
 class SpyModel(MoodModel):
@@ -34,7 +35,7 @@ def mood_model():
 
 @pytest.fixture
 def client(settings, store, mood_model):
-    with TestClient(create_app(settings, store, mood_model)) as c:
+    with TestClient(create_app(settings, store, mood_model), base_url="http://localhost") as c:
         yield c
 
 
@@ -589,3 +590,164 @@ def test_failed_refit_is_logged_and_does_not_break_the_page(client, track, mood_
     r = client.post(f"/tracks/{track['id']}/confirm")
     assert r.status_code == 200
     assert "boom" in caplog.text
+
+
+# -- cross-site protection --------------------------------------------------------------
+
+@pytest.mark.parametrize("route", ["/words/fresh", "/confirm"])
+def test_foreign_origin_is_refused_and_changes_nothing(client, store, track, mood_model, route):
+    before = track["path"].read_bytes()
+    fits = len(mood_model.fits)
+    r = client.post(f"/tracks/{track['id']}{route}", headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+    assert "\n" not in r.text.strip() and r.text.strip()
+    assert track["path"].read_bytes() == before
+    assert store.get_tags(track["id"]) == ({"chill"}, 5, False)
+    assert len(mood_model.fits) == fits
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:8765", "http://127.0.0.1", "null"])
+def test_origin_with_another_host_or_port_is_refused(client, track, origin):
+    r = client.post(f"/tracks/{track['id']}/confirm", headers={"Origin": origin})
+    assert r.status_code == 403
+
+
+def test_same_origin_is_allowed(client, store, track):
+    r = client.post(f"/tracks/{track['id']}/words/fresh", headers={"Origin": "http://localhost"})
+    assert r.status_code == 200
+    assert store.get_tags(track["id"])[0] == {"chill", "fresh"}
+
+
+def test_same_origin_with_a_port_is_allowed(client, track):
+    r = client.post(f"/tracks/{track['id']}/confirm",
+                    headers={"Host": "192.168.1.20:8765", "Origin": "http://192.168.1.20:8765"})
+    assert r.status_code == 200
+
+
+def test_no_origin_is_allowed(client, track):
+    assert client.post(f"/tracks/{track['id']}/confirm").status_code == 200
+
+
+def test_foreign_origin_on_a_get_is_allowed(client):
+    assert client.get("/", headers={"Origin": "http://evil.example"}).status_code == 200
+
+
+def test_a_host_name_other_than_localhost_is_refused(client):
+    assert client.get("/", headers={"Host": "evil.example:8765"}).status_code == 403
+    assert client.get("/", headers={"Host": "evil.example"}).status_code == 403
+
+
+@pytest.mark.parametrize("host", ["192.168.1.20:8765", "localhost:8765", "127.0.0.1:8765",
+                                  "[::1]:8765", "[fe80::1]", "LOCALHOST:8765"])
+def test_localhost_and_ip_addresses_are_allowed(client, host):
+    assert client.get("/", headers={"Host": host}).status_code == 200
+
+
+def test_missing_host_header_is_400(settings, store, mood_model):
+    import asyncio
+
+    app = create_app(settings, store, mood_model)
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/", "raw_path": b"/",
+             "root_path": "", "query_string": b"", "headers": [],
+             "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 8765)}
+    asyncio.run(app(scope, receive, send))
+    assert sent[0]["status"] == 400
+
+
+# -- files a vocabulary change could not write --------------------------------------------
+
+def _rename_with_one_stuck(client, make_stored_track, monkeypatch):
+    ok = make_stored_track("Good", "One", words=["fresh"])
+    stuck = make_stored_track("Stuck", "Two", words=["fresh"], energy=6)
+    real_write = corrections.write_tags
+
+    def write(path, *args, **kwargs):
+        if Path(path) == stuck["path"]:
+            raise PermissionError(13, "in use")
+        return real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(corrections, "write_tags", write)
+    assert client.post("/vocabulary/fresh/rename", json={"to": "crisp"}).status_code == 200
+    monkeypatch.setattr(corrections, "write_tags", real_write)
+    return ok, stuck
+
+
+def test_partial_rename_flags_only_the_skipped_track(client, store, make_stored_track,
+                                                     monkeypatch):
+    ok, stuck = _rename_with_one_stuck(client, make_stored_track, monkeypatch)
+    assert store.get_track(stuck["id"])["file_stale"] is True
+    assert store.get_track(ok["id"])["file_stale"] is False
+
+
+def test_partial_remove_flags_the_skipped_track(client, store, make_stored_track, monkeypatch):
+    t = make_stored_track(words=["fresh"])
+    _locked(monkeypatch)
+    client.delete("/vocabulary/fresh")
+    assert store.get_track(t["id"])["file_stale"] is True
+
+
+def test_flag_shows_on_the_row_after_a_reload(client, make_stored_track, monkeypatch):
+    ok, stuck = _rename_with_one_stuck(client, make_stored_track, monkeypatch)
+    html = client.get("/").text
+    assert STALE in _row_html(html, stuck["id"])
+    assert STALE not in _row_html(html, ok["id"])
+
+
+def test_looks_right_on_a_flagged_track_writes_the_file_and_clears_the_flag(
+        client, store, make_stored_track, monkeypatch, sample_analysis):
+    ok, stuck = _rename_with_one_stuck(client, make_stored_track, monkeypatch)
+    assert _genre(stuck["path"]) == "fresh"
+    r = client.post(f"/tracks/{stuck['id']}/confirm")
+    assert r.status_code == 200
+    assert _genre(stuck["path"]) == "crisp"
+    assert _comment(stuck["path"]) == "E6"
+    assert _apic(stuck["path"]) == generate_cover(stuck["name"], sample_analysis.energy_curve,
+                                                  ["crisp"], 6)
+    assert store.get_track(stuck["id"])["file_stale"] is False
+    assert store.get_tags(stuck["id"]) == ({"crisp"}, 6, True)
+    assert STALE not in r.text
+
+
+def test_a_word_toggle_on_a_flagged_track_clears_the_flag(client, store, make_stored_track,
+                                                          monkeypatch):
+    ok, stuck = _rename_with_one_stuck(client, make_stored_track, monkeypatch)
+    client.post(f"/tracks/{stuck['id']}/words/chill")
+    assert _genre(stuck["path"]) == "chill, crisp"
+    assert store.get_track(stuck["id"])["file_stale"] is False
+
+
+def test_failed_looks_right_on_a_flagged_track_leaves_it_flagged_and_unconfirmed(
+        client, store, make_stored_track, monkeypatch, mood_model):
+    ok, stuck = _rename_with_one_stuck(client, make_stored_track, monkeypatch)
+    _locked(monkeypatch)
+    fits = len(mood_model.fits)
+    r = client.post(f"/tracks/{stuck['id']}/confirm")
+    assert r.status_code == 409
+    assert r.json()["detail"] == LOCKED
+    assert store.get_track(stuck["id"])["file_stale"] is True
+    assert store.get_tags(stuck["id"])[2] is False  # not a training example yet
+    assert len(store.confirmed_examples()) == 0
+    assert len(mood_model.fits) == fits
+
+
+def test_looks_right_on_a_flagged_track_whose_file_is_gone_is_410(client, store,
+                                                                  make_stored_track, monkeypatch):
+    ok, stuck = _rename_with_one_stuck(client, make_stored_track, monkeypatch)
+    stuck["path"].unlink()
+    assert client.post(f"/tracks/{stuck['id']}/confirm").status_code == 410
+    assert store.get_track(stuck["id"])["file_stale"] is True
+    assert store.get_tags(stuck["id"])[2] is False
+
+
+def test_looks_right_without_the_flag_still_leaves_the_file_alone(client, track, monkeypatch):
+    _locked(monkeypatch)  # any write attempt would fail
+    assert client.post(f"/tracks/{track['id']}/confirm").status_code == 200
