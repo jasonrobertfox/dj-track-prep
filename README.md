@@ -139,7 +139,8 @@ the tool shifts those values. That changes the volume in every player and leaves
 otherwise exactly as it was. The change comes in steps of 1.5 dB, so tracks land within about
 a step of each other; Serato's Auto Gain can stay on for the fine matching. A quiet track is
 raised only as far as its peaks allow without clipping, so a very dynamic one can stay a
-little quieter than the rest.
+little quieter than the rest. A track Serato has already analyzed is left at its own level, and
+Serato's Auto Gain setting covers those.
 
 The target is -14 LUFS. To change it, add a line such as `target_lufs = -12` (higher is
 louder) to `~/.trackprep/config.toml`; to switch leveling off, add `level_audio = false`.

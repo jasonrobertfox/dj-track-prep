@@ -204,3 +204,28 @@ def test_level_refuses_a_music_folder_spelled_in_another_case(make_tone, setting
     shutil.copyfile(make_tone(-6.0, "loud.mp3"), p)
     with pytest.raises(ValueError):
         level(p, TARGET, protected_folders=settings.folders)
+
+
+def _add_serato_autotags(path: Path) -> None:
+    """The frame Serato writes once it has analyzed a track: bpm, auto gain, gain."""
+    from mutagen.id3 import GEOB, ID3, ID3NoHeaderError
+
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        tags = ID3()
+    tags.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Autotags",
+                  data=b"\x01\x01" + b"120.00\x00" + b"-3.257\x00" + b"0.000\x00"))
+    tags.save(path, v2_version=4)
+
+
+def test_a_track_serato_has_analyzed_is_left_at_its_own_level(make_tone, folders):
+    p = make_tone(-6.0, "loud.mp3")
+    _add_serato_autotags(p)
+    data = p.read_bytes()
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied is False and result.steps == 0
+    assert result.measured_lufs == pytest.approx(-9.0, abs=1.0)
+    assert result.note == "Already analyzed by Serato, so its level was left alone"
+    assert p.read_bytes() == data
+    assert _leftovers(p) == []

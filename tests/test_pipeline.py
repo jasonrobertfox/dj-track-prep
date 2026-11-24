@@ -600,3 +600,24 @@ def test_leveled_file_keeps_its_cues_tags_and_cover(pipeline, settings, store, m
     check = subprocess.run(["ffmpeg", "-hide_banner", "-v", "warning", "-i", str(r.final_path),
                             "-f", "null", "-"], capture_output=True, text=True)
     assert check.returncode == 0 and check.stderr == ""
+
+
+def test_a_track_serato_has_analyzed_is_filed_with_its_audio_untouched(
+        pipeline, settings, store, make_tone, log_file):
+    from mutagen.id3 import GEOB
+
+    from trackprep.framegain import _audio_start
+
+    src = _loud(make_tone)
+    tags = mutagen.id3.ID3()
+    tags.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Autotags",
+                  data=b"\x01\x01120.00\x00-3.257\x000.000\x00"))
+    tags.save(src, v2_version=4)
+    data = src.read_bytes()
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok, r.reason
+    final = r.final_path.read_bytes()
+    assert final[_audio_start(final):] == data[_audio_start(data):]
+    assert store.get_track(r.track_id)["gain_steps"] == 0
+    assert "TXXX:TRACKPREP_GAIN_STEPS" not in ID3(r.final_path)
+    assert "not leveled: Already analyzed by Serato" in _log_text(settings)

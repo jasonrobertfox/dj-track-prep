@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import soundfile as sf
+from mutagen.id3 import ID3, ID3NoHeaderError
 
 from trackprep.atomic import make_temp
 from trackprep.framegain import apply_gain
@@ -37,6 +38,10 @@ CHECK_TOLERANCE_SECONDS = 0.05  # the decoded length must change by less than th
 MEASURE_TIMEOUT_SECONDS = 900  # ffmpeg reads a long mix in well under this
 
 COULD_NOT_MEASURE = "Could not measure loudness"
+SERATO_ANALYZED = "Already analyzed by Serato, so its level was left alone"
+# The frame Serato writes once it has analyzed a track. It stores Serato's own gain for the
+# audio as it was, which a shift would make wrong by exactly the amount applied.
+SERATO_AUTOTAGS = "Serato Autotags"
 
 _JSON_BLOCK = re.compile(r"\{[^{}]*\}")
 
@@ -102,6 +107,8 @@ def level(path: Path, target_lufs: float, *, protected_folders: Iterable[Path]) 
     before = measure(path)
     if before is None:
         return Leveling(None, 0, False, COULD_NOT_MEASURE)
+    if _analyzed_by_serato(path):
+        return Leveling(before.lufs, 0, False, SERATO_ANALYZED)
     steps = steps_for(before, target_lufs)
     if steps == 0:
         return Leveling(before.lufs, 0, False, None)
@@ -144,6 +151,19 @@ def _apply_and_check(path: Path, steps: int, before: Loudness) -> str | None:
     if length_after is None or abs(length_after - length_before) >= CHECK_TOLERANCE_SECONDS:
         return "The adjusted audio changed length, so the original was kept."
     return None
+
+
+def _analyzed_by_serato(path: Path) -> bool:
+    """True when the file carries Serato's analysis frame (GEOB "Serato Autotags").
+
+    Its stored gain would be off by the shift, and its sign convention cannot be checked
+    without Serato, so such a track is left at its own level rather than corrected.
+    """
+    try:
+        tags = ID3(path)
+    except ID3NoHeaderError:
+        return False
+    return any(frame.desc == SERATO_AUTOTAGS for frame in tags.getall("GEOB"))
 
 
 def _decoded_seconds(path: Path) -> float | None:
