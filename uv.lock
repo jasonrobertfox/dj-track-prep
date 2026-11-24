@@ -1524,7 +1524,7 @@ requires-dist = [
     { name = "pyacoustid" },
     { name = "python-multipart" },
     { name = "scikit-learn" },
-    { name = "serato-tools" },
+    { name = "serato-tools", specifier = ">=2.4.0,<2.5" },
     { name = "torch", marker = "extra == 'models'" },
     { name = "transformers", marker = "extra == 'models'" },
     { name = "uvicorn" },

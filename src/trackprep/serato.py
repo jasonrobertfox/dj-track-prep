@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 from mutagen.id3 import GEOB
@@ -31,13 +33,13 @@ _COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
 
 def has_cues(path: Path) -> bool:
     """True when the file holds any hot cue, in either Serato marker frame."""
-    mp3 = MP3(str(path))
+    mp3 = _load(path)
     return bool(_v2_cue_entries(TrackCuesV2(mp3))) or bool(_v1_set_cue_slots(TrackCuesV1(mp3)))
 
 
 def read_cues(path: Path) -> list[Cue]:
     """Hot cues from the "Serato Markers2" frame, ordered by pad."""
-    entries = _v2_cue_entries(TrackCuesV2(MP3(str(path))))
+    entries = _v2_cue_entries(TrackCuesV2(_load(path)))
     return sorted((_to_cue(e) for e in entries), key=lambda c: c.pad)
 
 
@@ -49,7 +51,9 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     Saved loops, the track color, BPM lock and every other frame are kept.
     """
     _validate(cues)
-    mp3 = MP3(str(path))
+    mp3 = _load(path)
+    if mp3.tags is not None and mp3.tags.version[:2] not in ((2, 3), (2, 4)):
+        raise ValueError(f"cannot write cues into an ID3v{mp3.tags.version[0]}.{mp3.tags.version[1]} tag")
     v2 = TrackCuesV2(mp3)
     v1 = TrackCuesV1(mp3)
     old_v1_cues = _v1_set_cue_slots(v1)
@@ -75,7 +79,7 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     if old_v1_cues:
         _put_geob(mp3, TrackCuesV1.GEOB_KEY, _blank_v1_cues(v1.raw_data, old_v1_cues))
 
-    mp3.save(v2_version=3 if mp3.tags.version[:2] == (2, 3) else 4)
+    _save_atomically(mp3, Path(path), v2_version=3 if mp3.tags.version[:2] == (2, 3) else 4)
     return True
 
 
@@ -187,6 +191,48 @@ def _blank_v1_cues(raw: bytes, slots: list[int]) -> bytes:
         start = _V1_HEADER + _V1_ENTRY * slot
         data[start:start + len(_V1_UNSET)] = _V1_UNSET
     return bytes(data)
+
+
+def _load(path: Path) -> MP3:
+    # translate=False keeps v2.3 frames (TYER, TDAT, ...) as stored, so saving the tag back at
+    # its own version writes every other frame unchanged.
+    return MP3(str(path), translate=False)
+
+
+def _save_atomically(mp3: MP3, path: Path, v2_version: int) -> None:
+    """Save the tags so the file on disk is either the old one or the new one, never half.
+
+    mutagen rewrites in place and may shift the whole audio payload, so the tags are saved into
+    a copy beside the target, flushed to disk, then swapped in with os.replace. The copy's name
+    does not end in .mp3, so folder watchers and DJ software ignore it.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".trackprep-tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        shutil.copy2(path, tmp)
+        mp3.save(str(tmp), v2_version=v2_version)
+        with open(tmp, "rb") as f:
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(folder: Path) -> None:
+    """Make the rename durable; skipped where directories cannot be opened (Windows)."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def _put_geob(mp3: MP3, key: str, data: bytes) -> None:

@@ -1,15 +1,17 @@
 import base64
 import io
+import os
 import struct
 from pathlib import Path
 
 import pytest
-from mutagen.id3 import APIC, COMM, GEOB, ID3, TCON, TIT2, TPE1, PictureType
+from mutagen.id3 import APIC, COMM, GEOB, ID3, TCON, TDAT, TDRC, TIT2, TPE1, TYER, PictureType
 from PIL import Image
 from serato_tools.crate import Crate
 from serato_tools.track_cues_v1 import TrackCuesV1
 from serato_tools.track_cues_v2 import TrackCuesV2
 
+from trackprep import serato as serato_module
 from trackprep.models import Cue
 from trackprep.serato import (
     add_to_set_bucket_crate,
@@ -244,15 +246,144 @@ def test_other_frames_survive_a_cue_write(make_mp3):
     assert after.getall("APIC")[0].data == art
 
 
-def test_id3_version_is_kept(make_mp3):
+def _frames(path: Path) -> dict:
+    """Every ID3 frame as stored, without mutagen translating v2.3 frames to v2.4."""
+    return dict(ID3(path, translate=False).items())
+
+
+@pytest.mark.parametrize("version", [3, 4])
+def test_cue_write_changes_only_serato_cue_frames(make_mp3, version):
     p = make_mp3(seconds=30)
     t = ID3(p)
     t.add(TIT2(encoding=1, text="Title"))
-    t.save(p, v2_version=3)
+    t.add(TPE1(encoding=1, text="Artist"))
+    t.add(COMM(encoding=1, lang="eng", desc="", text="E4"))
+    t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Analysis", data=b"\x02\x01"))
+    if version == 3:
+        t.update_to_v23()
+        t.add(TYER(encoding=1, text="1999"))
+        t.add(TDAT(encoding=1, text="1503"))
+    else:
+        t.add(TDRC(encoding=3, text="1999-03-15"))
+    t.save(p, v2_version=version)
+    before = _frames(p)
+    assert ID3(p, translate=False).version[:2] == (2, version)
+
+    assert write_cues(p, [Cue(1, 1.0, "x", "#CC0000")]) is True
+
+    after = _frames(p)
+    assert ID3(p, translate=False).version[:2] == (2, version)
+    assert set(after) == set(before) | {"GEOB:Serato Markers2"}
+    for key, frame in before.items():
+        assert after[key] == frame, key
+
+
+def test_id3_v22_file_is_refused_untouched(make_mp3, tmp_path):
+    p = make_mp3(seconds=5)
+    # Minimal ID3v2.2 tag (TT2 frame) in front of the audio; mutagen cannot write v2.2.
+    frame = b"TT2" + (6).to_bytes(3, "big") + b"\x00Title"
+    header = b"ID3\x02\x00\x00" + bytes([0, 0, 0, len(frame)])
+    audio = p.read_bytes()
+    audio = audio[10 + int.from_bytes(bytes(b & 0x7F for b in audio[6:10]), "big"):] if audio[:3] == b"ID3" else audio
+    p.write_bytes(header + frame + audio)
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
+    assert p.read_bytes() == before
+
+
+# --- all-or-nothing save --------------------------------------------------------
+
+def test_failure_during_save_leaves_original_and_no_temp_file(make_mp3, monkeypatch):
+    p = make_mp3(seconds=30)
+    before = p.read_bytes()
+    listing = sorted(p.parent.iterdir())
+
+    def broken_save(self, filething=None, **kwargs):
+        target = filething if filething is not None else self.filename
+        with open(target, "r+b") as f:  # half-written file, then the disk fills
+            f.truncate(100)
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(serato_module.MP3, "save", broken_save)
+    with pytest.raises(OSError):
+        write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
+    assert p.read_bytes() == before
+    assert sorted(p.parent.iterdir()) == listing
+
+
+def test_failure_before_replace_leaves_original_and_no_temp_file(make_mp3, monkeypatch):
+    p = make_mp3(seconds=30)
+    before = p.read_bytes()
+    listing = sorted(p.parent.iterdir())
+
+    def broken_fsync(fd):
+        raise OSError("I/O error")
+
+    monkeypatch.setattr(serato_module.os, "fsync", broken_fsync)
+    with pytest.raises(OSError):
+        write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
+    assert p.read_bytes() == before
+    assert sorted(p.parent.iterdir()) == listing
+
+
+def test_temp_file_is_beside_target_and_not_named_mp3(make_mp3, monkeypatch):
+    p = make_mp3(seconds=30)
+    seen = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        seen.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(serato_module.os, "replace", spy)
     write_cues(p, [Cue(1, 1.0, "x", "#CC0000")])
-    after = ID3(p)
-    assert after.version[:2] == (2, 3)
-    assert after["TIT2"].text == ["Title"]
+    [(src, dst)] = seen
+    assert dst == p and src.parent == p.parent
+    assert not src.name.lower().endswith(".mp3")
+    assert sorted(q.name for q in p.parent.iterdir()) == [p.name]
+
+
+# --- golden bytes (independent of serato-tools' encoder) ------------------------
+
+# Markers2 entry for hot cue index 1 at 64000 ms, color CC0000, named "Drop", encoded by hand
+# from the published Serato format: name, NUL, u32 length, then
+# 00 | index | u32 position ms | 00 | RGB | 00 00 | UTF-8 name | NUL.
+_GOLDEN_CUE = (b"CUE\x00" + bytes.fromhex("00000011")
+               + bytes.fromhex("00 01 0000FA00 00 CC0000 0000") + b"Drop\x00")
+# Frame for that one cue: version 01 01, base64 of (01 01 + entries) with "=" written as "A",
+# NUL-padded to 470 bytes.
+_GOLDEN_FRAME = (b"\x01\x01" + b"AQFDVUUAAAAAEQABAAD6AADMAAAAAERyb3AA").ljust(470, b"\x00")
+
+
+def test_golden_frame_bytes_match_hand_encoding():
+    assert base64.b64decode(_GOLDEN_FRAME[2:].rstrip(b"\x00")) == b"\x01\x01" + _GOLDEN_CUE
+
+
+def test_read_cues_decodes_golden_frame(make_mp3):
+    p = make_mp3(seconds=120)
+    _add_geob(p, "Serato Markers2", _GOLDEN_FRAME)
+    assert read_cues(p) == [Cue(2, 64.0, "Drop", "#CC0000")]
+
+
+def test_write_cues_produces_golden_frame(make_mp3):
+    p = make_mp3(seconds=120)
+    write_cues(p, [Cue(2, 64.0, "Drop", "#CC0000")])
+    assert ID3(p)["GEOB:Serato Markers2"].data == _GOLDEN_FRAME
+
+
+def test_write_cues_wraps_base64_lines_like_serato(make_mp3):
+    p = make_mp3(seconds=240)
+    cues = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Drop", "#CC0000"), Cue(8, 222.0, "End", "#8800CC")]
+    write_cues(p, cues)
+    payload = b"\x01\x01"
+    for c in cues:
+        body = (b"\x00" + bytes([c.pad - 1]) + struct.pack(">I", round(c.seconds * 1000)) + b"\x00"
+                + bytes.fromhex(c.color[1:]) + b"\x00\x00" + c.name.encode() + b"\x00")
+        payload += b"CUE\x00" + struct.pack(">I", len(body)) + body
+    b64 = base64.b64encode(payload).replace(b"=", b"A")
+    wrapped = b"\n".join(b64[i:i + 72] for i in range(0, len(b64), 72))
+    assert ID3(p)["GEOB:Serato Markers2"].data == (b"\x01\x01" + wrapped).ljust(470, b"\x00")
 
 
 @pytest.mark.parametrize("replace", [False, True])

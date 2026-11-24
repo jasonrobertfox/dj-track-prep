@@ -5,7 +5,7 @@ description = "Tag, rename and cue mp3s for DJ software."
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "mutagen",
-    "serato-tools",
+    "serato-tools>=2.4.0,<2.5",
     "librosa",
     "numpy",
     "scikit-learn",
