@@ -1,12 +1,13 @@
 import importlib.util
 import logging
 import shutil
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from trackprep import cli
-from trackprep import watcher as watcher_module
 from trackprep.models import TrackName
 from trackprep.serato import read_cues, write_cues
 from trackprep.store import Store
@@ -250,42 +251,145 @@ def test_missing_models_extra_is_one_plain_sentence(settings, command, capsys):
 
 # --- run ---------------------------------------------------------------------------------
 
-def test_run_watches_inbox_and_files_tracks(settings, make_mp3, fake_build, monkeypatch, capsys):
+class FakeServer:
+    """Stands in for the web server: records the app, then returns as Ctrl+C would.
+
+    `until` is a condition to wait for (in the main thread, as the real server runs) before
+    returning; `raises` is an exception to raise instead of returning.
+    """
+
+    def __init__(self):
+        self.apps = []
+        self.until = None
+        self.raises = None
+
+    def __call__(self, app):
+        self.apps.append(app)
+        if self.until is not None:
+            deadline = time.monotonic() + 30
+            while not self.until() and time.monotonic() < deadline:
+                time.sleep(0.01)
+        if self.raises is not None:
+            raise self.raises
+
+
+@pytest.fixture
+def fake_server(monkeypatch):
+    server = FakeServer()
+    monkeypatch.setattr(cli, "_run_web_server", server)
+    monkeypatch.setattr(cli, "WATCH_INTERVAL", 0.01)
+    return server
+
+
+@pytest.fixture
+def built(monkeypatch, make_pipeline):
+    """Like fake_build, but keeps the pipelines it built."""
+    pipelines = []
+
+    def _build(settings, store):
+        pipelines.append(make_pipeline())
+        pipelines[-1].store = store
+        return pipelines[-1]
+
+    monkeypatch.setattr(cli, "build_pipeline", _build)
+    return pipelines
+
+
+def _watcher_threads():
+    return [t for t in threading.enumerate() if t.name == cli.WATCHER_THREAD]
+
+
+def test_run_watches_inbox_and_files_tracks(settings, make_mp3, fake_build, fake_server, capsys):
     settings.ensure_folders()
     src = make_mp3(seconds=60, name="a - b.mp3")
     shutil.move(src, settings.inbox / src.name)
-    sleeps = []
-
-    def fake_sleep(seconds):
-        sleeps.append(seconds)
-        if len(sleeps) == 2:
-            raise KeyboardInterrupt  # Ctrl+C after the second poll
-
-    monkeypatch.setattr(watcher_module.time, "sleep", fake_sleep)
+    fake_server.until = lambda: not (settings.inbox / src.name).exists()
     assert cli.main(["run"]) == 0
     assert (settings.set_bucket / "A - B.mp3").exists()
     assert len(fake_build) == 1
+    assert _watcher_threads() == []
     out = capsys.readouterr().out
-    assert "A - B.mp3" in out
+    assert "A - B.mp3" in out  # the watcher finished its report before run returned
     _no_em_dash(out)
 
 
-def test_run_creates_the_folders(settings, fake_build, monkeypatch):
-    def stop(seconds):
-        raise KeyboardInterrupt
+def test_run_prints_where_the_review_page_is(settings, fake_build, fake_server, capsys):
+    assert cli.main(["run"]) == 0
+    out = capsys.readouterr().out
+    assert "8765" in out
+    assert "Stopped." in out
+    _no_em_dash(out)
 
-    monkeypatch.setattr(watcher_module.time, "sleep", stop)
+
+def test_run_wires_the_same_mood_model_into_the_pipeline_and_the_web_app(settings, built,
+                                                                           fake_server):
+    assert cli.main(["run"]) == 0
+    [pipeline] = built
+    [app] = fake_server.apps
+    assert app.state.mood_model is pipeline.mood_model
+
+
+def test_the_web_app_has_its_own_store(settings, built, fake_server):
+    assert cli.main(["run"]) == 0
+    [pipeline] = built
+    [app] = fake_server.apps
+    assert isinstance(app.state.store, Store)
+    assert app.state.store is not pipeline.store
+
+
+def test_ctrl_c_stops_the_watcher_and_the_server(settings, fake_build, fake_server, capsys):
+    fake_server.until = lambda: bool(_watcher_threads())
+    fake_server.raises = KeyboardInterrupt()
+    assert cli.main(["run"]) == 0
+    assert _watcher_threads() == []
+    assert "Stopped." in capsys.readouterr().out
+
+
+def test_run_creates_the_folders(settings, fake_build, fake_server):
     assert cli.main(["run"]) == 0
     assert settings.inbox.is_dir() and settings.needs_attention.is_dir()
 
 
+def test_port_in_use_is_one_plain_sentence(settings, fake_build, monkeypatch, capsys):
+    import socket
+
+    taken = socket.socket()
+    taken.bind(("0.0.0.0", 0))
+    taken.listen()
+    port = taken.getsockname()[1]
+    try:
+        monkeypatch.setattr(cli, "WEB_PORT", port)
+        monkeypatch.setattr(cli, "WATCH_INTERVAL", 0.01)
+        assert cli.main(["run"]) == 1
+    finally:
+        taken.close()
+    out = capsys.readouterr().out
+    assert f"Could not start the review page on port {port}" in out
+    assert "Traceback" not in out
+    assert _watcher_threads() == []
+    _no_em_dash(out)
+
+
+def test_web_server_listens_on_port_8765_on_every_interface(monkeypatch):
+    configs = []
+
+    class Server:
+        def __init__(self, config):
+            configs.append(config)
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(cli.uvicorn, "Server", Server)
+    app = object()
+    cli._run_web_server(app)
+    [config] = configs
+    assert (config.app, config.host, config.port) == (app, "0.0.0.0", 8765)
+
+
 # --- logging -----------------------------------------------------------------------------
 
-def test_main_configures_logging(settings, fake_build, monkeypatch):
-    def stop(seconds):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(watcher_module.time, "sleep", stop)
+def test_main_configures_logging(settings, fake_build, fake_server):
     cli.main(["run"])
     handlers = [h for h in logging.getLogger("trackprep").handlers
                 if getattr(h, "_trackprep_log_file", False)]
@@ -323,3 +427,49 @@ def test_build_pipeline_has_no_lookup_without_key_or_when_disabled(settings, sto
     settings.lookup_enabled = enabled
     settings.acoustid_key = key
     assert cli.build_pipeline(settings, store).identify is None
+
+
+def test_build_pipeline_fits_the_mood_model_from_confirmed_tracks(settings, store, fake_models,
+                                                                   sample_analysis):
+    import numpy as np
+
+    rng = np.random.default_rng(1)
+    for i in range(20):
+        tid = store.add_track(f"h{i}", settings.root / f"{i}.mp3", TrackName("A", str(i), None),
+                              sample_analysis)
+        store.save_embedding(tid, rng.standard_normal(8).astype(np.float32))
+        store.set_tags(tid, {"chill"} if i % 2 else set(), 5, True)
+    assert cli.build_pipeline(settings, store).mood_model.learned_words() == {"chill"}
+
+
+def test_ctrl_c_while_a_track_is_processing_finishes_it_first(settings, make_mp3, built,
+                                                             fake_server, capsys):
+    settings.ensure_folders()
+    src = make_mp3(seconds=60, name="a - b.mp3")
+    started = threading.Event()
+
+    def slow_process(path, real=None):
+        started.set()
+        time.sleep(0.3)
+        return real(path)
+
+    def until():
+        if built and not hasattr(built[0], "_slowed"):
+            real = built[0].process
+            built[0].process = lambda path: slow_process(path, real)
+            built[0]._slowed = True
+            shutil.move(src, settings.inbox / src.name)
+        return started.is_set()
+
+    fake_server.until = until
+    assert cli.main(["run"]) == 0
+    out = capsys.readouterr().out
+    assert "Finishing the track being processed..." in out
+    assert (settings.set_bucket / "A - B.mp3").exists()
+    assert out.index("Finishing") < out.index("Stopped.")
+
+
+def test_a_plain_stop_does_not_say_it_is_finishing_a_track(settings, fake_build, fake_server,
+                                                           capsys):
+    assert cli.main(["run"]) == 0
+    assert "Finishing" not in capsys.readouterr().out

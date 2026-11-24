@@ -74,46 +74,51 @@ def first_guess(vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) ->
 
 
 class MoodModel:
-    """First guess for every word, replaced per word by a classifier once it has enough examples."""
+    """First guess for every word, replaced per word by a classifier once it has enough examples.
+
+    `fit` may run on one thread while `predict` runs on another: the new state is built in
+    full and then swapped in with one assignment, and readers take one snapshot of it.
+    """
 
     def __init__(self) -> None:
-        self._models: dict[str, LogisticRegression] = {}
-        self._vocabulary: list[str] | None = None  # None until fit: every prompt is guessed
+        # (vocabulary, per-word classifiers). Vocabulary None until fit: every prompt is guessed.
+        self._state: tuple[list[str] | None, dict[str, LogisticRegression]] = (None, {})
 
     def fit(self, examples: list[tuple[np.ndarray, set[str]]], vocabulary: list[str]) -> None:
-        self._vocabulary = list(vocabulary)
-        self._models = {}
-        if not examples:
-            return
-        X = np.stack([_unit(vec) for vec, _ in examples])
-        for word in self._vocabulary:
-            y = np.array([word in words for _, words in examples], dtype=int)
-            n_with = int(y.sum())
-            if n_with < MIN_EXAMPLES or len(y) - n_with < MIN_EXAMPLES:
-                continue
-            model = LogisticRegression(class_weight="balanced", max_iter=1000)
-            model.fit(X, y)
-            self._models[word] = model
+        vocabulary = list(vocabulary)
+        models: dict[str, LogisticRegression] = {}
+        if examples:
+            X = np.stack([_unit(vec) for vec, _ in examples])
+            for word in vocabulary:
+                y = np.array([word in words for _, words in examples], dtype=int)
+                n_with = int(y.sum())
+                if n_with < MIN_EXAMPLES or len(y) - n_with < MIN_EXAMPLES:
+                    continue
+                model = LogisticRegression(class_weight="balanced", max_iter=1000)
+                model.fit(X, y)
+                models[word] = model
+        self._state = (vocabulary, models)
 
     def learned_words(self) -> set[str]:
-        return set(self._models)
+        return set(self._state[1])
 
     def predict(self, vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) -> set[str]:
+        vocabulary, models = self._state
         audio = _unit(vec).reshape(1, -1)
         candidates: dict[str, float] = {}
-        for word, model in self._models.items():
+        for word, model in models.items():
             p = float(model.predict_proba(audio)[0, 1])
             if p >= LEARNED_THRESHOLD:
                 candidates[word] = p
 
-        allowed = prompts.keys() if self._vocabulary is None else set(self._vocabulary)
+        allowed = prompts.keys() if vocabulary is None else set(vocabulary)
         guess_prompts = {w: t for w, t in prompts.items()
-                         if w in allowed and w not in self._models}
+                         if w in allowed and w not in models}
         for word, p in _guess_scores(vec, embedder, guess_prompts).items():
             if p >= GUESS_THRESHOLD:
                 candidates[word] = p
 
-        order = self._vocabulary if self._vocabulary is not None else list(prompts)
+        order = vocabulary if vocabulary is not None else list(prompts)
         return _choose(candidates, order)
 
 

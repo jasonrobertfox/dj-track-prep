@@ -206,3 +206,66 @@ def test_close_releases_the_connection(settings):
         s.vocabulary()
     with Store(settings.db_path) as again:  # the file still opens fine afterwards
         assert again.vocabulary()
+
+
+def test_recent_tracks_offset_skips_the_newest(store, sample_analysis):
+    ids = [store.add_track(f"h{i}", Path(f"{i}.mp3"), TrackName("A", str(i), None),
+                           sample_analysis) for i in range(5)]
+    assert [t["id"] for t in store.recent_tracks(limit=2, offset=2)] == [ids[2], ids[1]]
+    assert store.recent_tracks(limit=2, offset=5) == []
+
+
+def test_tracks_with_word(store, sample_analysis):
+    a, b, c = (store.add_track(f"h{i}", Path(f"{i}.mp3"), TrackName("A", str(i), None),
+                               sample_analysis) for i in range(3))
+    store.set_tags(a, {"fresh", "chill"}, 5, False)
+    store.set_tags(b, {"chill"}, 5, False)
+    store.set_tags(c, {"fresh"}, 5, True)
+    assert store.tracks_with_word("fresh") == [a, c]
+    assert store.tracks_with_word("erotic") == []
+    assert store.tracks_with_word("not a word") == []
+
+
+def test_a_store_can_be_used_from_another_thread(settings):
+    import threading
+
+    s = Store(settings.db_path)
+    seen, errors = [], []
+
+    def use():
+        try:
+            seen.append(s.vocabulary())
+        except Exception as e:  # pragma: no cover -- the failure being tested for
+            errors.append(e)
+
+    t = threading.Thread(target=use)
+    t.start()
+    t.join()
+    assert errors == []
+    assert seen == [s.vocabulary()]
+
+
+def test_a_store_is_safe_to_use_from_several_threads_at_once(settings, sample_analysis):
+    import threading
+
+    s = Store(settings.db_path)
+    errors = []
+
+    def work(n):
+        try:
+            for i in range(50):
+                tid = s.add_track(f"h{n}-{i}", Path(f"{n}-{i}.mp3"), TrackName("A", "B", None),
+                                  sample_analysis)
+                s.set_tags(tid, {"chill"}, 5, True)
+                s.get_tags(tid)
+                s.recent_tracks(limit=5)
+        except Exception as e:  # pragma: no cover -- the failure being tested for
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(s.recent_tracks(limit=-1)) == 200

@@ -3,7 +3,8 @@
 Order of preference: art already in the file (left alone), then art from the optional
 lookup, then a generated cover. The generated cover is an original abstract design: a
 gradient from the mood colors, the energy curve as bars, and artist, title and energy
-as text. It is deterministic: the same inputs always give byte-identical JPEG output.
+as text (the title with its version in brackets, so remixes of one track differ). It is
+deterministic: the same inputs always give byte-identical JPEG output.
 """
 from __future__ import annotations
 
@@ -119,7 +120,8 @@ def generate_cover(
 
     draw = ImageDraw.Draw(img)
     width = SIZE - 2 * MARGIN
-    for text, size, y in ((name.artist, ARTIST_SIZE, ARTIST_Y), (name.title, TITLE_SIZE, TITLE_Y)):
+    title = f"{name.title} ({name.version})" if name.version else name.title
+    for text, size, y in ((name.artist, ARTIST_SIZE, ARTIST_Y), (title, TITLE_SIZE, TITLE_Y)):
         font = _font(size)
         if text and _drawable(text, size):
             draw.text((MARGIN, y), _fit(text, font, width), font=font, fill=TEXT_COLOR,

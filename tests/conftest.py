@@ -254,3 +254,47 @@ def processed_track(make_pipeline, settings, make_mp3, fake_structure, labelled_
     result = make_pipeline().process(inbox_file)
     assert result.ok, result.reason
     return result.track_id, result.final_path
+
+
+@pytest.fixture
+def make_stored_track(settings, store, make_mp3, make_mp3_with_art, sample_analysis):
+    """A finished track in Set Bucket with its record in the store, as the pipeline leaves it.
+
+    make_stored_track(artist, title, version=None, words=(), energy=5, art="generated",
+    confirmed=False) -> the stored track dict. `art` is the art source: "generated" embeds
+    the generated cover, "file" a small JPEG of the file's own, "lookup" another JPEG.
+    """
+    import numpy as np
+
+    from trackprep.artwork import generate_cover
+    from trackprep.models import TrackName
+    from trackprep.tags import write_tags
+
+    settings.ensure_folders()
+    counter = iter(range(1, 10_000))
+
+    def _make(artist="Artist", title="Title", version=None, words=(), energy=5,
+              art="generated", confirmed=False) -> dict:
+        n = next(counter)
+        maker = make_mp3_with_art if art == "file" else make_mp3
+        src = maker(seconds=2, name=f"stored-{n}.mp3")
+        name = TrackName(artist, title, version)
+        path = settings.set_bucket / f"Stored Track {n}.mp3"
+        shutil.move(src, path)
+        moods = [w for w in store.vocabulary() if w in set(words)]
+        cover = None
+        if art == "generated":
+            cover = generate_cover(name, sample_analysis.energy_curve, moods, energy)
+        elif art == "lookup":
+            buf = io.BytesIO()
+            Image.new("RGB", (16, 16), (40, 40, 200)).save(buf, "JPEG")
+            cover = buf.getvalue()
+        write_tags(path, name, moods, energy, sample_analysis.bpm, sample_analysis.key,
+                   artwork=cover)
+        track_id = store.add_track(f"hash-{n}", path, name, sample_analysis)
+        store.save_embedding(track_id, np.full(4, float(n), dtype=np.float32))
+        store.set_tags(track_id, set(words), energy, confirmed)
+        store.set_art_source(track_id, art)
+        return store.get_track(track_id)
+
+    return _make

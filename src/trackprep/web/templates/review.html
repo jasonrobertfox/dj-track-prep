@@ -1,0 +1,234 @@
+{%- macro row(t, vocabulary) -%}
+<li class="track{% if t.confirmed %} confirmed{% endif %}" id="track-{{ t.id }}" data-id="{{ t.id }}">
+  <div class="head">
+    <img class="art" src="/art/{{ t.id }}?v={{ t.version }}" alt="" width="56" height="56" loading="lazy" onerror="this.style.visibility='hidden'">
+    <button type="button" class="play" data-name="{{ t.name }}" aria-label="Play {{ t.name }}"{% if t.missing %} disabled{% endif %}>&#9654;</button>
+    <div class="name">{{ t.name }} <span class="badge">Confirmed</span></div>
+  </div>
+  <div class="chips">
+    {%- for w in vocabulary %}
+    <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
+    {%- endfor %}
+  </div>
+  <div class="actions">
+    <button type="button" class="nudge" data-delta="-1" aria-label="Less energy">&minus;</button>
+    <span class="energy">E{{ t.energy }}</span>
+    <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
+    <button type="button" class="confirm">Looks right</button>
+  </div>
+  <p class="msg" id="msg-{{ t.id }}" role="status">{% if t.missing %}{{ FILE_GONE }}{% endif %}</p>
+</li>
+{%- endmacro -%}
+
+{%- if row_only -%}
+{{ row(t, vocabulary) }}
+{%- else -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>trackprep -- review</title>
+<style>
+  :root { color-scheme: dark; --bg: #121212; --card: #1e1e1e; --line: #3a3a3a; --text: #eee;
+          --muted: #9a9a9a; --on: #3dbe7a; --accent: #4a90a4; --warn: #f0a35e; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 900px; padding: 12px 12px 120px; background: var(--bg);
+         color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size: 1.3em; margin: 4px 0; }
+  h2 { font-size: 1.1em; margin: 0 0 8px; }
+  .hint { color: var(--muted); margin: 0 0 12px; }
+  button { font: inherit; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 22px;
+           border: 1px solid var(--line); background: #2a2a2a; color: var(--text); cursor: pointer;
+           touch-action: manipulation; }
+  button:disabled { opacity: .4; cursor: default; }
+  input { font: inherit; min-height: 44px; padding: 0 12px; border-radius: 8px; min-width: 0;
+          border: 1px solid var(--line); background: #1a1a1a; color: var(--text); }
+  #tracks { list-style: none; margin: 0; padding: 0; }
+  .track { background: var(--card); border-left: 5px solid transparent; border-radius: 8px;
+           padding: 10px; margin: 0 0 10px; }
+  .track.confirmed { border-left-color: var(--on); }
+  .track.busy { opacity: .6; }
+  .head { display: flex; align-items: center; gap: 10px; }
+  .art { flex: none; width: 56px; height: 56px; border-radius: 4px; object-fit: cover; background: #333; }
+  .play { flex: none; width: 44px; padding: 0; }
+  .play.on { background: var(--accent); border-color: var(--accent); }
+  .name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .badge { display: none; color: var(--on); font-size: .8em; font-weight: 400; }
+  .confirmed .badge { display: inline; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .chip.on { background: var(--on); border-color: var(--on); color: #000; }
+  .actions { display: flex; align-items: center; gap: 6px; }
+  .energy { min-width: 3em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .confirm { margin-left: auto; }
+  .msg { margin: 6px 0 0; color: var(--warn); }
+  .msg:empty { display: none; }
+  .pages { display: flex; justify-content: space-between; gap: 12px; margin: 12px 0 24px; }
+  .pages a { color: var(--accent); display: inline-block; padding: 12px 0; }
+  .empty { color: var(--muted); }
+  #vocabulary { border-top: 1px solid var(--line); padding-top: 12px; }
+  #word-list { list-style: none; margin: 0 0 10px; padding: 0; }
+  #word-list li { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+  #word-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #add-word { display: flex; gap: 6px; }
+  #add-word input { flex: 1; }
+  #player { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 10px;
+            padding: 8px 12px; background: #000; border-top: 1px solid var(--line); }
+  #player[hidden] { display: none; }
+  #now { flex: 0 1 35%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #audio { flex: 1; min-width: 0; height: 44px; }
+  @media (max-width: 520px) {
+    #player { flex-direction: column; align-items: stretch; gap: 4px; }
+    #now { flex: none; }
+    #audio { flex: none; width: 100%; }
+  }
+</style>
+</head>
+<body>
+<h1>trackprep</h1>
+<p class="hint">Tap a word to switch it on or off, nudge the energy, or tap Looks right. Every change goes into the file straight away.</p>
+
+<ul id="tracks">
+{%- for t in rows %}
+{{ row(t, vocabulary) }}
+{%- endfor %}
+</ul>
+{%- if not rows %}
+<p class="empty">{% if page == 1 %}No tracks yet. Drop mp3s into the Inbox folder.{% else %}No tracks on this page.{% endif %}</p>
+{%- endif %}
+
+<nav class="pages">
+  <span>{% if page > 1 %}<a href="/?page={{ page - 1 }}">Newer tracks</a>{% endif %}</span>
+  <span>{% if has_next %}<a href="/?page={{ page + 1 }}">Older tracks</a>{% endif %}</span>
+</nav>
+
+<section id="vocabulary">
+  <h2>Mood words</h2>
+  <ul id="word-list">
+    {%- for w in vocabulary %}
+    <li><span>{{ w }}</span><button type="button" class="rename" data-word="{{ w }}">Rename</button><button type="button" class="remove" data-word="{{ w }}">Remove</button></li>
+    {%- endfor %}
+  </ul>
+  <form id="add-word">
+    <input name="word" maxlength="30" placeholder="New word" autocomplete="off" aria-label="New mood word">
+    <button type="submit">Add</button>
+  </form>
+  <p class="msg" id="vocab-msg" role="status"></p>
+</section>
+
+<div id="player" hidden>
+  <span id="now"></span>
+  <audio id="audio" controls preload="none"></audio>
+</div>
+
+<script>
+const audio = document.getElementById("audio");
+const NO_SERVER = "Could not reach trackprep -- is it still running?";
+let playing = null;  // id of the track in the player
+
+function showPlaying() {
+  for (const b of document.querySelectorAll(".play")) {
+    const on = b.closest(".track").dataset.id === playing && !audio.paused;
+    b.classList.toggle("on", on);
+    b.innerHTML = on ? "&#10074;&#10074;" : "&#9654;";
+  }
+}
+for (const ev of ["play", "pause", "ended"]) audio.addEventListener(ev, showPlaying);
+audio.addEventListener("error", () => {
+  const msg = playing && document.getElementById("msg-" + playing);
+  if (msg) msg.textContent = "Could not play this track.";
+});
+
+async function problem(r) {
+  try { const d = (await r.json()).detail; if (typeof d === "string") return d; } catch (e) {}
+  return "Something went wrong (" + r.status + ").";
+}
+
+async function change(id, url, body) {
+  const rowNow = () => document.getElementById("track-" + id);
+  rowNow().classList.add("busy");
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                body: body ? JSON.stringify(body) : null});
+    if (!r.ok) { rowNow().querySelector(".msg").textContent = await problem(r); return; }
+    const t = document.createElement("template");
+    t.innerHTML = (await r.text()).trim();
+    rowNow().replaceWith(t.content.firstElementChild);
+    showPlaying();
+  } catch (e) {
+    rowNow().querySelector(".msg").textContent = NO_SERVER;
+  } finally {
+    rowNow().classList.remove("busy");
+  }
+}
+
+document.getElementById("tracks").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const id = b.closest(".track").dataset.id;
+  if (b.classList.contains("play")) {
+    if (playing === id && !audio.paused) { audio.pause(); return; }
+    if (playing !== id) {
+      playing = id;
+      audio.src = "/audio/" + id;
+      document.getElementById("now").textContent = b.dataset.name;
+      document.getElementById("player").hidden = false;
+    }
+    audio.play();
+  } else if (b.classList.contains("chip")) {
+    change(id, "/tracks/" + id + "/words/" + encodeURIComponent(b.dataset.word));
+  } else if (b.classList.contains("nudge")) {
+    change(id, "/tracks/" + id + "/energy", {delta: Number(b.dataset.delta)});
+  } else if (b.classList.contains("confirm")) {
+    change(id, "/tracks/" + id + "/confirm");
+  }
+});
+
+// Vocabulary: after a change, fetch this page again and swap in the rows and the word list,
+// so the player keeps playing and the scroll position stays.
+async function vocabulary(method, url, body) {
+  const msg = document.getElementById("vocab-msg");
+  msg.textContent = "";
+  try {
+    const r = await fetch(url, {method, headers: {"Content-Type": "application/json"},
+                                body: body ? JSON.stringify(body) : null});
+    if (!r.ok) { msg.textContent = await problem(r); return false; }
+    const skipped = (await r.json()).skipped;
+    const fresh = new DOMParser().parseFromString(await (await fetch(location.href)).text(), "text/html");
+    for (const sel of ["#tracks", "#word-list"]) {
+      document.querySelector(sel).replaceChildren(...fresh.querySelector(sel).childNodes);
+    }
+    showPlaying();
+    if (skipped.length) {
+      msg.textContent = "These files could not be updated and still show the old word: " +
+        skipped.map((s) => s.name).join("; ") +
+        ". Changing one of their words or energy here later writes it again.";
+    }
+    return true;
+  } catch (e) {
+    msg.textContent = NO_SERVER;
+    return false;
+  }
+}
+
+document.getElementById("word-list").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const word = b.dataset.word, url = "/vocabulary/" + encodeURIComponent(word);
+  if (b.classList.contains("rename")) {
+    const to = prompt('Rename "' + word + '" to:', word);
+    if (to !== null && to.trim() !== word) vocabulary("POST", url + "/rename", {to});
+  } else if (b.classList.contains("remove")) {
+    if (confirm('Remove "' + word + '"? It comes off every track that has it.')) vocabulary("DELETE", url);
+  }
+});
+
+document.getElementById("add-word").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = e.target.elements.word;
+  if (await vocabulary("POST", "/vocabulary", {word: input.value})) input.value = "";
+});
+</script>
+</body>
+</html>
+{%- endif %}

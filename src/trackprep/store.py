@@ -1,8 +1,10 @@
 """SQLite store: tracks, cues, embeddings, tags, vocabulary."""
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+import threading
 from dataclasses import asdict
 from pathlib import Path
 
@@ -60,11 +62,28 @@ def _analysis_from_json(text: str) -> Analysis:
     return Analysis(**d)
 
 
+def _locked(method):
+    """Run the method holding the store's lock, so one connection serves one call at a time."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class Store:
+    """One SQLite connection. Safe to use from any thread: calls take turns on a lock.
+
+    Separate parts of the program (the inbox pipeline, the review page) each open their own
+    Store, so a slow job in one never waits on the other's lock; SQLite's own file locking
+    keeps their writes apart.
+    """
+
     def __init__(self, db_path: Path):
         db_path = Path(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(db_path)
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
         with self._db:
@@ -75,6 +94,7 @@ class Store:
                                      [(w,) for w in DEFAULT_VOCABULARY])
                 self._db.execute("INSERT INTO meta VALUES ('vocab_seeded', '1')")
 
+    @_locked
     def close(self) -> None:
         self._db.close()
 
@@ -86,6 +106,7 @@ class Store:
 
     # -- tracks --------------------------------------------------------------
 
+    @_locked
     def add_track(self, file_hash: str, path: Path, name: TrackName, analysis: Analysis) -> int:
         with self._db:
             cur = self._db.execute(
@@ -105,16 +126,19 @@ class Store:
             "art_source": row["art_source"],
         }
 
+    @_locked
     def get_track(self, track_id: int) -> dict:
         row = self._db.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
         if row is None:
             raise KeyError(track_id)
         return self._row_to_track(row)
 
+    @_locked
     def find_by_hash(self, file_hash: str) -> int | None:
         row = self._db.execute("SELECT id FROM tracks WHERE file_hash = ?", (file_hash,)).fetchone()
         return None if row is None else row["id"]
 
+    @_locked
     def delete_track(self, track_id: int) -> None:
         """Remove a track with its cues, embedding, tags and art source. Vocabulary stays."""
         with self._db:
@@ -122,12 +146,16 @@ class Store:
         if cur.rowcount == 0:
             raise KeyError(track_id)
 
-    def recent_tracks(self, limit: int = 100) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ?", (limit,))
+    @_locked
+    def recent_tracks(self, limit: int = 100, offset: int = 0) -> list[dict]:
+        """Newest first, skipping the `offset` newest. A negative `limit` means no limit."""
+        rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ? OFFSET ?",
+                                (limit, offset))
         return [self._row_to_track(r) for r in rows]
 
     # -- cues ----------------------------------------------------------------
 
+    @_locked
     def save_cues(self, track_id: int, cues: list[Cue]) -> None:
         with self._db:
             self._db.execute("DELETE FROM cues WHERE track_id = ?", (track_id,))
@@ -135,6 +163,7 @@ class Store:
                 "INSERT INTO cues VALUES (?, ?, ?, ?, ?)",
                 [(track_id, c.pad, c.seconds, c.name, c.color) for c in cues])
 
+    @_locked
     def get_cues(self, track_id: int) -> list[Cue]:
         rows = self._db.execute(
             "SELECT pad, seconds, name, color FROM cues WHERE track_id = ? ORDER BY pad",
@@ -143,11 +172,13 @@ class Store:
 
     # -- embeddings ----------------------------------------------------------
 
+    @_locked
     def save_embedding(self, track_id: int, vec: np.ndarray) -> None:
         blob = np.asarray(vec, dtype=np.float32).tobytes()
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO embeddings VALUES (?, ?)", (track_id, blob))
 
+    @_locked
     def get_embedding(self, track_id: int) -> np.ndarray:
         row = self._db.execute("SELECT vec FROM embeddings WHERE track_id = ?",
                                (track_id,)).fetchone()
@@ -157,6 +188,7 @@ class Store:
 
     # -- tags ----------------------------------------------------------------
 
+    @_locked
     def set_tags(self, track_id: int, words: set[str], energy: int, confirmed: bool) -> None:
         ids = dict(self._db.execute("SELECT word, id FROM words").fetchall())
         unknown = set(words) - ids.keys()
@@ -171,12 +203,14 @@ class Store:
             self._db.executemany("INSERT INTO track_words VALUES (?, ?)",
                                  [(track_id, ids[w]) for w in words])
 
+    @_locked
     def _words_for(self, track_id: int) -> set[str]:
         rows = self._db.execute(
             "SELECT w.word FROM track_words tw JOIN words w ON w.id = tw.word_id"
             " WHERE tw.track_id = ?", (track_id,))
         return {r["word"] for r in rows}
 
+    @_locked
     def get_tags(self, track_id: int) -> tuple[set[str], int, bool]:
         row = self._db.execute("SELECT energy, confirmed FROM tags WHERE track_id = ?",
                                (track_id,)).fetchone()
@@ -184,6 +218,7 @@ class Store:
             raise KeyError(track_id)
         return self._words_for(track_id), row["energy"], bool(row["confirmed"])
 
+    @_locked
     def confirmed_examples(self) -> list[tuple[np.ndarray, set[str]]]:
         """(embedding, words) for every confirmed track that has an embedding."""
         rows = self._db.execute(
@@ -194,13 +229,24 @@ class Store:
 
     # -- vocabulary ----------------------------------------------------------
 
+    @_locked
+    def tracks_with_word(self, word: str) -> list[int]:
+        """Ids of the tracks tagged `word`, oldest first."""
+        rows = self._db.execute(
+            "SELECT tw.track_id FROM track_words tw JOIN words w ON w.id = tw.word_id"
+            " WHERE w.word = ? ORDER BY tw.track_id", (word,))
+        return [r["track_id"] for r in rows]
+
+    @_locked
     def vocabulary(self) -> list[str]:
         return [r["word"] for r in self._db.execute("SELECT word FROM words ORDER BY id")]
 
+    @_locked
     def add_word(self, word: str) -> None:
         with self._db:
             self._db.execute("INSERT OR IGNORE INTO words (word) VALUES (?)", (word,))
 
+    @_locked
     def rename_word(self, old: str, new: str) -> None:
         """Rename in place, so every track tagged `old` is now tagged `new`."""
         if new in self.vocabulary():
@@ -210,12 +256,14 @@ class Store:
         if cur.rowcount == 0:
             raise KeyError(old)
 
+    @_locked
     def remove_word(self, word: str) -> None:
         with self._db:
             self._db.execute("DELETE FROM words WHERE word = ?", (word,))
 
     # -- artwork -------------------------------------------------------------
 
+    @_locked
     def set_art_source(self, track_id: int, source: str) -> None:
         if source not in ART_SOURCES:
             raise ValueError(f"art source must be one of {ART_SOURCES}, got {source!r}")
@@ -225,5 +273,6 @@ class Store:
         if cur.rowcount == 0:
             raise KeyError(track_id)
 
+    @_locked
     def get_art_source(self, track_id: int) -> str | None:
         return self.get_track(track_id)["art_source"]

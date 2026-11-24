@@ -287,6 +287,56 @@ def test_run_forever_keeps_going_when_a_poll_fails(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
+def test_run_forever_stops_when_the_stop_event_is_set(tmp_path):
+    import threading
+
+    seen = []
+    f = _touch(tmp_path / "a.mp3")
+    stop = threading.Event()
+    polls = []
+    w = Watcher(tmp_path, seen.append, interval=0.01)
+    real_poll = w.poll_once
+
+    def counting_poll():
+        polls.append(1)
+        handed = real_poll()
+        if len(polls) == 3:
+            stop.set()
+        return handed
+
+    w.poll_once = counting_poll
+    t = threading.Thread(target=w.run_forever, args=(stop,))
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert len(polls) == 3
+    assert seen == [f]
+
+
+def test_run_forever_with_a_stop_event_wakes_at_once_when_it_is_set(tmp_path):
+    import threading
+    import time
+
+    stop = threading.Event()
+    w = Watcher(tmp_path, lambda p: None, interval=60)
+    polled = threading.Event()
+    real_poll = w.poll_once
+
+    def poll():
+        polled.set()
+        return real_poll()
+
+    w.poll_once = poll
+    t = threading.Thread(target=w.run_forever, args=(stop,))
+    t.start()
+    assert polled.wait(timeout=5)  # now waiting out its 60 s interval
+    started = time.monotonic()
+    stop.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert time.monotonic() - started < 2
+
+
 # --- outages do not erase the hand-over record -------------------------------------------
 
 def test_failed_listing_does_not_forget_a_handed_over_file(tmp_path, monkeypatch):

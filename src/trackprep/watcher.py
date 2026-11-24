@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -80,17 +81,25 @@ class Watcher:
                               path.name)
         return handed
 
-    def run_forever(self) -> None:
-        """Poll every `interval` seconds until Ctrl+C."""
+    def run_forever(self, stop: threading.Event | None = None) -> None:
+        """Poll every `interval` seconds until Ctrl+C, or until `stop` is set.
+
+        With `stop`, the wait between polls ends as soon as it is set, so a watcher on a
+        background thread stops promptly (after the file it is handing over, if any).
+        """
         try:
-            while True:
+            while stop is None or not stop.is_set():
                 try:
                     self.poll_once()
                 except Exception:
                     log.exception("Inbox poll failed; trying again next poll")
-                time.sleep(self.interval)
+                if stop is None:
+                    time.sleep(self.interval)
+                else:
+                    stop.wait(self.interval)
         except KeyboardInterrupt:
-            log.info("Stopped watching %s", self.inbox)
+            pass
+        log.info("Stopped watching %s", self.inbox)
 
     def _scan(self) -> tuple[dict[Path, _Signature], set[Path]] | None:
         """(regular files with their signatures, files whose stat failed), or None when the

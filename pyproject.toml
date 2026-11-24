@@ -38,3 +38,7 @@ packages = ["src/trackprep"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["slow: long-running tests (real audio models)"]
+filterwarnings = [
+    # Starlette's TestClient now prefers the httpx2 package; httpx still works for tests.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
+]

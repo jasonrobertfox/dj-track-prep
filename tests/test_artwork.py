@@ -282,3 +282,16 @@ def test_falls_back_to_pillow_default_when_bundled_font_is_missing(no_bundled_fo
     blank = generate_cover(TrackName("", "Title", None), CURVE, ["chill"], 4)
     assert generate_cover(TrackName("アーティスト", "Title", None), CURVE, ["chill"], 4) == blank
     assert generate_cover(TrackName("Artist", "Title", None), CURVE, ["chill"], 4) != blank
+
+
+def test_title_line_includes_the_version():
+    with_version = generate_cover(TrackName("Artist", "Song", "Club Mix"), CURVE, ["chill"], 4)
+    spelled_out = generate_cover(TrackName("Artist", "Song (Club Mix)", None), CURVE, ["chill"], 4)
+    assert with_version == spelled_out
+
+
+def test_two_versions_of_one_track_get_different_covers():
+    club = generate_cover(TrackName("Artist", "Song", "Club Mix"), CURVE, ["chill"], 4)
+    dub = generate_cover(TrackName("Artist", "Song", "Dub"), CURVE, ["chill"], 4)
+    plain = generate_cover(TrackName("Artist", "Song", None), CURVE, ["chill"], 4)
+    assert len({club, dub, plain}) == 3

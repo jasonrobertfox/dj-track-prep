@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import threading
 from pathlib import Path
+
+import uvicorn
 
 from trackprep import serato
 from trackprep.config import Settings, load_settings
@@ -22,6 +25,11 @@ MODELS_MISSING = ("Mood tagging needs the 'models' extra, which is not installed
 CLAP_NOT_CACHED = ("The mood model is not in the local Hugging Face cache yet, so mood tagging "
                    "cannot start (details in trackprep.log).")
 EVERY_TRACK = -1  # SQLite reads a negative LIMIT as no limit
+
+WEB_HOST = "0.0.0.0"  # every interface, so a phone on the home network can open the page
+WEB_PORT = 8765
+WATCH_INTERVAL = 5.0  # seconds between Inbox polls
+WATCHER_THREAD = "trackprep-inbox-watcher"
 
 
 class SetupError(Exception):
@@ -108,21 +116,66 @@ def _run(settings: Settings, args: argparse.Namespace) -> int:
         except SetupError as e:
             print(e)
             return 1
-        print(f"Watching {settings.inbox} for new tracks. Press Ctrl+C to stop.", flush=True)
-        serve(settings, pipeline)
+        print(f"Watching {settings.inbox} for new tracks.", flush=True)
+        print(f"Review page: http://localhost:{WEB_PORT} on this computer, or port {WEB_PORT} "
+              "at this computer's address from a phone on the same network. "
+              "Press Ctrl+C to stop.", flush=True)
+        try:
+            serve(settings, pipeline)
+        except SetupError as e:
+            print(e)
+            return 1
+        except KeyboardInterrupt:
+            pass
     print("Stopped.")
     return 0
 
 
 def serve(settings: Settings, pipeline: Pipeline) -> None:
-    """Everything `trackprep run` keeps running until Ctrl+C.
+    """Everything `trackprep run` keeps running until Ctrl+C: the Inbox watcher on a
+    background thread and the review page in this one.
 
-    Only the Inbox watcher for now; the review page is to be started here, alongside it.
+    The page gets its own Store (its own SQLite connection) and the pipeline's MoodModel,
+    so a correction on the page changes how the next track is guessed. When the server
+    stops, the watcher is told to stop and waited for, so a track being processed is
+    finished rather than cut off.
     """
-    def on_ready(path: Path) -> None:
-        _report(path, pipeline.process(path))
+    from trackprep.web.app import create_app
 
-    Watcher(settings.inbox, on_ready).run_forever()
+    processing = threading.Event()
+
+    def on_ready(path: Path) -> None:
+        processing.set()
+        try:
+            _report(path, pipeline.process(path))
+        finally:
+            processing.clear()
+
+    stop = threading.Event()
+    watcher = threading.Thread(
+        target=Watcher(settings.inbox, on_ready, interval=WATCH_INTERVAL).run_forever,
+        args=(stop,), name=WATCHER_THREAD, daemon=True)
+    with Store(settings.db_path) as web_store:
+        app = create_app(settings, web_store, pipeline.mood_model)
+        watcher.start()
+        try:
+            _run_web_server(app)
+        finally:
+            stop.set()
+            if processing.is_set():
+                print("Finishing the track being processed...", flush=True)
+            watcher.join()
+
+
+def _run_web_server(app) -> None:
+    """Serve `app` until Ctrl+C. Raises SetupError if the port cannot be opened."""
+    server = uvicorn.Server(uvicorn.Config(app, host=WEB_HOST, port=WEB_PORT,
+                                           log_level="warning"))
+    try:
+        server.run()
+    except SystemExit as e:  # uvicorn exits this way when it cannot listen on the port
+        raise SetupError(f"Could not start the review page on port {WEB_PORT}; is trackprep "
+                         "already running, or another program using that port?") from e
 
 
 def _process(settings: Settings, args: argparse.Namespace) -> int:

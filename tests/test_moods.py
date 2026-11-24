@@ -186,8 +186,9 @@ def test_fit_is_deterministic(fake_embedder):
     a, b = MoodModel(), MoodModel()
     a.fit(examples, VOCAB)
     b.fit(list(examples), VOCAB)
-    np.testing.assert_array_equal(a._models["exotic"].coef_, b._models["exotic"].coef_)
-    np.testing.assert_array_equal(a._models["exotic"].intercept_, b._models["exotic"].intercept_)
+    a_exotic, b_exotic = a._state[1]["exotic"], b._state[1]["exotic"]
+    np.testing.assert_array_equal(a_exotic.coef_, b_exotic.coef_)
+    np.testing.assert_array_equal(a_exotic.intercept_, b_exotic.intercept_)
 
 
 def test_fit_normalizes_vectors(fake_embedder):
@@ -196,7 +197,8 @@ def test_fit_normalizes_vectors(fake_embedder):
     a, b = MoodModel(), MoodModel()
     a.fit(examples, VOCAB)
     b.fit(scaled, VOCAB)
-    np.testing.assert_allclose(a._models["exotic"].coef_, b._models["exotic"].coef_, rtol=1e-5)
+    np.testing.assert_allclose(a._state[1]["exotic"].coef_, b._state[1]["exotic"].coef_,
+                               rtol=1e-5)
 
 
 # -- predict before and without learning ------------------------------------------
@@ -235,6 +237,39 @@ def test_learns_from_the_store(settings, sample_analysis, fake_embedder, prompts
     model.fit(store.confirmed_examples(), store.vocabulary())
     assert model.learned_words() == {"hypnotic"}
     assert model.predict(fake_embedder.vec_near("x"), fake_embedder, prompts) == {"hypnotic"}
+
+
+def test_fit_that_fails_part_way_leaves_the_previous_model_in_place(fake_embedder, prompts):
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 12, 12), VOCAB)
+    probe = fake_embedder.vec_near("x")
+    broken = _examples(fake_embedder, "chill", 12, 12)
+    broken[-1] = (np.zeros(3, dtype=np.float32), {"chill"})  # wrong length: cannot be stacked
+    with pytest.raises(ValueError):
+        model.fit(broken, ["chill"])
+    assert model.learned_words() == {"exotic"}
+    assert model.predict(probe, fake_embedder, prompts) == {"exotic"}
+
+
+def test_fit_swaps_in_the_new_state_in_one_step(fake_embedder, prompts, monkeypatch):
+    """While a fit is building, predict on another thread still sees the whole old model."""
+    from trackprep import moods
+
+    model = MoodModel()
+    model.fit(_examples(fake_embedder, "exotic", 12, 12), VOCAB)
+    probe = fake_embedder.vec_near("x")
+    seen = []
+    real = moods.LogisticRegression
+
+    class Watching(real):
+        def fit(self, X, y):
+            seen.append((model.learned_words(), model.predict(probe, fake_embedder, prompts)))
+            return super().fit(X, y)
+
+    monkeypatch.setattr(moods, "LogisticRegression", Watching)
+    model.fit(_examples(fake_embedder, "chill", 12, 12), ["chill"])
+    assert seen == [({"exotic"}, {"exotic"})]
+    assert model.learned_words() == {"chill"}
 
 
 # -- CLAP embedder ----------------------------------------------------------------
