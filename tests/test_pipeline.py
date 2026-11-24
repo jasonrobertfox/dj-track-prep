@@ -107,7 +107,9 @@ def test_no_beat_found_still_writes_tags(pipeline, settings, fake_structure, mak
     fake_structure.bpm, fake_structure.beats, fake_structure.downbeats = 0.0, [], []
     r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
     assert r.ok
-    assert ID3(r.final_path)["TBPM"].text[0] == "0"
+    tags = ID3(r.final_path)
+    assert "TBPM" not in tags  # no tempo found: no bpm written rather than "0"
+    assert tags["COMM::eng"].text[0].startswith("E")
 
 
 def test_temp_copy_is_removed_after_success(pipeline, settings, make_mp3, work_root):
