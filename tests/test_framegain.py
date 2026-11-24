@@ -223,6 +223,35 @@ def test_file_length_and_everything_outside_the_frames_is_unchanged(make_encoded
     assert ID3(p)["TIT2"].text == ["Title"]
 
 
+def test_two_id3v2_tags_in_front_and_lyrics3_at_the_back_are_left_alone(make_encoded):
+    p = make_encoded("cbr_mono_44k")
+    d0 = p.read_bytes()
+    frames = _frames(d0)
+    audio = d0[frames[0][0]:]
+    # Three real frames copied inside each tag: they chain like audio, so only skipping
+    # the tags by their own size fields keeps them from being edited.
+    a, b = frames[5][0], frames[8][0]
+    copied = d0[a:b]
+    size = len(copied)
+    syncsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
+    second_tag = b"ID3\x03\x00\x00" + syncsafe + copied
+    body = b"LYRICSBEGININD00002" + b"11" + copied
+    lyrics = body + str(len(body)).zfill(6).encode() + b"LYRICS200"
+    id3v1 = b"TAG" + bytes(125)
+    p.write_bytes(d0[:frames[0][0]] + second_tag + audio + lyrics + id3v1)
+    before = p.read_bytes()
+    head = len(d0[:frames[0][0]]) + len(second_tag)
+    tail = len(lyrics) + len(id3v1)
+
+    assert apply_gain(p, -2) > 0
+
+    after = p.read_bytes()
+    assert len(after) == len(before)
+    assert after[:head] == before[:head]
+    assert after[-tail:] == before[-tail:]
+    assert len(global_gains(p)) == len(frames)
+
+
 def test_junk_between_frames_is_left_alone_and_frames_after_it_still_change(make_encoded):
     p = make_encoded("cbr_mono_44k")
     d0 = p.read_bytes()
