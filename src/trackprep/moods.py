@@ -47,30 +47,36 @@ def _guess_scores(vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) 
     return {w: float(p) for w, p in zip(words, probs)}
 
 
-def _choose(candidates: dict[str, float], order: list[str]) -> set[str]:
-    """The MAX_WORDS highest-scoring candidates, then the grit rule. Ties go to `order`."""
+def _choose(candidates: dict[str, float], order: list[str],
+            groups: list[list[str]]) -> set[str]:
+    """The MAX_WORDS highest-scoring candidates, then the scale rule. Ties go to `order`."""
     rank = {w: i for i, w in enumerate(order)}
     top = sorted(candidates, key=lambda w: (-candidates[w], rank.get(w, len(rank))))[:MAX_WORDS]
-    return apply_grit_rule(set(top), candidates)
+    return apply_scale_rule(set(top), candidates, groups)
 
 
-def apply_grit_rule(words: set[str], scores: dict[str, float]) -> set[str]:
-    """`dirty` and `filthy` are one scale: if both are in `words`, keep the higher score.
+def apply_scale_rule(words: set[str], scores: dict[str, float],
+                     groups: list[list[str]]) -> set[str]:
+    """Among the words that share a scale, at most one is kept.
 
-    A tie keeps `filthy`.
+    `groups` holds one list per scale, lowest rank first. Within each group the word with the
+    highest score is kept; a tie keeps the higher rank (later in the list).
     """
     words = set(words)
-    if {"dirty", "filthy"} <= words:
-        lower = "dirty" if scores.get("dirty", 0.0) <= scores.get("filthy", 0.0) else "filthy"
-        words.discard(lower)
+    for group in groups:
+        present = [(scores.get(w, 0.0), rank, w) for rank, w in enumerate(group) if w in words]
+        if len(present) > 1:
+            keep = max(present)[2]
+            words -= {w for _, _, w in present if w != keep}
     return words
 
 
-def first_guess(vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) -> set[str]:
+def first_guess(vec: np.ndarray, embedder: Embedder, prompts: dict[str, str],
+                groups: list[list[str]]) -> set[str]:
     """Words whose prompt sits closest to the audio, before any confirmed examples exist."""
     scores = _guess_scores(vec, embedder, prompts)
     candidates = {w: p for w, p in scores.items() if p >= GUESS_THRESHOLD}
-    return _choose(candidates, list(prompts))
+    return _choose(candidates, list(prompts), groups)
 
 
 class MoodModel:
@@ -102,7 +108,13 @@ class MoodModel:
     def learned_words(self) -> set[str]:
         return set(self._state[1])
 
-    def predict(self, vec: np.ndarray, embedder: Embedder, prompts: dict[str, str]) -> set[str]:
+    def predict(self, vec: np.ndarray, embedder: Embedder, prompts: dict[str, str],
+                groups: list[list[str]]) -> set[str]:
+        """The track's words: at most MAX_WORDS, then at most one per scale group.
+
+        `prompts` and `groups` are read from the caller's store at each call; the model keeps
+        no copy of them.
+        """
         vocabulary, models = self._state
         audio = _unit(vec).reshape(1, -1)
         candidates: dict[str, float] = {}
@@ -119,7 +131,7 @@ class MoodModel:
                 candidates[word] = p
 
         order = vocabulary if vocabulary is not None else list(prompts)
-        return _choose(candidates, order)
+        return _choose(candidates, order, groups)
 
 
 def clap_windows(samples: np.ndarray, sr: int) -> list[np.ndarray]:

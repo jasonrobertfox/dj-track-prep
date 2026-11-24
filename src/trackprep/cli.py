@@ -110,7 +110,7 @@ def _models_installed() -> bool:
 
 def _run(settings: Settings, args: argparse.Namespace) -> int:
     settings.ensure_folders()
-    with Store(settings.db_path) as store:
+    with Store(settings.db_path, settings.mood_prompts) as store:
         try:
             pipeline = build_pipeline(settings, store)
         except SetupError as e:
@@ -155,7 +155,7 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
     watcher = threading.Thread(
         target=Watcher(settings.inbox, on_ready, interval=WATCH_INTERVAL).run_forever,
         args=(stop,), name=WATCHER_THREAD, daemon=True)
-    with Store(settings.db_path) as web_store:
+    with Store(settings.db_path, settings.mood_prompts) as web_store:
         app = create_app(settings, web_store, pipeline.mood_model)
         watcher.start()
         try:
@@ -187,7 +187,7 @@ def _process(settings: Settings, args: argparse.Namespace) -> int:
         print(f"{path.name} is not in the Inbox folder; move it into {settings.inbox} "
               "and run this again.")
         return 1
-    with Store(settings.db_path) as store:
+    with Store(settings.db_path, settings.mood_prompts) as store:
         try:
             pipeline = build_pipeline(settings, store)
         except SetupError as e:
@@ -214,7 +214,7 @@ def _report(path: Path, result: ProcessResult) -> None:
 # -- rewrite-cues --------------------------------------------------------------------------
 
 def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
-    with Store(settings.db_path) as store:
+    with Store(settings.db_path, settings.mood_prompts) as store:
         tracks = list(reversed(store.recent_tracks(limit=EVERY_TRACK)))  # oldest first
         if not args.all:
             target = _resolved(Path(args.file))

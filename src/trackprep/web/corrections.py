@@ -24,7 +24,6 @@ log = logging.getLogger(__name__)
 
 ENERGY_MIN, ENERGY_MAX = 1, 10
 MAX_WORD_LENGTH = 30
-OTHER_END_OF_GRIT_SCALE = {"dirty": "filthy", "filthy": "dirty"}
 
 FILE_LOCKED = ("Could not update the file -- it may be open in your DJ software. "
                "Close it there and try again.")
@@ -95,7 +94,7 @@ class Corrections:
     # -- one track -----------------------------------------------------------------
 
     def toggle_word(self, track_id: int, word: str) -> None:
-        """Switch `word` on or off. Switching `dirty` on switches `filthy` off, and back."""
+        """Switch `word` on or off. Switching a word on switches off the others on its scale."""
         with self._lock:
             track, words, energy = self._load(track_id)
             vocabulary = self.store.vocabulary()
@@ -104,8 +103,10 @@ class Corrections:
             if word in words:
                 words.discard(word)
             else:
+                for group in self.store.scale_groups():
+                    if word in group:
+                        words -= set(group)
                 words.add(word)
-                words.discard(OTHER_END_OF_GRIT_SCALE.get(word))
             self._write(track, vocabulary, words, energy)
             self.store.set_tags(track_id, words, energy, confirmed=True)
 

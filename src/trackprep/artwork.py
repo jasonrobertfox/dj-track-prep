@@ -18,6 +18,7 @@ from pathlib import Path
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, PictureType
 from PIL import Image, ImageDraw, ImageFont
 
+from trackprep.config import DEFAULT_MOOD_COLORS
 from trackprep.models import Analysis, TrackName
 
 SIZE = 600
@@ -36,15 +37,7 @@ BAR_MIN_HEIGHT = 0.1  # the quietest block still shows as a short bar
 ELLIPSIS = "..."
 FONT_FILE = "DejaVuSans-Bold.ttf"  # DejaVu 2.37, bundled under trackprep/fonts/
 
-MOOD_COLORS: dict[str, tuple[int, int, int]] = {
-    "dirty": (0x8B, 0x5A, 0x2B),
-    "filthy": (0x5C, 0x1A, 0x1A),
-    "chill": (0x4A, 0x90, 0xA4),
-    "cool down": (0x6C, 0x7A, 0x99),
-    "exotic": (0xD9, 0x8E, 0x04),
-    "erotic": (0xA8, 0x32, 0x5E),
-    "fresh": (0x3D, 0xBE, 0x7A),
-}
+MOOD_COLORS: dict[str, tuple[int, int, int]] = DEFAULT_MOOD_COLORS
 
 _NOTDEF = "￿"  # a noncharacter no font maps, so it renders as the missing-glyph box
 

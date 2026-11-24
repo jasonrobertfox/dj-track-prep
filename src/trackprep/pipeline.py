@@ -110,7 +110,8 @@ class Pipeline:
             self._write_cues(track, cues)
             step = "mood tagging"
             vec = self.embedder.audio(track)
-            words = self.mood_model.predict(vec, self.embedder, self.settings.mood_prompts)
+            words = self.mood_model.predict(vec, self.embedder, self.store.prompts(),
+                                            self.store.scale_groups())
             moods = [w for w in self.store.vocabulary() if w in words]
             step = "cover art"
             art, art_source = choose_art(track, meta.artwork if meta else None, name, analysis,

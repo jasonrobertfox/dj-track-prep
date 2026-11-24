@@ -1,4 +1,5 @@
 import re
+import shutil
 from pathlib import Path
 
 import mutagen.id3
@@ -473,6 +474,33 @@ def test_rename_keeps_the_word_in_its_place(client, store, make_stored_track):
     client.post("/vocabulary/dirty/rename", json={"to": "grimy"})
     assert store.vocabulary()[0] == "grimy"
     assert _genre(t["path"]) == "grimy, fresh"
+
+
+def test_toggle_follows_the_scale_after_a_rename(client, store, track_tagged_dirty):
+    t = track_tagged_dirty
+    client.post("/vocabulary/filthy/rename", json={"to": "nasty"})
+    r = client.post(f"/tracks/{t['id']}/words/nasty")
+    assert r.status_code < 400
+    assert store.get_tags(t["id"])[0] == {"nasty", "fresh"}
+    assert _genre(t["path"]) == "nasty, fresh"
+
+
+def test_toggle_after_one_end_of_the_scale_is_removed(client, store, track_tagged_dirty):
+    t = track_tagged_dirty
+    client.delete("/vocabulary/filthy")
+    client.post("/vocabulary", json={"word": "filthy"})  # back, but as a new word: no scale
+    assert client.post(f"/tracks/{t['id']}/words/filthy").status_code < 400
+    assert store.get_tags(t["id"])[0] == {"dirty", "filthy", "fresh"}
+
+
+def test_rename_on_the_page_then_a_new_track_uses_the_renamed_prompt(
+        client, store, pipeline, settings, make_mp3):
+    client.post("/vocabulary/chill/rename", json={"to": "mellow"})
+    src = make_mp3(name="a - b.mp3")
+    r = pipeline.process(Path(shutil.move(src, settings.inbox / src.name)))
+    assert r.ok, r.reason
+    assert store.get_tags(r.track_id)[0] == {"mellow"}
+    assert _genre(r.final_path) == "mellow"
 
 
 def test_rename_redraws_a_generated_cover(client, track_tagged_fresh, sample_analysis):

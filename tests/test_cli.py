@@ -473,3 +473,10 @@ def test_a_plain_stop_does_not_say_it_is_finishing_a_track(settings, fake_build,
                                                            capsys):
     assert cli.main(["run"]) == 0
     assert "Finishing" not in capsys.readouterr().out
+
+
+def test_a_new_database_takes_its_prompts_from_the_config(settings):
+    settings.mood_prompts = {"chill": "very relaxed"}
+    assert cli.main(["rewrite-cues", "--all", "--yes"]) == 0  # opens (and makes) the database
+    with Store(settings.db_path) as store:
+        assert store.prompts() == {"chill": "very relaxed"}

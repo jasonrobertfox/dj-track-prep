@@ -107,7 +107,7 @@ def test_tags_round_trip(store, tid):
     assert store.get_tags(tid) == ({"chill"}, 2, False)
 
 
-def test_dirty_and_filthy_together_are_rejected(store, tid):
+def test_two_words_on_one_scale_are_rejected(store, tid):
     store.set_tags(tid, {"chill"}, 2, True)
     with pytest.raises(ValueError, match="dirty.*filthy"):
         store.set_tags(tid, {"dirty", "filthy", "fresh"}, 9, True)
@@ -307,3 +307,110 @@ def test_a_database_made_before_the_flag_existed_opens_and_gains_it(settings, sa
         assert s.get_track(track["id"])["file_stale"] is True
     with Store(settings.db_path) as again:  # opening twice does not add the column twice
         assert again.get_track(track["id"])["file_stale"] is True
+
+
+# -- word identity: prompt and scale travel with the word --------------------------
+
+
+def test_new_database_seeds_prompts_and_the_grit_scale(settings):
+    s = Store(settings.db_path)
+    assert s.prompts() == settings.mood_prompts
+    assert s.scale_groups() == [["dirty", "filthy"]]
+
+
+def test_new_database_seeds_the_prompts_it_is_given(settings):
+    s = Store(settings.db_path, mood_prompts={"chill": "very relaxed", "spicy": "hot"})
+    assert s.prompts() == {"chill": "very relaxed"}  # only vocabulary words get a prompt
+    assert s.scale_groups() == [["dirty", "filthy"]]
+
+
+def test_rename_keeps_the_prompt(settings):
+    s = Store(settings.db_path)
+    s.rename_word("fresh", "crisp")
+    assert s.prompts()["crisp"] == settings.mood_prompts["fresh"] and "fresh" not in s.prompts()
+
+
+def test_rename_keeps_the_scale(settings, sample_analysis):
+    s = Store(settings.db_path)
+    s.rename_word("filthy", "nasty")
+    assert s.scale_groups() == [["dirty", "nasty"]]
+    tid = s.add_track("h1", Path("a.mp3"), TrackName("A", "B", None), sample_analysis)
+    with pytest.raises(ValueError):
+        s.set_tags(tid, {"dirty", "nasty"}, 5, False)
+
+
+def test_removing_one_word_dissolves_the_scale(store, tid):
+    store.remove_word("dirty")
+    assert store.scale_groups() == []
+    store.set_tags(tid, {"filthy", "chill"}, 5, True)
+    assert store.get_tags(tid)[0] == {"filthy", "chill"}
+
+
+def test_removing_a_word_removes_its_prompt(store):
+    store.remove_word("chill")
+    assert "chill" not in store.prompts()
+    store.add_word("chill")
+    assert "chill" not in store.prompts()
+
+
+def test_added_word_has_no_prompt_and_no_scale(store, tid):
+    store.add_word("hypnotic")
+    assert "hypnotic" not in store.prompts()
+    assert store.scale_groups() == [["dirty", "filthy"]]
+    store.set_tags(tid, {"hypnotic", "dirty"}, 5, True)
+    assert store.get_tags(tid)[0] == {"hypnotic", "dirty"}
+
+
+def test_scale_groups_survive_reopen(settings):
+    Store(settings.db_path).rename_word("dirty", "grimy")
+    again = Store(settings.db_path)
+    assert again.scale_groups() == [["grimy", "filthy"]]
+    assert again.prompts()["grimy"] == settings.mood_prompts["dirty"]
+
+
+def _old_vocabulary_database(settings):
+    """A database from before words carried a prompt and a scale, holding the seven words."""
+    import sqlite3
+
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    old = sqlite3.connect(settings.db_path)
+    old.executescript("""
+        CREATE TABLE words (id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL UNIQUE);
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta VALUES ('vocab_seeded', '1');
+    """)
+    old.executemany("INSERT INTO words (word) VALUES (?)",
+                    [(w,) for w in settings.mood_prompts])
+    old.commit()
+    old.close()
+
+
+def test_old_database_is_migrated_once(settings):
+    _old_vocabulary_database(settings)
+    with Store(settings.db_path) as s:
+        assert s.prompts() == settings.mood_prompts
+        assert s.scale_groups() == [["dirty", "filthy"]]
+        s.rename_word("fresh", "crisp")
+        s.add_word("fresh")
+        s.remove_word("dirty")
+        s.add_word("dirty")
+    with Store(settings.db_path) as again:
+        assert again.prompts()["crisp"] == settings.mood_prompts["fresh"]
+        assert "fresh" not in again.prompts()
+        assert "dirty" not in again.prompts()
+        assert again.scale_groups() == []
+
+
+def test_old_database_fills_only_words_still_spelled_as_seeded(settings):
+    _old_vocabulary_database(settings)
+    import sqlite3
+
+    old = sqlite3.connect(settings.db_path)
+    old.execute("UPDATE words SET word = 'nasty' WHERE word = 'filthy'")
+    old.execute("INSERT INTO words (word) VALUES ('hypnotic')")
+    old.commit()
+    old.close()
+    s = Store(settings.db_path)
+    assert "nasty" not in s.prompts() and "hypnotic" not in s.prompts()
+    assert s.prompts()["dirty"] == settings.mood_prompts["dirty"]
+    assert s.scale_groups() == []  # dirty alone on its scale constrains nothing

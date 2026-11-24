@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from trackprep.config import DEFAULT_VOCABULARY
+from trackprep.config import DEFAULT_MOOD_PROMPTS, DEFAULT_SCALES, DEFAULT_VOCABULARY
 from trackprep.models import Analysis, Cue, Section, TrackName
 
 ART_SOURCES = ("file", "lookup", "generated")
@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS tags (
 );
 CREATE TABLE IF NOT EXISTS words (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    word TEXT NOT NULL UNIQUE
+    word TEXT NOT NULL UNIQUE,
+    prompt TEXT,
+    scale TEXT,
+    scale_rank INTEGER
 );
 CREATE TABLE IF NOT EXISTS track_words (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -80,8 +83,15 @@ class Store:
     keeps their writes apart.
     """
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, mood_prompts: dict[str, str] | None = None):
+        """Open (and if needed make or upgrade) the database at `db_path`.
+
+        `mood_prompts` (the settings' prompts, word -> text) is read only once per database,
+        to give the starting words their first-guess prompts; after that each word's prompt
+        lives in the store and travels with the word.
+        """
         db_path = Path(db_path)
+        mood_prompts = DEFAULT_MOOD_PROMPTS if mood_prompts is None else mood_prompts
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(db_path, check_same_thread=False)
@@ -93,11 +103,27 @@ class Store:
             if "file_stale" not in columns:  # a database made before the flag existed
                 self._db.execute(
                     "ALTER TABLE tracks ADD COLUMN file_stale INTEGER NOT NULL DEFAULT 0")
-            seeded = self._db.execute("SELECT 1 FROM meta WHERE key = 'vocab_seeded'").fetchone()
-            if not seeded:
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(words)")}
+            for column, kind in (("prompt", "TEXT"), ("scale", "TEXT"), ("scale_rank", "INTEGER")):
+                if column not in columns:  # a database made before words carried these
+                    self._db.execute(f"ALTER TABLE words ADD COLUMN {column} {kind}")
+            if not self._meta("vocab_seeded"):
                 self._db.executemany("INSERT OR IGNORE INTO words (word) VALUES (?)",
                                      [(w,) for w in DEFAULT_VOCABULARY])
                 self._db.execute("INSERT INTO meta VALUES ('vocab_seeded', '1')")
+            if not self._meta("word_traits_seeded"):
+                # Once per database, new or upgraded: the starting words still spelled as
+                # seeded get their prompt and scale. Never again, so a word renamed away or
+                # removed and added back later is left as the user made it.
+                for word in DEFAULT_VOCABULARY:
+                    scale, rank = DEFAULT_SCALES.get(word, (None, None))
+                    self._db.execute(
+                        "UPDATE words SET prompt = ?, scale = ?, scale_rank = ? WHERE word = ?",
+                        (mood_prompts.get(word), scale, rank, word))
+                self._db.execute("INSERT INTO meta VALUES ('word_traits_seeded', '1')")
+
+    def _meta(self, key: str) -> bool:
+        return self._db.execute("SELECT 1 FROM meta WHERE key = ?", (key,)).fetchone() is not None
 
     @_locked
     def close(self) -> None:
@@ -200,8 +226,10 @@ class Store:
         unknown = set(words) - ids.keys()
         if unknown:
             raise ValueError(f"not in vocabulary: {sorted(unknown)}")
-        if {"dirty", "filthy"} <= set(words):
-            raise ValueError("dirty and filthy are one scale: a track gets one or neither")
+        for group in self.scale_groups():
+            clash = [w for w in group if w in words]
+            if len(clash) > 1:
+                raise ValueError(f"{' and '.join(clash)} are one scale: a track gets at most one")
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO tags VALUES (?, ?, ?)",
                              (track_id, energy, int(confirmed)))
@@ -248,13 +276,34 @@ class Store:
         return [r["word"] for r in self._db.execute("SELECT word FROM words ORDER BY id")]
 
     @_locked
+    def prompts(self) -> dict[str, str]:
+        """Word -> first-guess prompt, for the vocabulary words that have one."""
+        rows = self._db.execute("SELECT word, prompt FROM words WHERE prompt IS NOT NULL"
+                                " ORDER BY id")
+        return {r["word"]: r["prompt"] for r in rows}
+
+    @_locked
+    def scale_groups(self) -> list[list[str]]:
+        """One list per scale with two or more words in the vocabulary, lowest rank first.
+
+        A scale left with one word is not a group: it constrains nothing.
+        """
+        rows = self._db.execute("SELECT word, scale FROM words WHERE scale IS NOT NULL"
+                                " ORDER BY scale, scale_rank, id")
+        scales: dict[str, list[str]] = {}
+        for r in rows:
+            scales.setdefault(r["scale"], []).append(r["word"])
+        return [words for words in scales.values() if len(words) > 1]
+
+    @_locked
     def add_word(self, word: str) -> None:
         with self._db:
             self._db.execute("INSERT OR IGNORE INTO words (word) VALUES (?)", (word,))
 
     @_locked
     def rename_word(self, old: str, new: str) -> None:
-        """Rename in place, so every track tagged `old` is now tagged `new`."""
+        """Rename in place, so every track tagged `old` is now tagged `new`, and `new` keeps
+        the word's prompt and scale."""
         if new in self.vocabulary():
             raise ValueError(f"{new!r} is already in the vocabulary")
         with self._db:

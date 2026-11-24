@@ -22,6 +22,22 @@ DEFAULT_MOOD_PROMPTS: dict[str, str] = {
 # The seven starting mood words, in display order.
 DEFAULT_VOCABULARY: list[str] = list(DEFAULT_MOOD_PROMPTS)
 
+# Starting scales: word -> (scale, rank). Among a track's words that share a scale, at most
+# one is kept; on a tie the higher rank wins. These seed a new database only: after that the
+# scale belongs to the word in the store, so it survives a rename.
+DEFAULT_SCALES: dict[str, tuple[str, int]] = {"dirty": ("grit", 1), "filthy": ("grit", 2)}
+
+# Cover colors for the starting words. Any other word gets a color from its text.
+DEFAULT_MOOD_COLORS: dict[str, tuple[int, int, int]] = {
+    "dirty": (0x8B, 0x5A, 0x2B),
+    "filthy": (0x5C, 0x1A, 0x1A),
+    "chill": (0x4A, 0x90, 0xA4),
+    "cool down": (0x6C, 0x7A, 0x99),
+    "exotic": (0xD9, 0x8E, 0x04),
+    "erotic": (0xA8, 0x32, 0x5E),
+    "fresh": (0x3D, 0xBE, 0x7A),
+}
+
 
 @dataclass
 class Settings:

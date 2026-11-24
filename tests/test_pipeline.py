@@ -76,6 +76,33 @@ def test_mood_words_are_written_in_vocabulary_order(pipeline, settings, fake_emb
     assert ID3(r.final_path)["TCON"].text[0] == "chill, fresh"
 
 
+def test_renamed_word_is_still_first_guessed_in_the_pipeline(pipeline, settings, store,
+                                                              fake_embedder, make_mp3):
+    store.rename_word("chill", "mellow")  # audio sits on the old "chill" prompt
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert r.ok, r.reason
+    assert ID3(r.final_path)["TCON"].text[0] == "mellow"
+    assert store.get_tags(r.track_id)[0] == {"mellow"}
+
+
+def test_prompts_come_from_the_store_not_the_settings(pipeline, settings, store,
+                                                      fake_embedder, make_mp3):
+    settings.mood_prompts = {}  # read only when the database is first made
+    store.remove_word("fresh")
+    fake_embedder.audio_vec = fake_embedder.mix({"fresh": 1.0, "chill": 1.0})
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert ID3(r.final_path)["TCON"].text[0] == "chill"
+
+
+def test_the_scale_rule_follows_a_rename_in_the_pipeline(pipeline, settings, store,
+                                                         fake_embedder, make_mp3):
+    store.rename_word("filthy", "nasty")
+    # Both ends of the scale clear the threshold on their own here.
+    fake_embedder.audio_vec = fake_embedder.vec_between("dirty", "filthy", lean=0.52)
+    r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
+    assert ID3(r.final_path)["TCON"].text[0] == "nasty"
+
+
 def test_no_beat_found_still_writes_tags(pipeline, settings, fake_structure, make_mp3):
     fake_structure.bpm, fake_structure.beats, fake_structure.downbeats = 0.0, [], []
     r = pipeline.process(_to_inbox(settings, make_mp3(name="a - b.mp3")))
