@@ -23,7 +23,7 @@ from trackprep.artwork import generate_cover
 from trackprep.models import TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
-from trackprep.tags import write_tags
+from trackprep.tags import write_moods
 
 log = logging.getLogger(__name__)
 
@@ -197,7 +197,10 @@ class Corrections:
     def _write(self, track: dict, vocabulary: list[str], words: set[str], energy: int) -> None:
         """Write words (in vocabulary order) and energy into the file, redraw a generated
         cover, and clear the track's out-of-date flag. Gone if the file has moved, Conflict
-        if it cannot be written."""
+        if it cannot be written.
+
+        Only the genre, the energy comment and the tool's own cover are written: a name, bpm
+        or key changed in the DJ software stays as it is."""
         path = track["path"]
         if not path.is_file():
             raise Gone(FILE_GONE)
@@ -207,8 +210,7 @@ class Corrections:
         if track["art_source"] == "generated":
             cover = generate_cover(track["name"], analysis.energy_curve, moods, energy)
         try:
-            write_tags(path, track["name"], moods, energy, analysis.bpm, analysis.key,
-                       artwork=cover)
+            write_moods(path, moods, energy, artwork=cover)
         except (OSError, MutagenError) as e:
             log.warning("%s: could not write the correction: %s", path.name, e)
             raise Conflict(FILE_LOCKED) from e

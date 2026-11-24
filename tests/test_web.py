@@ -109,7 +109,7 @@ def _locked(monkeypatch):
     def refuse(*args, **kwargs):
         raise PermissionError(13, "The process cannot access the file")
 
-    monkeypatch.setattr(corrections, "write_tags", refuse)
+    monkeypatch.setattr(corrections, "write_moods", refuse)
 
 
 # -- the page --------------------------------------------------------------------------
@@ -210,6 +210,54 @@ def test_toggle_word_updates_file_and_store(client, store, track):
     assert "fresh" in mutagen.id3.ID3(track["path"])["TCON"].text[0]
     assert store.get_tags(track["id"])[2] is True  # confirmed
     assert store.get_tags(track["id"])[0] == {"chill", "fresh"}
+
+
+def _edit_in_other_software(path):
+    """Change the frames the review page does not own, as Serato or a tagger would."""
+    tags = _id3(path)
+    tags.setall("TPE1", [mutagen.id3.TPE1(encoding=3, text=["Fixed Artist"])])
+    tags.setall("TIT2", [mutagen.id3.TIT2(encoding=3, text=["Fixed Title"])])
+    tags.setall("TBPM", [mutagen.id3.TBPM(encoding=3, text=["126"])])
+    tags.setall("TKEY", [mutagen.id3.TKEY(encoding=3, text=["11B"])])
+    tags.save(path, v2_version=4)
+
+
+def _not_owned(path):
+    tags = _id3(path)
+    return [tags[f].text for f in ("TPE1", "TIT2", "TBPM", "TKEY")]
+
+
+EDITED = [["Fixed Artist"], ["Fixed Title"], ["126"], ["11B"]]
+
+
+def test_toggle_keeps_name_bpm_and_key_edited_elsewhere(client, track):
+    _edit_in_other_software(track["path"])
+    assert client.post(f"/tracks/{track['id']}/words/fresh").status_code == 200
+    assert _not_owned(track["path"]) == EDITED
+    assert _genre(track["path"]) == "chill, fresh"
+
+
+def test_energy_nudge_keeps_name_bpm_and_key_edited_elsewhere(client, track):
+    _edit_in_other_software(track["path"])
+    assert client.post(f"/tracks/{track['id']}/energy", json={"delta": 1}).status_code == 200
+    assert _not_owned(track["path"]) == EDITED
+    assert _comment(track["path"]) == "E6"
+
+
+def test_rename_keeps_name_bpm_and_key_edited_elsewhere(client, track_tagged_fresh):
+    t = track_tagged_fresh
+    _edit_in_other_software(t["path"])
+    assert client.post("/vocabulary/fresh/rename", json={"to": "crisp"}).status_code == 200
+    assert _not_owned(t["path"]) == EDITED
+    assert _genre(t["path"]) == "crisp"
+
+
+def test_remove_keeps_name_bpm_and_key_edited_elsewhere(client, make_stored_track):
+    t = make_stored_track(words=["chill", "fresh"])
+    _edit_in_other_software(t["path"])
+    assert client.delete("/vocabulary/fresh").status_code == 200
+    assert _not_owned(t["path"]) == EDITED
+    assert _genre(t["path"]) == "chill"
 
 
 def test_toggle_returns_the_updated_row(client, track):
@@ -575,14 +623,14 @@ def test_rename_skips_files_it_cannot_write_and_lists_them(client, store, make_s
     stuck = make_stored_track("Stuck", "Two", "Club Mix", words=["fresh"])
     gone = make_stored_track("Gone", "Three", words=["fresh"])
     gone["path"].unlink()
-    real_write = corrections.write_tags
+    real_write = corrections.write_moods
 
     def write(path, *args, **kwargs):
         if Path(path) == stuck["path"]:
             raise PermissionError(13, "in use")
         return real_write(path, *args, **kwargs)
 
-    monkeypatch.setattr(corrections, "write_tags", write)
+    monkeypatch.setattr(corrections, "write_moods", write)
     r = client.post("/vocabulary/fresh/rename", json={"to": "crisp"})
     assert r.status_code == 200
     skipped = {s["id"]: s for s in r.json()["skipped"]}
@@ -722,16 +770,16 @@ def test_missing_host_header_is_400(settings, store, mood_model):
 def _rename_with_one_stuck(client, make_stored_track, monkeypatch):
     ok = make_stored_track("Good", "One", words=["fresh"])
     stuck = make_stored_track("Stuck", "Two", words=["fresh"], energy=6)
-    real_write = corrections.write_tags
+    real_write = corrections.write_moods
 
     def write(path, *args, **kwargs):
         if Path(path) == stuck["path"]:
             raise PermissionError(13, "in use")
         return real_write(path, *args, **kwargs)
 
-    monkeypatch.setattr(corrections, "write_tags", write)
+    monkeypatch.setattr(corrections, "write_moods", write)
     assert client.post("/vocabulary/fresh/rename", json={"to": "crisp"}).status_code == 200
-    monkeypatch.setattr(corrections, "write_tags", real_write)
+    monkeypatch.setattr(corrections, "write_moods", real_write)
     return ok, stuck
 
 

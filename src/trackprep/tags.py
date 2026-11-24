@@ -1,6 +1,9 @@
 """Write a track's cleaned name, moods, energy, bpm, key and cover into its ID3 tags,
 and move a finished file into a folder under its formatted name without overwriting.
 
+`write_tags` is for the pipeline's working copy; `write_moods` is for a finished file and
+writes only the mood words, energy and the tool's own cover.
+
 Only the frames this module owns are written; every other frame (Serato GEOB data,
 comments under other descriptions, and so on) is left as found.
 """
@@ -45,9 +48,9 @@ def write_tags(
     """Write the tool's frames and save as ID3v2.4, through `atomic.save_atomically`, so the
     file is either fully changed or left as it was.
 
-    `key`, `year` and `artwork` set to None leave whatever the file already has.
-    An empty `moods` list removes the genre frame. Artwork bytes become the
-    single front-cover picture.
+    For the pipeline's own working copy: it sets artist and title too. `key`, `year` and
+    `artwork` set to None leave whatever the file already has. An empty `moods` list removes
+    the genre frame. Artwork bytes become the single front-cover picture.
     """
     try:
         tags = ID3(path)
@@ -57,24 +60,60 @@ def write_tags(
     title = f"{name.title} ({name.version})" if name.version else name.title
     tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
     tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
+    _set_moods(tags, moods, energy, artwork)
+    tags.setall("TBPM", [TBPM(encoding=_UTF8, text=[str(round(bpm))])])
+    if key is not None:
+        tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
+    if year is not None:
+        tags.setall("TDRC", [TDRC(encoding=_UTF8, text=[year])])
+
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=4))
+
+
+def write_moods(path: Path, moods: list[str], energy: int, artwork: bytes | None = None) -> None:
+    """Write only what the review page owns: the genre (mood words), the energy comment and,
+    when `artwork` is given, the front cover.
+
+    Artist, title, year, bpm, key and every other frame are left exactly as found, so an edit
+    made in Serato or another tagger survives. The file keeps its own ID3 version (2.3 or 2.4).
+    Saved through `atomic.save_atomically`, like `write_tags`.
+    """
+    tags, version = _load_keeping_version(Path(path))
+    _set_moods(tags, moods, energy, artwork)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
+def _set_moods(tags: ID3, moods: list[str], energy: int, artwork: bytes | None) -> None:
+    """The frames both writers share: genre, energy comment and (if given) the cover."""
     if moods:
         tags.setall("TCON", [TCON(encoding=_UTF8, text=[", ".join(moods)])])
     else:
         tags.delall("TCON")
     tags.delall("COMM::eng")
     tags.add(COMM(encoding=_UTF8, lang="eng", desc="", text=[f"E{energy}"]))
-    tags.setall("TBPM", [TBPM(encoding=_UTF8, text=[str(round(bpm))])])
-    if key is not None:
-        tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
-    if year is not None:
-        tags.setall("TDRC", [TDRC(encoding=_UTF8, text=[year])])
     if artwork is not None:
         mime = "image/png" if artwork.startswith(_PNG_MAGIC) else "image/jpeg"
         tags.delall("APIC")
         tags.add(APIC(encoding=_UTF8, mime=mime, type=PictureType.COVER_FRONT,
                       desc="", data=artwork))
 
-    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=4))
+
+def _load_keeping_version(path: Path) -> tuple[ID3, int]:
+    """The file's tag and the version to save it at: 3 for an ID3v2.3 tag, else 4.
+
+    A v2.3 tag is loaded untranslated, as serato.py does, so saving it back at v2.3 writes
+    every other frame unchanged. Anything else (no tag, v2.4, or the rare v2.2, which mutagen
+    cannot write) is saved as v2.4.
+    """
+    try:
+        tags = ID3(path, translate=False)
+    except ID3NoHeaderError:
+        return ID3(), 4
+    if tags.version[:2] == (2, 3):
+        return tags, 3
+    if tags.version[:2] != (2, 4):
+        tags = ID3(path)  # translated up to v2.4 frames
+    return tags, 4
 
 
 def place_in(folder: Path, src: Path, name: TrackName) -> Path:

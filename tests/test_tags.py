@@ -9,7 +9,9 @@ from PIL import Image
 
 from trackprep import tags as tags_module
 from trackprep.models import TrackName
-from trackprep.tags import copy_into, move_into, place_in, read_basic_tags, write_tags
+from trackprep.tags import (
+    copy_into, move_into, place_in, read_basic_tags, write_moods, write_tags,
+)
 
 NAME = TrackName("A", "B", "C Remix")
 
@@ -136,6 +138,81 @@ def test_write_tags_works_on_file_without_id3_header(make_mp3):
     write_tags(p, NAME, ["chill"], 3, 100.0, "Am")
     t = ID3(p)
     assert t["TPE1"].text == ["A"] and t["COMM::eng"].text == ["E3"]
+
+
+# --- write_moods ---------------------------------------------------------------
+
+def _hand_edited(make_mp3, version=4):
+    """A processed file whose name, bpm, key and year were then changed in other software."""
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, "Am", year="2019", artwork=_jpeg())
+    t = ID3(p)
+    t.setall("TPE1", [TPE1(encoding=3, text=["Fixed Artist"])])
+    t.setall("TIT2", [TIT2(encoding=3, text=["Fixed Title"])])
+    t.setall("TBPM", [mutagen.id3.TBPM(encoding=3, text=["126"])])
+    t.setall("TKEY", [mutagen.id3.TKEY(encoding=3, text=["11B"])])
+    t.add(TXXX(encoding=3, desc="SERATO_PLAYCOUNT", text=["4"]))
+    t.save(p, v2_version=version)
+    return p
+
+
+def _frames_except(path, *ids):
+    t = ID3(path, translate=False)
+    return {k: v for k, v in t.items() if not any(k.startswith(i) for i in ids)}
+
+
+def test_write_moods_writes_genre_and_energy_and_nothing_else(make_mp3):
+    p = _hand_edited(make_mp3)
+    before = _frames_except(p, "TCON", "COMM")
+    write_moods(p, ["fresh", "exotic"], 8)
+    t = ID3(p)
+    assert t["TCON"].text == ["fresh, exotic"]
+    assert t["COMM::eng"].text == ["E8"]
+    assert t["TPE1"].text == ["Fixed Artist"] and t["TIT2"].text == ["Fixed Title"]
+    assert t["TBPM"].text == ["126"] and t["TKEY"].text == ["11B"]
+    assert str(t["TDRC"].text[0]) == "2019"
+    assert _frames_except(p, "TCON", "COMM") == before  # cover and every other frame too
+
+
+def test_write_moods_empty_list_removes_genre(make_mp3):
+    p = _hand_edited(make_mp3)
+    write_moods(p, [], 2)
+    assert "TCON" not in ID3(p)
+    assert ID3(p)["COMM::eng"].text == ["E2"]
+
+
+def test_write_moods_artwork_becomes_the_single_front_cover(make_mp3):
+    p = _hand_edited(make_mp3)
+    new = _png()
+    write_moods(p, ["chill"], 3, artwork=new)
+    pics = ID3(p).getall("APIC")
+    assert len(pics) == 1 and pics[0].data == new and pics[0].mime == "image/png"
+    assert ID3(p)["TIT2"].text == ["Fixed Title"]
+
+
+def test_write_moods_keeps_an_id3_v23_file_at_v23(make_mp3):
+    p = _hand_edited(make_mp3, version=3)
+    assert ID3(p).version[:2] == (2, 3)
+    before = _frames_except(p, "TCON", "COMM")
+    write_moods(p, ["fresh"], 6)
+    assert ID3(p).version[:2] == (2, 3)
+    assert ID3(p, translate=False)["TCON"].text == ["fresh"]
+    assert _frames_except(p, "TCON", "COMM") == before
+
+
+def test_write_moods_failure_leaves_original_and_no_stray_file(make_mp3, monkeypatch):
+    p = _hand_edited(make_mp3)
+    before = p.read_bytes()
+    listing = sorted(p.parent.iterdir())
+
+    def locked(src, dst):
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(tags_module.os, "replace", locked)
+    with pytest.raises(PermissionError):
+        write_moods(p, ["fresh"], 6, artwork=_jpeg())
+    assert p.read_bytes() == before
+    assert sorted(p.parent.iterdir()) == listing
 
 
 # --- all-or-nothing save --------------------------------------------------------
