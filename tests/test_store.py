@@ -149,6 +149,10 @@ def test_art_source_round_trip(store, tid):
         store.set_art_source(tid, "painted")
 
 
+def test_new_track_has_no_art_source(store, tid):
+    assert store.get_art_source(tid) is None
+
+
 def test_make_mp3_builds_real_files(make_mp3):
     import mutagen.mp3
     for kind in ("sine", "clicks", "silence"):

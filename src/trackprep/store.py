@@ -209,5 +209,5 @@ class Store:
         if cur.rowcount == 0:
             raise KeyError(track_id)
 
-    def get_art_source(self, track_id: int) -> str:
+    def get_art_source(self, track_id: int) -> str | None:
         return self.get_track(track_id)["art_source"]
