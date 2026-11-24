@@ -25,6 +25,45 @@ step() {
 }
 trap 'echo; echo "Install stopped. This step failed: $STEP."; echo "The lines above say why. Fix that and run this script again; finished steps are skipped."' ERR
 
+LOGIN_PATH_MARKER="# added by the trackprep install"
+
+# True when a login shell started from an empty environment finds command $1. The Windows
+# startup task's `wsl.exe -- bash -lc` starts from WSL's default PATH, not from this
+# script's, so the check must not inherit PATH (this script puts ~/.local/bin on it).
+login_shell_finds() {
+    env -i HOME="$HOME" USER="${USER:-$(id -un)}" bash -lc "command -v $1" >/dev/null 2>&1
+}
+
+# Make sure a clean login shell finds command $1 in ~/.local/bin. Ubuntu's stock ~/.profile
+# already adds ~/.local/bin, but bash reads only the first of ~/.bash_profile, ~/.bash_login
+# and ~/.profile that exists, so the PATH line goes into that one. The marker keeps a re-run
+# from adding it twice.
+ensure_on_login_path() {
+    if login_shell_finds "$1"; then
+        return 0
+    fi
+    local login_file="$HOME/.profile" f
+    for f in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+        if [ -f "$f" ]; then
+            login_file="$f"
+            break
+        fi
+    done
+    if ! grep -qF "$LOGIN_PATH_MARKER" "$login_file" 2>/dev/null; then
+        printf '\n%s\nexport PATH="$HOME/.local/bin:$PATH"\n' "$LOGIN_PATH_MARKER" >> "$login_file"
+        echo "Added ~/.local/bin to PATH in $login_file."
+    fi
+    if ! login_shell_finds "$1"; then
+        echo "A login shell still cannot find $1, even with ~/.local/bin added to PATH in"
+        echo "$login_file. Something later in your login files must reset PATH; fix that and"
+        echo "run this script again."
+        return 1
+    fi
+}
+
+# When this file is sourced (the tests do, to run the functions above), stop here.
+[[ "${BASH_SOURCE[0]}" != "$0" ]] && return 0
+
 # -- 1. Check where we are ------------------------------------------------------------------
 # The tool reads and writes Windows folders through /mnt/c, so it must run inside WSL.
 step "checking this is Ubuntu inside WSL"
@@ -206,22 +245,13 @@ EOF
 
 # -- 8. The trackprep command -----------------------------------------------------------------------
 # The Windows startup task runs `bash -lc "trackprep run"`, a login shell, so the command
-# must be on the PATH a login shell sets up. Ubuntu's ~/.profile adds ~/.local/bin when it
-# exists; if this shell's login files do not, a line is added to the one bash reads.
+# must be on the PATH a login shell sets up (see ensure_on_login_path at the top).
 step "putting the trackprep command on the PATH"
 mkdir -p "$BIN_DIR"
 ln -sfn "$REPO/.venv/bin/trackprep" "$BIN_DIR/trackprep"
-if ! bash -lc 'command -v trackprep' >/dev/null 2>&1; then
-    LOGIN_FILE="$HOME/.profile"
-    for f in "$HOME/.bash_profile" "$HOME/.bash_login"; do
-        if [ -f "$f" ]; then LOGIN_FILE="$f"; break; fi
-    done
-    if ! grep -qF '# added by the trackprep install' "$LOGIN_FILE" 2>/dev/null; then
-        printf '\n# added by the trackprep install\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$LOGIN_FILE"
-    fi
-fi
-bash -lc 'trackprep --help' >/dev/null
-echo "trackprep is at $(bash -lc 'command -v trackprep')"
+ensure_on_login_path trackprep
+env -i HOME="$HOME" USER="${USER:-$(id -un)}" bash -lc 'trackprep --help' >/dev/null
+echo "trackprep is at $(env -i HOME="$HOME" USER="${USER:-$(id -un)}" bash -lc 'command -v trackprep')"
 
 # -- Done -------------------------------------------------------------------------------------------
 STEP="printing the next steps"

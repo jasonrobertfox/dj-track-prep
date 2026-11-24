@@ -117,3 +117,97 @@ def test_checklist_covers_every_laptop_item_with_a_tick_box_and_an_observation_l
 
 def test_readme_is_short():
     assert len(README.read_text(encoding="utf-8").splitlines()) <= 210
+
+
+# -- the login-PATH step of install_wsl.sh, run for real against a temporary HOME -----------
+
+# The part of Ubuntu's stock ~/.profile (/etc/skel/.profile) that puts ~/.local/bin on PATH.
+STOCK_PROFILE = """\
+if [ -d "$HOME/.local/bin" ] ; then
+    PATH="$HOME/.local/bin:$PATH"
+fi
+"""
+MARKER = "# added by the trackprep install"
+
+
+@pytest.fixture
+def login_home(tmp_path):
+    """A HOME with ~/.local/bin/trackprep (a stand-in that prints "ok")."""
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    fake = bin_dir / "trackprep"
+    fake.write_text("#!/bin/sh\necho ok\n")
+    fake.chmod(0o755)
+    return home
+
+
+def _ensure_on_login_path(home: Path) -> subprocess.CompletedProcess:
+    """Source the install script and run only its login-PATH function. PATH already holds
+    ~/.local/bin, as it does in the install script itself, so a check that inherited it
+    would pass whatever the login files say."""
+    env = {"HOME": str(home), "USER": "tester",
+           "PATH": f"{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"}
+    return subprocess.run(
+        ["bash", "-c", 'source "$1" && ensure_on_login_path trackprep', "_", str(INSTALL_SH)],
+        env=env, capture_output=True, text=True)
+
+
+def _clean_login_shell_finds_trackprep(home: Path) -> bool:
+    """What the startup task's `wsl.exe -- bash -lc` sees: a login shell from a bare environment."""
+    done = subprocess.run(["env", "-i", f"HOME={home}", "USER=tester", "bash", "-lc", "trackprep"],
+                          capture_output=True, text=True)
+    return done.returncode == 0 and done.stdout.strip() == "ok"
+
+
+def _marker_count(home: Path) -> int:
+    return sum(p.read_text().count(MARKER) for p in home.iterdir() if p.is_file())
+
+
+pytestmark_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not on PATH")
+
+
+@pytestmark_bash
+def test_login_path_with_stock_profile_adds_nothing(login_home):
+    (login_home / ".profile").write_text(STOCK_PROFILE)
+    done = _ensure_on_login_path(login_home)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _clean_login_shell_finds_trackprep(login_home)
+    assert _marker_count(login_home) == 0
+
+
+@pytestmark_bash
+def test_login_path_with_bash_profile_adds_the_line_once_where_bash_reads_it(login_home):
+    (login_home / ".profile").write_text(STOCK_PROFILE)
+    (login_home / ".bash_profile").write_text("# hides ~/.profile from login shells\n")
+    assert not _clean_login_shell_finds_trackprep(login_home)
+
+    for _ in range(2):
+        done = _ensure_on_login_path(login_home)
+        assert done.returncode == 0, done.stdout + done.stderr
+    assert _clean_login_shell_finds_trackprep(login_home)
+    assert (login_home / ".bash_profile").read_text().count(MARKER) == 1
+    assert _marker_count(login_home) == 1
+
+
+@pytestmark_bash
+def test_login_path_with_no_login_files_writes_profile(login_home):
+    done = _ensure_on_login_path(login_home)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _clean_login_shell_finds_trackprep(login_home)
+    assert (login_home / ".profile").read_text().count(MARKER) == 1
+
+
+@pytestmark_bash
+def test_login_path_stops_with_a_plain_message_when_it_cannot_fix_it(login_home):
+    # A ~/.bash_profile that empties PATH after anything the install adds.
+    (login_home / ".bash_profile").write_text("true\n")
+    (login_home / ".bash_login").write_text("")
+    hostile = login_home / ".bash_profile"
+    done = _ensure_on_login_path(login_home)
+    assert done.returncode == 0  # the line was added and works
+    hostile.write_text(hostile.read_text() + 'PATH=/usr/bin:/bin\n')
+    done = _ensure_on_login_path(login_home)
+    assert done.returncode != 0
+    assert "trackprep" in done.stdout and "PATH" in done.stdout
+    assert "Traceback" not in done.stdout
