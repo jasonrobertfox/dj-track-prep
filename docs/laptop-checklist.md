@@ -164,9 +164,7 @@ next to it in your Music folder, outside the tool's own folders.
   Do: turn on airplane mode. Copy the known track into `Inbox` with Explorer and run
   `trackprep process "$TP/Inbox/$(basename "$KNOWN")"`.
   Pass: it prints `filed in Set Bucket as ...`.
-  If not: copy the end of `~/.trackprep/trackprep.log` for Claude. If the log shows a model
-  trying to reach `huggingface.co`, add `export HF_HUB_OFFLINE=1` to the end of `~/.profile`,
-  open Ubuntu again, and repeat.
+  If not: copy the end of `~/.trackprep/trackprep.log` for Claude.
   Afterwards: turn airplane mode off.
   Observed:
 

@@ -139,7 +139,10 @@ rm -f "$CONSTRAINTS"
 # start until the model is in the Hugging Face cache (~/.cache/huggingface). The last line
 # loads it exactly the way the tool does, to prove that works.
 step "downloading the mood model (laion/larger_clap_music)"
-"$PY" - <<'EOF'
+# The trackprep command turns Hugging Face offline when it starts. These downloads do not go
+# through it, but a leftover HF_HUB_OFFLINE=1 in the shell would block them, so it is turned
+# off here for the two download steps only.
+HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 "$PY" - <<'EOF'
 from transformers import ClapModel, ClapProcessor
 
 from trackprep.moods import CLAP_MODEL, ClapEmbedder
@@ -156,7 +159,7 @@ EOF
 # ~/.cache/demucs-infer). Loading both once here caches them, so prep is offline afterwards.
 if [ "$STRUCTURE_PACKAGE" = "all-in-one-infer" ]; then
     step "downloading the section model weights"
-    if "$PY" - <<'EOF'
+    if HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0 "$PY" - <<'EOF'
 from allin1_infer.models import load_pretrained_model
 from demucs_infer.pretrained import get_model
 

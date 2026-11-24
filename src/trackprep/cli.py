@@ -1,7 +1,15 @@
 """The `trackprep` command: `run`, `process <file>` and `rewrite-cues`."""
 from __future__ import annotations
 
-import argparse
+import os
+
+# Before anything can import huggingface_hub or transformers: never contact huggingface.co
+# while preparing tracks, even when the network is up. The models are already in the local
+# cache from the install. A value already set (say to "0") is left as it is.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+import argparse  # noqa: E402 -- the two settings above must come first
 import logging
 import threading
 from pathlib import Path

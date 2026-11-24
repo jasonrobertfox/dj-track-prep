@@ -480,3 +480,32 @@ def test_a_new_database_takes_its_prompts_from_the_config(settings):
     assert cli.main(["rewrite-cues", "--all", "--yes"]) == 0  # opens (and makes) the database
     with Store(settings.db_path) as store:
         assert store.prompts() == {"chill": "very relaxed"}
+
+
+# --- offline at prep time ----------------------------------------------------------------
+
+def _offline_vars_after_import(**preset):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    env.update(preset)
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import json, os, trackprep.cli; "
+         "print(json.dumps([os.environ.get('HF_HUB_OFFLINE'), "
+         "os.environ.get('TRANSFORMERS_OFFLINE')]))"],
+        env=env, capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+def test_importing_the_command_turns_hugging_face_offline():
+    assert _offline_vars_after_import() == ["1", "1"]
+
+
+def test_an_offline_setting_already_made_is_kept():
+    assert _offline_vars_after_import(HF_HUB_OFFLINE="0") == ["0", "1"]
+    assert _offline_vars_after_import(TRANSFORMERS_OFFLINE="0") == ["1", "0"]
