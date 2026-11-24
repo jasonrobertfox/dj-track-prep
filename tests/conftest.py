@@ -224,3 +224,19 @@ def make_pipeline(settings, store, fake_structure, fake_embedder):
 @pytest.fixture
 def pipeline(make_pipeline):
     return make_pipeline()
+
+
+@pytest.fixture
+def processed_track(make_pipeline, settings, make_mp3, fake_structure, labelled_analysis):
+    """A track with all eight cues, taken through the pipeline into Set Bucket.
+
+    Returns (track_id, final path).
+    """
+    fake_structure.beats = list(labelled_analysis.beats)
+    fake_structure.downbeats = list(labelled_analysis.downbeats)
+    fake_structure.sections = list(labelled_analysis.sections)
+    src = make_mp3(seconds=labelled_analysis.duration, name="a - b.mp3")
+    inbox_file = Path(shutil.move(src, settings.inbox / src.name))
+    result = make_pipeline().process(inbox_file)
+    assert result.ok, result.reason
+    return result.track_id, result.final_path

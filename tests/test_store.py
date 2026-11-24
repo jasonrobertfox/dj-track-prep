@@ -186,3 +186,23 @@ def test_delete_track_removes_row_and_dependents(store, tid, sample_analysis):
 def test_delete_unknown_track_raises(store):
     with pytest.raises(KeyError):
         store.delete_track(999)
+
+
+def test_store_closes_as_a_context_manager(settings):
+    import sqlite3
+
+    with Store(settings.db_path) as s:
+        assert s.vocabulary()
+    with pytest.raises(sqlite3.ProgrammingError):
+        s.vocabulary()
+
+
+def test_close_releases_the_connection(settings):
+    import sqlite3
+
+    s = Store(settings.db_path)
+    s.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        s.vocabulary()
+    with Store(settings.db_path) as again:  # the file still opens fine afterwards
+        assert again.vocabulary()

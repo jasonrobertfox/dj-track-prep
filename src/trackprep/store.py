@@ -75,6 +75,15 @@ class Store:
                                      [(w,) for w in DEFAULT_VOCABULARY])
                 self._db.execute("INSERT INTO meta VALUES ('vocab_seeded', '1')")
 
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
     # -- tracks --------------------------------------------------------------
 
     def add_track(self, file_hash: str, path: Path, name: TrackName, analysis: Analysis) -> int:
