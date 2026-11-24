@@ -73,3 +73,19 @@ def sample_analysis() -> Analysis:
         energy=7,
         energy_curve=[(0.0, -18.5), (15.0, -9.25)],
     )
+
+
+@pytest.fixture
+def labelled_analysis() -> Analysis:
+    """A 224 s track on a 120 bpm grid (downbeat every 2.0 s) with every section label cues use."""
+    duration = 224.0
+    labels = ["intro", "verse", "chorus", "break", "chorus", "bridge", "outro"]
+    sections = [Section(i * 32.0, (i + 1) * 32.0, label) for i, label in enumerate(labels)]
+    return Analysis(
+        duration=duration, bpm=120.0, key="8A",
+        beats=[i * 0.5 for i in range(int(duration / 0.5))],
+        downbeats=[i * 2.0 for i in range(int(duration / 2.0))],
+        sections=sections,
+        energy=7,
+        energy_curve=[(i * 16.0, -12.0) for i in range(int(duration / 16.0))],
+    )
