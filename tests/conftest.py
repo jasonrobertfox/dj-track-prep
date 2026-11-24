@@ -1,8 +1,11 @@
+import io
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError, PictureType
+from PIL import Image
 
 from trackprep.config import Settings
 from trackprep.models import Analysis, Section
@@ -32,6 +35,26 @@ def make_mp3(tmp_path):
             check=True,
         )
         return out
+
+    return _make
+
+
+@pytest.fixture
+def make_mp3_with_art(make_mp3):
+    """Like make_mp3, but the file carries a small generated JPEG as its front cover."""
+
+    def _make(seconds: float = 30, kind: str = "sine", name: str = "x.mp3") -> Path:
+        path = make_mp3(seconds, kind, name)
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (200, 40, 40)).save(buf, "JPEG")
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            tags = ID3()
+        tags.add(APIC(encoding=3, mime="image/jpeg", type=PictureType.COVER_FRONT,
+                      desc="", data=buf.getvalue()))
+        tags.save(path, v2_version=4)
+        return path
 
     return _make
 

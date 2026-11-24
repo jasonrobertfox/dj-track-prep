@@ -1,0 +1,302 @@
+import io
+from unittest import mock
+
+import mutagen.id3
+import pytest
+from mutagen.id3 import APIC, GEOB, ID3, TDRC, TIT2, TPE1, TXXX, PictureType
+from PIL import Image
+
+from trackprep import tags as tags_module
+from trackprep.models import TrackName
+from trackprep.tags import place_in, read_basic_tags, write_tags
+
+NAME = TrackName("A", "B", "C Remix")
+
+
+def _png() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 200, 10)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _jpeg(color=(10, 10, 200)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _add(path, *frames):
+    t = ID3(path)
+    for f in frames:
+        t.add(f)
+    t.save(path, v2_version=4)
+
+
+# --- write_tags ----------------------------------------------------------------
+
+def test_write_tags_sets_genre_and_comment(make_mp3):
+    p = make_mp3()
+    write_tags(p, TrackName("A", "B", "C Remix"), ["filthy", "cool down"], 7, 128.0, "Am")
+    t = mutagen.id3.ID3(p)
+    assert t["TCON"].text == ["filthy, cool down"]
+    assert t["COMM::eng"].text == ["E7"]
+    assert t["TPE1"].text == ["A"] and t["TIT2"].text == ["B (C Remix)"]
+    assert t["TBPM"].text == ["128"] and t["TKEY"].text == ["Am"]
+
+
+def test_write_tags_saves_id3_v24(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    assert ID3(p).version == (2, 4, 0)
+
+
+def test_write_tags_title_without_version(make_mp3):
+    p = make_mp3()
+    write_tags(p, TrackName("A", "B", None), ["chill"], 3, 100.0, None)
+    assert ID3(p)["TIT2"].text == ["B"]
+
+
+def test_write_tags_rounds_bpm_to_whole_number(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 127.6, None)
+    assert ID3(p)["TBPM"].text == ["128"]
+
+
+def test_write_tags_keeps_serato_frames(make_mp3):
+    p = make_mp3()
+    payload = b"\x01\x01" + bytes(range(256)) * 4
+    _add(p, GEOB(encoding=0, mime="application/octet-stream", filename="",
+                 desc="Serato Markers2", data=payload))
+    write_tags(p, NAME, ["filthy"], 7, 128.0, "Am")
+    frames = ID3(p).getall("GEOB:Serato Markers2")
+    assert len(frames) == 1
+    assert frames[0].data == payload
+
+
+def test_write_tags_leaves_unrelated_frames_alone(make_mp3):
+    p = make_mp3()
+    _add(p, TXXX(encoding=3, desc="SOMETHING", text=["kept"]))
+    write_tags(p, NAME, ["fresh"], 5, 120.0, "Am")
+    assert ID3(p)["TXXX:SOMETHING"].text == ["kept"]
+
+
+def test_write_tags_overwrites_previous_values(make_mp3):
+    p = make_mp3()
+    _add(p, TPE1(encoding=3, text=["Old Artist"]), TIT2(encoding=3, text=["Old Title"]))
+    write_tags(p, NAME, ["dirty"], 2, 90.0, "Cm")
+    write_tags(p, NAME, ["fresh", "exotic"], 9, 124.0, "Dm")
+    t = ID3(p)
+    assert t["TPE1"].text == ["A"] and t["TIT2"].text == ["B (C Remix)"]
+    assert t["TCON"].text == ["fresh, exotic"]
+    assert t["COMM::eng"].text == ["E9"]
+    assert t["TBPM"].text == ["124"] and t["TKEY"].text == ["Dm"]
+    assert len(t.getall("COMM::eng")) == 1
+
+
+def test_write_tags_empty_moods_removes_genre(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    assert "TCON" in ID3(p)
+    write_tags(p, NAME, [], 3, 100.0, None)
+    assert "TCON" not in ID3(p)
+
+
+def test_write_tags_key_none_leaves_existing_key(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, "Am")
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    assert ID3(p)["TKEY"].text == ["Am"]
+
+
+def test_write_tags_key_none_on_fresh_file_writes_no_key(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    assert "TKEY" not in ID3(p)
+
+
+def test_write_tags_sets_year(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None, year="2019")
+    assert str(ID3(p)["TDRC"].text[0]) == "2019"
+
+
+def test_write_tags_year_none_leaves_existing_year(make_mp3):
+    p = make_mp3()
+    _add(p, TDRC(encoding=3, text=["2004"]))
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    assert str(ID3(p)["TDRC"].text[0]) == "2004"
+
+
+def test_write_tags_works_on_file_without_id3_header(make_mp3):
+    p = make_mp3()
+    mutagen.id3.delete(p)
+    with pytest.raises(mutagen.id3.ID3NoHeaderError):
+        ID3(p)
+    write_tags(p, NAME, ["chill"], 3, 100.0, "Am")
+    t = ID3(p)
+    assert t["TPE1"].text == ["A"] and t["COMM::eng"].text == ["E3"]
+
+
+# --- artwork -------------------------------------------------------------------
+
+def test_artwork_none_keeps_existing_cover(make_mp3_with_art):
+    p = make_mp3_with_art()
+    before = ID3(p).getall("APIC")
+    assert len(before) == 1
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    after = ID3(p).getall("APIC")
+    assert len(after) == 1
+    assert after[0].data == before[0].data
+    assert after[0].mime == before[0].mime and after[0].type == before[0].type
+
+
+def test_artwork_none_on_file_without_cover_adds_nothing(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    assert ID3(p).getall("APIC") == []
+
+
+def test_artwork_bytes_replace_existing_with_single_front_cover(make_mp3_with_art):
+    p = make_mp3_with_art()
+    _add(p, APIC(encoding=3, mime="image/jpeg", type=PictureType.COVER_BACK,
+                 desc="back", data=_jpeg((1, 2, 3))))
+    assert len(ID3(p).getall("APIC")) == 2
+    new = _jpeg()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None, artwork=new)
+    pics = ID3(p).getall("APIC")
+    assert len(pics) == 1
+    assert pics[0].data == new
+    assert pics[0].type == PictureType.COVER_FRONT
+    assert pics[0].mime == "image/jpeg"
+
+
+def test_artwork_bytes_on_file_without_cover(make_mp3):
+    p = make_mp3()
+    new = _jpeg()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None, artwork=new)
+    pics = ID3(p).getall("APIC")
+    assert len(pics) == 1 and pics[0].data == new and pics[0].mime == "image/jpeg"
+
+
+def test_artwork_png_gets_png_mime(make_mp3):
+    p = make_mp3()
+    new = _png()
+    write_tags(p, NAME, ["chill"], 3, 100.0, None, artwork=new)
+    pics = ID3(p).getall("APIC")
+    assert len(pics) == 1 and pics[0].data == new and pics[0].mime == "image/png"
+
+
+# --- read_basic_tags -----------------------------------------------------------
+
+def test_read_basic_tags_returns_artist_and_title(make_mp3):
+    p = make_mp3()
+    _add(p, TPE1(encoding=3, text=["Some Artist"]), TIT2(encoding=3, text=["Some Title"]))
+    assert read_basic_tags(p) == ("Some Artist", "Some Title")
+
+
+def test_read_basic_tags_missing_frames(make_mp3):
+    p = make_mp3()
+    assert read_basic_tags(p) == (None, None)
+
+
+def test_read_basic_tags_no_id3_header(make_mp3):
+    p = make_mp3()
+    mutagen.id3.delete(p)
+    assert read_basic_tags(p) == (None, None)
+
+
+def test_read_basic_tags_blank_values_are_none(make_mp3):
+    p = make_mp3()
+    _add(p, TPE1(encoding=3, text=["  "]), TIT2(encoding=3, text=[""]))
+    assert read_basic_tags(p) == (None, None)
+
+
+# --- place_in ------------------------------------------------------------------
+
+def test_place_in_never_overwrites(tmp_path, make_mp3):
+    name = TrackName("A", "B", None)
+    first = place_in(tmp_path / "out", make_mp3(name="1.mp3"), name)
+    second = place_in(tmp_path / "out", make_mp3(name="2.mp3"), name)
+    assert first.name == "A - B.mp3" and second.name == "A - B (2).mp3"
+
+
+def test_place_in_third_collision_counts_on(tmp_path, make_mp3):
+    name = TrackName("A", "B", None)
+    paths = [place_in(tmp_path / "out", make_mp3(name=f"{i}.mp3"), name) for i in range(3)]
+    assert [p.name for p in paths] == ["A - B.mp3", "A - B (2).mp3", "A - B (3).mp3"]
+    assert all(p.exists() for p in paths)
+
+
+def test_place_in_counter_goes_after_version(tmp_path, make_mp3):
+    first = place_in(tmp_path / "out", make_mp3(name="1.mp3"), NAME)
+    second = place_in(tmp_path / "out", make_mp3(name="2.mp3"), NAME)
+    assert first.name == "A - B (C Remix).mp3"
+    assert second.name == "A - B (C Remix) (2).mp3"
+
+
+def test_place_in_keeps_existing_file_contents(tmp_path, make_mp3):
+    out = tmp_path / "out"
+    out.mkdir()
+    existing = out / "A - B.mp3"
+    existing.write_bytes(b"do not touch")
+    result = place_in(out, make_mp3(name="1.mp3"), TrackName("A", "B", None))
+    assert result.name == "A - B (2).mp3"
+    assert existing.read_bytes() == b"do not touch"
+
+
+def test_place_in_creates_missing_folder_and_moves(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    folder = tmp_path / "deep" / "Set Bucket"
+    result = place_in(folder, src, NAME)
+    assert folder.is_dir()
+    assert result == folder / "A - B (C Remix).mp3"
+    assert result.read_bytes() == data
+    assert not src.exists()
+
+
+def test_place_in_works_when_rename_crosses_filesystems(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+
+    def no_cross_device(*args, **kwargs):
+        raise OSError(18, "Invalid cross-device link")
+
+    with mock.patch.object(tags_module.os, "rename", no_cross_device), \
+         mock.patch.object(tags_module.os, "replace", no_cross_device), \
+         mock.patch.object(tags_module.os, "link", no_cross_device):
+        result = place_in(tmp_path / "out", src, NAME)
+    assert result.read_bytes() == data
+    assert not src.exists()
+
+
+def test_place_in_failed_copy_leaves_source_and_no_partial(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    with mock.patch.object(tags_module.shutil, "copyfileobj", boom):
+        with pytest.raises(OSError):
+            place_in(out, src, NAME)
+    assert src.read_bytes() == data
+    assert list(out.iterdir()) == []
+
+
+def test_place_in_file_already_at_its_name_stays(tmp_path, make_mp3):
+    out = tmp_path / "out"
+    first = place_in(out, make_mp3(name="1.mp3"), NAME)
+    again = place_in(out, first, NAME)
+    assert again == first and first.exists()
+    assert [p.name for p in out.iterdir()] == ["A - B (C Remix).mp3"]
+
+
+def test_place_in_counter_fits_windows_name_limit(tmp_path, make_mp3):
+    name = TrackName("A", "x" * 300, None)
+    out = tmp_path / "out"
+    first = place_in(out, make_mp3(name="1.mp3"), name)
+    second = place_in(out, make_mp3(name="2.mp3"), name)
+    assert len(first.name) == 255
+    assert len(second.name) <= 255 and second.name.endswith("x (2).mp3")
