@@ -54,8 +54,12 @@ def test_format_filename_strips_windows_illegal_characters():
     ("Artist - Song [Radio Edit].mp3",         "Artist", "Song", "Radio Edit"),
     # Several junk words in one bracket.
     ("Artist - Song [Official Video HD].mp3",  "Artist", "Song", None),
-    # All upper case is title-cased; mixed case is left alone.
-    ("ARTIST - SONG (VIP).mp3",                "Artist", "Song", "Vip"),
+    # Numeric artist names are not track numbers.
+    ("311 - Amber.mp3",                        "311", "Amber", None),
+    ("112 - Cupid.mp3",                        "112", "Cupid", None),
+    ("3 - 311 - Amber.mp3",                    "311", "Amber", None),
+    # All upper case is title-cased (known all-caps keywords stay upper); mixed case is left alone.
+    ("ARTIST - SONG (VIP).mp3",                "Artist", "Song", "VIP"),
     ("ABBA - Dancing Queen.mp3",               "ABBA", "Dancing Queen", None),
     ("don't stop - it's me.mp3",               "Don't Stop", "It's Me", None),
     # A reserved Windows device name as the whole stem is just a title.
@@ -72,6 +76,24 @@ def test_title_tag_is_cleaned_and_gives_version():
 def test_partial_tags_fill_from_filename():
     assert clean_name("File Artist - File Song.mp3", "Tag Artist", None) == TrackName("Tag Artist", "File Song", None)
     assert clean_name("File Artist - File Song.mp3", None, "Tag Song") == TrackName("File Artist", "Tag Song", None)
+
+
+def test_all_caps_tags_are_left_as_is():
+    assert clean_name("x.mp3", "ABBA", "SOS") == TrackName("ABBA", "SOS", None)
+
+
+def test_casing_decided_by_filename_only():
+    assert clean_name("daft punk - one more time.mp3", "Daft Punk", None) == TrackName(
+        "Daft Punk", "One More Time", None
+    )
+
+
+def test_trailing_dots_in_names_are_kept():
+    assert clean_name("x.mp3", "R.E.M.", "Song") == TrackName("R.E.M.", "Song", None)
+    assert clean_name("x.mp3", "t.A.T.u.", "Song") == TrackName("t.A.T.u.", "Song", None)
+    assert clean_name("R.E.M. - Losing My Religion.mp3", None, None) == TrackName(
+        "R.E.M.", "Losing My Religion", None
+    )
 
 
 def test_blank_tags_are_ignored():
