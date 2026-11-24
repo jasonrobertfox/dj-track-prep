@@ -45,28 +45,41 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{source.name} is {duration:.0f} seconds long; pick a track of at least "
               f"{MIN_SECONDS} seconds so all eight cues fit.")
         return 1
+    if out_dir.exists() and not out_dir.is_dir():
+        print(f"{out_dir} is a file, not a folder; give a folder for the copy.")
+        return 1
     if out_dir.resolve() == source.parent.resolve():
         print("Give a different folder from the track's own, so the original is never changed.")
         return 1
 
-    out_dir.mkdir(parents=True, exist_ok=True)
     copy = out_dir / source.name
-    made_copy = not copy.exists()
-    if made_copy:
-        shutil.copy2(source, copy)
-    if has_cues(copy):
+    made_copy = False
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        made_copy = not copy.exists()
         if made_copy:
-            copy.unlink()
-            print(f"{source.name} already has cues of its own; pick a track with no cues, "
-                  "or remove its cues in Serato first.")
-        else:
-            print(f"{copy} already has cues; delete that copy, or give another folder, "
-                  "and run this again.")
-        return 1
+            shutil.copy2(source, copy)
+        if has_cues(copy):
+            if made_copy:
+                copy.unlink()
+                print(f"{source.name} already has cues of its own; pick a track with no cues, "
+                      "or remove its cues in Serato first.")
+            else:
+                print(f"{copy} already has cues; delete that copy, or give another folder, "
+                      "and run this again.")
+            return 1
 
-    times = [*FIXED_TIMES, duration - FROM_END]
-    cues = [Cue(pad, float(t), f"C{pad}", COLORS[pad - 1]) for pad, t in enumerate(times, 1)]
-    write_cues(copy, cues)
+        times = [*FIXED_TIMES, duration - FROM_END]
+        cues = [Cue(pad, float(t), f"C{pad}", COLORS[pad - 1]) for pad, t in enumerate(times, 1)]
+        written = write_cues(copy, cues)
+    except (ValueError, OSError, MutagenError) as e:
+        if made_copy:
+            copy.unlink(missing_ok=True)
+        print(f"Could not write the test cues into {copy}: {' '.join(str(e).split())}")
+        return 1
+    if not written:
+        print(f"Nothing written: the file already has cues ({copy}).")
+        return 1
     print(f"Wrote 8 cues into {copy}:")
     for cue in cues:
         minutes, seconds = divmod(cue.seconds, 60)

@@ -295,3 +295,12 @@ def test_two_versions_of_one_track_get_different_covers():
     dub = generate_cover(TrackName("Artist", "Song", "Dub"), CURVE, ["chill"], 4)
     plain = generate_cover(TrackName("Artist", "Song", None), CURVE, ["chill"], 4)
     assert len({club, dub, plain}) == 3
+
+
+def test_mood_colors_come_from_the_config_without_an_alias():
+    from trackprep import artwork
+    from trackprep.config import DEFAULT_MOOD_COLORS
+
+    assert not hasattr(artwork, "MOOD_COLORS")
+    for word, color in DEFAULT_MOOD_COLORS.items():
+        assert artwork.mood_color(word) == color

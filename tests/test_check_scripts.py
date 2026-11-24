@@ -105,6 +105,43 @@ def test_write_test_cues_not_an_mp3(not_an_mp3, tmp_path, capsys):
     assert "not an mp3" in capsys.readouterr().out
 
 
+def test_write_test_cues_refuses_an_out_dir_that_is_a_file(long_mp3, tmp_path, capsys):
+    target = tmp_path / "a file"
+    target.write_bytes(b"x")
+    assert write_test_cues.main([str(long_mp3), str(target)]) == 1
+    out = capsys.readouterr().out
+    assert "is a file" in out and "Traceback" not in out
+    assert target.read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("error", [
+    ValueError("Serato Markers2 holds entries that cannot be rewritten safely"),
+    OSError(28, "No space left on device"),
+    __import__("mutagen").MutagenError("can't sync to MPEG frame"),
+])
+def test_write_test_cues_failure_is_one_plain_line(long_mp3, tmp_path, capsys, monkeypatch,
+                                                    error):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(write_test_cues, "write_cues", fail)
+    out_dir = tmp_path / "out"
+    assert write_test_cues.main([str(long_mp3), str(out_dir)]) == 1
+    out = capsys.readouterr().out.strip()
+    assert len(out.splitlines()) == 1 and "Traceback" not in out
+    assert str(error) in out
+    assert list(out_dir.iterdir()) == []  # the half-made copy is cleaned up
+    assert not has_cues(long_mp3)
+
+
+def test_write_test_cues_reports_a_file_that_already_has_cues(long_mp3, tmp_path, capsys,
+                                                               monkeypatch):
+    monkeypatch.setattr(write_test_cues, "write_cues", lambda *a, **k: False)
+    assert write_test_cues.main([str(long_mp3), str(tmp_path / "out")]) == 1
+    out = capsys.readouterr().out
+    assert "the file already has cues" in out and "Wrote" not in out
+
+
 def test_write_test_cues_wrong_arguments(capsys):
     assert write_test_cues.main([]) == 2
     assert "usage" in capsys.readouterr().out.lower()

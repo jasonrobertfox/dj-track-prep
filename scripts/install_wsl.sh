@@ -177,28 +177,11 @@ EOF
     fi
 fi
 
-# -- 6. The Windows Music folder ------------------------------------------------------------------
-# Asked from Windows itself, so a Music folder moved elsewhere (OneDrive, another drive) is
-# found. Falls back to %USERPROFILE%\Music. wslpath turns C:\... into /mnt/c/...
-step "finding your Windows Music folder"
-WIN_MUSIC="$(cd /mnt/c && "$WINDOWS/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive \
-    -Command "[Environment]::GetFolderPath('MyMusic')" 2>/dev/null | tr -d '\r')" || WIN_MUSIC=""
-if [ -z "$WIN_MUSIC" ]; then
-    WIN_PROFILE="$(cd /mnt/c && "$WINDOWS/cmd.exe" /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')"
-    WIN_MUSIC="$WIN_PROFILE\\Music"
-fi
-MUSIC="$(wslpath -u "$WIN_MUSIC")"
-if [ ! -d "$MUSIC" ]; then
-    echo "Windows says the Music folder is $WIN_MUSIC, but $MUSIC does not exist."
-    false
-fi
-echo "Music folder: $MUSIC"
-
-# -- 7. Settings file ---------------------------------------------------------------------------------
+# -- 6. Settings file ---------------------------------------------------------------------------------
 # Written once. An existing file is never overwritten, because it may hold changes made
-# after the laptop checklist.
-step "writing the settings file ($CONFIG)"
+# after the laptop checklist, so the Windows Music folder is only looked up for a new one.
 if [ -f "$CONFIG" ]; then
+    step "checking the settings file ($CONFIG)"
     echo "Already exists; left as it is."
     CURRENT="$("$PY" -c 'from trackprep.config import load_settings; print(load_settings().structure_package)')"
     if [ "$CURRENT" != "$STRUCTURE_PACKAGE" ]; then
@@ -206,6 +189,23 @@ if [ -f "$CONFIG" ]; then
         echo "To change it, edit that line in $CONFIG (nano $CONFIG)."
     fi
 else
+    # The Windows Music folder, asked from Windows itself, so a Music folder moved elsewhere
+    # (OneDrive, another drive) is found. Falls back to %USERPROFILE%\Music. wslpath turns
+    # C:\... into /mnt/c/...
+    step "finding your Windows Music folder"
+    WIN_MUSIC="$(cd /mnt/c && "$WINDOWS/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive \
+        -Command "[Environment]::GetFolderPath('MyMusic')" 2>/dev/null | tr -d '\r')" || WIN_MUSIC=""
+    if [ -z "$WIN_MUSIC" ]; then
+        WIN_PROFILE="$(cd /mnt/c && "$WINDOWS/cmd.exe" /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')"
+        WIN_MUSIC="$WIN_PROFILE\\Music"
+    fi
+    MUSIC="$(wslpath -u "$WIN_MUSIC")"
+    if [ ! -d "$MUSIC" ]; then
+        echo "Windows says the Music folder is $WIN_MUSIC, but $MUSIC does not exist."
+        false
+    fi
+    echo "Music folder: $MUSIC"
+    step "writing the settings file ($CONFIG)"
     "$PY" - "$CONFIG" "$MUSIC/TrackPrep" "$STRUCTURE_PACKAGE" <<'EOF'
 import json
 import sys
@@ -246,7 +246,7 @@ for folder in (settings.inbox, settings.set_bucket, settings.originals, settings
     print(folder)
 EOF
 
-# -- 8. The trackprep command -----------------------------------------------------------------------
+# -- 7. The trackprep command -----------------------------------------------------------------------
 # The Windows startup task runs `bash -lc "trackprep run"`, a login shell, so the command
 # must be on the PATH a login shell sets up (see ensure_on_login_path at the top).
 step "putting the trackprep command on the PATH"

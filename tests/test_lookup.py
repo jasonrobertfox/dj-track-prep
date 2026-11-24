@@ -711,3 +711,43 @@ def test_spacing_lock_is_not_held_during_network_io(track, net):
         release.set()
         caller.join(10)
         _join_workers()
+
+
+# -- small fixes ---------------------------------------------------------------------------
+
+def test_a_worker_finishing_between_the_two_checks_is_a_timeout_not_a_key_error(monkeypatch):
+    """join() times out, then the worker finishes cleanly before is_alive() is asked."""
+    class LateThread:
+        def __init__(self, target, name, daemon):
+            self.target = target
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            pass
+
+        def is_alive(self):
+            self.target()  # finishes just now, with nothing to report as an error
+            return False
+
+    monkeypatch.setattr(lookup.threading, "Thread", LateThread)
+    with pytest.raises(TimeoutError):
+        lookup._bounded(lambda deadline, publish: None, 1.0)
+
+
+def test_a_non_200_answer_logs_the_start_of_its_body_on_one_line(track, net, caplog):
+    body = (b'{"status": "error",\n "error": {"code": 4, "message": "invalid API key"}}'
+            + b" padding" * 100)
+    net.answers["acoustid"] = FakeResponse(body, status=400)
+    with caplog.at_level("DEBUG", logger="trackprep.lookup"):
+        assert identify(track, key=KEY) is None
+    [record] = [r for r in caplog.records if r.name == "trackprep.lookup"]
+    message = record.getMessage()
+    assert "HTTP 400" in message and "invalid API key" in message
+    assert "\n" not in message
+    assert "padding" * 1 in message and message.count("padding") < 30  # cut at 200 characters
+
+
+def test_the_docstring_counts_the_cover_redirects():
+    assert "one request to each service per track" not in lookup.__doc__

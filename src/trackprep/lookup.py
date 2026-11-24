@@ -6,8 +6,9 @@ for a front cover. Only metadata and a cover image are fetched; never audio.
 
 Strictly optional. `identify` never raises: no network, a timeout, a service error, an odd
 answer, a missing fingerprint tool, a missing key or a weak match all give None, with one
-log line saying why. A polite client: one request to each service per track, no retries,
-and a user agent that names the tool.
+log line saying why. A polite client: one request each to AcoustID and MusicBrainz per
+track, and for the cover one request plus up to three redirects (so at most four), no
+retries, and a user agent that names the tool.
 
 `timeout` bounds the whole network part, wall clock. It runs in a daemon worker thread
 that `identify` waits on for at most `timeout` seconds; inside, every request gets only the
@@ -70,6 +71,7 @@ _sleep = time.sleep
 COVER_MIN_TIME = 2.0
 COVER_MARGIN = 0.5
 MAX_COVER_REDIRECTS = 3
+BODY_IN_LOG = 200  # characters of a refused answer's body that go in the log line
 _REDIRECTS = (301, 302, 303, 307, 308)
 
 # Polite spacing between requests to the same service, across calls (seconds).
@@ -138,7 +140,9 @@ def _bounded(ask: Callable[[float, Callable[[Metadata], None]], Metadata],
         return outcome["metadata"]  # type: ignore[return-value]
     if worker.is_alive():
         raise TimeoutError(f"no answer within {timeout:g} s")
-    raise outcome["error"]  # type: ignore[misc]
+    # The worker may have finished between the reads above and is_alive(): with no error to
+    # hand on, it is still an answer that came too late.
+    raise outcome.get("error") or TimeoutError(f"no answer within {timeout:g} s")  # type: ignore[misc]
 
 
 def _ask(key: str, fingerprint: bytes | str, duration: float, name: str,
@@ -216,7 +220,8 @@ def _fetch(method: str, url: str, deadline: float, cap: int, *,
                 url = urljoin(url, location)
                 continue
             if response.status_code != 200:
-                raise _GaveUp(f"{url} answered HTTP {response.status_code}")
+                raise _GaveUp(f"{url} answered HTTP {response.status_code}"
+                              f"{_body_start(response)}")
             return _read_body(response, url, deadline, cap)
         finally:
             response.close()
@@ -238,6 +243,17 @@ def _read_body(response: requests.Response, url: str, deadline: float, cap: int)
             raise TimeoutError(f"{url} answer was not complete in time")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _body_start(response: requests.Response) -> str:
+    """`: <up to the first 200 characters of the body, on one line>`, or "" if there is
+    none, so an answer like "invalid API key" can be recognised in the log."""
+    try:
+        data = _read_some(response)
+    except Exception:
+        return ""
+    text = " ".join(data.decode("utf-8", "replace").split())[:BODY_IN_LOG]
+    return f": {text}" if text else ""
 
 
 def _read_some(response: requests.Response) -> bytes:

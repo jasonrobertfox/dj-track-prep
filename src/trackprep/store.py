@@ -113,7 +113,7 @@ class Store:
             if not self._meta("vocab_seeded"):
                 self._db.executemany("INSERT OR IGNORE INTO words (word) VALUES (?)",
                                      [(w,) for w in DEFAULT_VOCABULARY])
-                self._db.execute("INSERT INTO meta VALUES ('vocab_seeded', '1')")
+                self._db.execute("INSERT OR IGNORE INTO meta VALUES ('vocab_seeded', '1')")
             if not self._meta("word_traits_seeded"):
                 # Once per database, new or upgraded: the starting words still spelled as
                 # seeded get their prompt and scale. Never again, so a word renamed away or
@@ -123,7 +123,7 @@ class Store:
                     self._db.execute(
                         "UPDATE words SET prompt = ?, scale = ?, scale_rank = ? WHERE word = ?",
                         (mood_prompts.get(word), scale, rank, word))
-                self._db.execute("INSERT INTO meta VALUES ('word_traits_seeded', '1')")
+                self._db.execute("INSERT OR IGNORE INTO meta VALUES ('word_traits_seeded', '1')")
 
     def _meta(self, key: str) -> bool:
         return self._db.execute("SELECT 1 FROM meta WHERE key = ?", (key,)).fetchone() is not None

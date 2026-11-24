@@ -454,3 +454,12 @@ def test_old_database_fills_only_words_still_spelled_as_seeded(settings):
     assert "nasty" not in s.prompts() and "hypnotic" not in s.prompts()
     assert s.prompts()["dirty"] == settings.mood_prompts["dirty"]
     assert s.scale_groups() == []  # dirty alone on its scale constrains nothing
+
+
+def test_two_stores_seeding_a_new_database_at_once_do_not_clash(settings, monkeypatch):
+    """Both see the run-once guards missing (as two processes opening a new database at the
+    same moment can) and both record them; the second must not fail."""
+    Store(settings.db_path).close()
+    monkeypatch.setattr(Store, "_meta", lambda self, key: False)
+    with Store(settings.db_path) as again:
+        assert again.vocabulary()[0] == "dirty"

@@ -37,8 +37,6 @@ BAR_MIN_HEIGHT = 0.1  # the quietest block still shows as a short bar
 ELLIPSIS = "..."
 FONT_FILE = "DejaVuSans-Bold.ttf"  # DejaVu 2.37, bundled under trackprep/fonts/
 
-MOOD_COLORS: dict[str, tuple[int, int, int]] = DEFAULT_MOOD_COLORS
-
 _NOTDEF = "￿"  # a noncharacter no font maps, so it renders as the missing-glyph box
 
 
@@ -89,8 +87,8 @@ def mood_color(word: str) -> tuple[int, int, int]:
     Derived colors keep brightness and saturation in a middle band so white text and
     bars stay readable on them.
     """
-    if word in MOOD_COLORS:
-        return MOOD_COLORS[word]
+    if word in DEFAULT_MOOD_COLORS:
+        return DEFAULT_MOOD_COLORS[word]
     digest = hashlib.sha256(word.encode("utf-8")).digest()
     hue = int.from_bytes(digest[:2], "big") / 65536
     saturation = 0.45 + digest[2] / 255 * 0.3

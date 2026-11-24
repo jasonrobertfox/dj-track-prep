@@ -211,3 +211,12 @@ def test_login_path_stops_with_a_plain_message_when_it_cannot_fix_it(login_home)
     assert done.returncode != 0
     assert "trackprep" in done.stdout and "PATH" in done.stdout
     assert "Traceback" not in done.stdout
+
+
+def test_music_folder_is_looked_up_only_when_a_new_settings_file_is_written():
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    exists_check = text.index('if [ -f "$CONFIG" ]')
+    else_branch = text.index("\nelse\n", exists_check)
+    end = text.index("\nfi\n", else_branch)
+    lookup = text.index("GetFolderPath('MyMusic')")
+    assert else_branch < lookup < end
