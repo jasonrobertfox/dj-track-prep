@@ -48,4 +48,5 @@ def sample_analysis() -> Analysis:
         beats=[0.5, 0.97, 1.44], downbeats=[0.5],
         sections=[Section(0.0, 30.0, "intro"), Section(30.0, 240.0, "drop")],
         energy=7,
+        energy_curve=[(0.0, -18.5), (15.0, -9.25)],
     )

@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from trackprep.models import Cue, TrackName
+from trackprep.models import Cue, Metadata, TrackName
 from trackprep.store import Store
 
 
@@ -67,6 +67,23 @@ def test_track_round_trip_and_hash_lookup(store, tid, sample_analysis):
     assert t["path"] == Path("a.mp3")
     assert t["name"] == TrackName("A", "B", None)
     assert t["analysis"] == sample_analysis
+
+
+def test_energy_curve_survives_round_trip(store, tid, sample_analysis):
+    curve = store.get_track(tid)["analysis"].energy_curve
+    assert curve == [(0.0, -18.5), (15.0, -9.25)]
+    assert all(isinstance(point, tuple) for point in curve)
+
+
+def test_cue_fields_are_pad_and_seconds(store, tid):
+    store.save_cues(tid, [Cue(pad=3, seconds=12.5, name="Build", color="#00CC00")])
+    [cue] = store.get_cues(tid)
+    assert (cue.pad, cue.seconds) == (3, 12.5)
+
+
+def test_metadata_holds_lookup_fields():
+    m = Metadata(artist="A", title="B", year=None, artwork=b"\x89PNG")
+    assert (m.artist, m.title, m.year, m.artwork) == ("A", "B", None, b"\x89PNG")
 
 
 def test_recent_tracks_newest_first_and_limited(store, sample_analysis):

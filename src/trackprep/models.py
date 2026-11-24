@@ -27,11 +27,22 @@ class Analysis:
     downbeats: list[float]
     sections: list[Section]
     energy: int  # 1..10
+    energy_curve: list[tuple[float, float]]  # (block start seconds, mean RMS dB) per 8 bars
 
 
 @dataclass(frozen=True)
 class Cue:
-    index: int  # Serato hot cue slot
-    position: float  # seconds
+    pad: int  # controller pad 1..8
+    seconds: float
     name: str
     color: str  # "#RRGGBB"
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """Result of the optional fingerprint lookup."""
+
+    artist: str
+    title: str
+    year: str | None
+    artwork: bytes | None

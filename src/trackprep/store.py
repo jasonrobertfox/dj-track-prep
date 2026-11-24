@@ -26,8 +26,8 @@ CREATE TABLE IF NOT EXISTS tracks (
 );
 CREATE TABLE IF NOT EXISTS cues (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    slot INTEGER NOT NULL,
-    position REAL NOT NULL,
+    pad INTEGER NOT NULL,
+    seconds REAL NOT NULL,
     name TEXT NOT NULL,
     color TEXT NOT NULL
 );
@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 def _analysis_from_json(text: str) -> Analysis:
     d = json.loads(text)
     d["sections"] = [Section(**s) for s in d["sections"]]
+    d["energy_curve"] = [tuple(point) for point in d["energy_curve"]]
     return Analysis(**d)
 
 
@@ -116,13 +117,13 @@ class Store:
             self._db.execute("DELETE FROM cues WHERE track_id = ?", (track_id,))
             self._db.executemany(
                 "INSERT INTO cues VALUES (?, ?, ?, ?, ?)",
-                [(track_id, c.index, c.position, c.name, c.color) for c in cues])
+                [(track_id, c.pad, c.seconds, c.name, c.color) for c in cues])
 
     def get_cues(self, track_id: int) -> list[Cue]:
         rows = self._db.execute(
-            "SELECT slot, position, name, color FROM cues WHERE track_id = ? ORDER BY slot",
+            "SELECT pad, seconds, name, color FROM cues WHERE track_id = ? ORDER BY pad",
             (track_id,))
-        return [Cue(r["slot"], r["position"], r["name"], r["color"]) for r in rows]
+        return [Cue(r["pad"], r["seconds"], r["name"], r["color"]) for r in rows]
 
     # -- embeddings ----------------------------------------------------------
 
