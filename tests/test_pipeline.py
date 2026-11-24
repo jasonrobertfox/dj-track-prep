@@ -384,3 +384,23 @@ def test_inbox_file_that_will_not_delete_still_counts_as_processed(pipeline, set
     monkeypatch.setattr(type(inbox_file), "unlink", unlink)
     r = pipeline.process(inbox_file)
     assert r.ok and r.final_path.exists() and inbox_file.exists()
+
+
+def test_park_of_an_undeletable_inbox_file_leaves_no_stray_copy(pipeline, settings, monkeypatch):
+    import os
+
+    bad = settings.inbox / "broken.mp3"
+    bad.write_bytes(b"not audio")
+    real_unlink = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if str(path) == str(bad):
+            raise PermissionError(13, "held open by another program")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    for _ in range(2):
+        r = pipeline.process(bad)
+        assert not r.ok and r.reason == "Could not read this file as audio"
+        assert list(settings.needs_attention.iterdir()) == []
+        assert bad.read_bytes() == b"not audio"

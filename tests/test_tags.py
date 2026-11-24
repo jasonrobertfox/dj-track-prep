@@ -351,3 +351,37 @@ def test_move_into_failed_copy_leaves_source_and_no_partial(tmp_path):
             move_into(out, src)
     assert src.read_bytes() == b"audio"
     assert list(out.iterdir()) == []
+
+
+def _unlink_fails_for(src):
+    """An os.unlink that refuses to delete `src` (held open elsewhere) and deletes anything else."""
+    real = tags_module.os.unlink
+
+    def unlink(path, *args, **kwargs):
+        if str(path) == str(src):
+            raise PermissionError(13, "The process cannot access the file")
+        return real(path, *args, **kwargs)
+
+    return unlink
+
+
+def test_move_into_undoes_the_copy_when_source_cannot_be_removed(tmp_path):
+    src = tmp_path / "a.mp3"
+    src.write_bytes(b"audio")
+    out = tmp_path / "out"
+    with mock.patch.object(tags_module.os, "unlink", _unlink_fails_for(src)):
+        with pytest.raises(PermissionError):
+            move_into(out, src)
+    assert list(out.iterdir()) == []
+    assert src.read_bytes() == b"audio"
+
+
+def test_place_in_undoes_the_copy_when_source_cannot_be_removed(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+    with mock.patch.object(tags_module.os, "unlink", _unlink_fails_for(src)):
+        with pytest.raises(PermissionError):
+            place_in(out, src, NAME)
+    assert list(out.iterdir()) == []
+    assert src.read_bytes() == data

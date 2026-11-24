@@ -81,13 +81,11 @@ def place_in(folder: Path, src: Path, name: TrackName) -> Path:
     If that name is taken, ` (2)`, ` (3)`, ... goes before `.mp3`. An existing file is
     never overwritten: each candidate is claimed with an exclusive create, then filled
     by copying, so this works across filesystems (a Windows drive under WSL). The source
-    is removed only after the copy succeeds.
+    is removed only after the copy succeeds; if it cannot be removed, the copy is deleted
+    and the error raised, so the file is never in two places.
     """
     base = format_filename(name)[: -len(_SUFFIX)]
-    dest, copied = _copy_unique(folder, src, base, _SUFFIX)
-    if copied:
-        os.unlink(src)
-    return dest
+    return _move_unique(folder, src, base, _SUFFIX)
 
 
 def copy_into(folder: Path, src: Path) -> Path:
@@ -98,11 +96,21 @@ def copy_into(folder: Path, src: Path) -> Path:
 
 
 def move_into(folder: Path, src: Path) -> Path:
-    """Like `copy_into`, then remove the source once the copy is complete."""
+    """Like `copy_into`, then remove the source, with the same undo rule as `place_in`."""
     src = Path(src)
-    dest, copied = _copy_unique(folder, src, src.stem, src.suffix)
+    return _move_unique(folder, src, src.stem, src.suffix)
+
+
+def _move_unique(folder: Path, src: Path, base: str, suffix: str) -> Path:
+    """`_copy_unique`, then remove `src`. If `src` cannot be removed (held open by another
+    program), the new copy is removed and the error re-raised: the file stays only at `src`."""
+    dest, copied = _copy_unique(folder, src, base, suffix)
     if copied:
-        os.unlink(src)
+        try:
+            os.unlink(src)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
     return dest
 
 
