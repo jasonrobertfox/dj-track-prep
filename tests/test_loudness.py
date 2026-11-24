@@ -300,6 +300,26 @@ def test_frames_corrupted_in_the_middle_are_rejected_and_restored(make_tone, fol
     assert _leftovers(p) == []
 
 
+def test_a_track_with_junk_mid_stream_is_left_at_its_own_level(make_tone, folders):
+    # The frame before the junk could not be shifted. In a long track that one frame is
+    # inside the block check's allowance, so framegain itself has to refuse the file.
+    from trackprep.framegain import _frames
+
+    p = make_tone(-6.0, "junk.mp3", seconds=60)
+    d0 = p.read_bytes()
+    frames = _frames(d0)
+    cut = frames[len(frames) // 2].offset
+    p.write_bytes(d0[:cut] + b"junk in the middle " * 4 + d0[cut:])
+    data = p.read_bytes()
+
+    result = level(p, TARGET, protected_folders=folders)
+
+    assert result.applied is False and result.steps == 0
+    assert "could not be adjusted" in result.note
+    assert p.read_bytes() == data
+    assert _leftovers(p) == []
+
+
 @pytest.mark.parametrize("encode", list(ENCODES))
 def test_a_correct_leveling_of_every_variant_passes_the_checks(make_encoded, folders, encode):
     p = make_encoded(encode)

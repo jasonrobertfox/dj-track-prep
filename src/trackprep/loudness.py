@@ -43,9 +43,10 @@ BLOCK_MIN_DB = -60.0  # blocks quieter than this in the original are not compare
 BLOCK_TOLERANCE_DB = 0.5  # each compared block's RMS and peak must move by steps * 1.5 dB
                           # within this
 # Up to this share of the compared blocks may move by another amount. A gain field held at 0
-# (a silent granule) or clamped at 0 or 255 does not move, and the frame just before a gap
-# of junk is left unedited on purpose (framegain); a block holding one of those moves by
-# less. Above this share the change is not the one intended, so it is not kept.
+# (a silent granule) or clamped at 0 or 255 does not move, and the last frame before
+# unrecognized trailing data is left unedited on purpose (framegain); a block holding one of
+# those moves by less. Above this share the change is not the one intended, so it is not
+# kept.
 BLOCK_ALLOWED_OFF = 0.02
 MEASURE_TIMEOUT_SECONDS = 900  # ffmpeg reads a long mix in well under this
 

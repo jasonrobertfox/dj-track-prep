@@ -6,10 +6,11 @@ same number of steps to every `global_gain` changes the playback level without d
 re-encoding anything, and works in every player.
 
 Only those bits change (and, in a frame protected by a CRC, its CRC). The file's length,
-any ID3v2 tag in front, trailing ID3v1, APEv2 or Lyrics3 data, and any junk between frames
-stay byte for byte as they were. The whole file is parsed and every edit collected before
-anything is written; a file this module cannot fully read raises FrameGainError and is
-left untouched.
+any ID3v2 tag in front, trailing ID3v1, APEv2 or Lyrics3 data, and any junk before the
+first frame or after the last stay byte for byte as they were. Unrecognized data between
+frames is refused: the frame before it could not be shifted with the rest. The whole file
+is parsed and every edit collected before anything is written; a file this module cannot
+fully read raises FrameGainError and is left untouched.
 
 The Xing/Info frame's LAME header (its ReplayGain and peak fields, its music CRC and its own
 CRC) is left as it is, as the standard lossless-gain tools leave it: that frame's side
@@ -279,10 +280,14 @@ def _chains(data: bytes, pos: int, header: _Header, end: int, alone_ok: bool) ->
 
 def _continues(data: bytes, pos: int, header: _Header, end: int) -> bool:
     """True when the frame at `pos` reaches or passes `end` (the last frame, perhaps cut
-    short) or a sync pattern follows it. A sync that is not a readable frame of the same
-    stream is then refused on the next pass, so damage is never mistaken for a gap."""
+    short), a sync pattern follows it, or only zero bytes follow it up to `end` (padding
+    after the last frame: zero bytes cannot hold a frame). A sync that is not a readable
+    frame of the same stream is then refused on the next pass, so damage is never mistaken
+    for a gap. Every byte looked at here is outside the gain fields, so a shift never
+    changes the answer."""
     following = pos + header.length
-    return following >= end or _has_sync(data, following)
+    return (following >= end or _has_sync(data, following)
+            or not data[following:end].strip(b"\x00"))
 
 
 def _frames(data: bytes) -> list[_Frame]:
@@ -293,6 +298,7 @@ def _frames(data: bytes) -> list[_Frame]:
     stream: _Header | None = None  # the first frame: every later frame must match it
     pos = start
     expect_frame = False  # True when `pos` is right after a frame
+    set_aside: int | None = None  # a frame the `_continues` rule left unedited
     while pos + 4 <= end:
         header = _read_header(data, pos, end)
         if expect_frame and _has_sync(data, pos):
@@ -307,6 +313,9 @@ def _frames(data: bytes) -> list[_Frame]:
                 # A same-stream header followed by neither a frame nor the end: a real last
                 # frame before unknown trailing data, or a chance pattern in junk. Either
                 # way it is not edited; the search below looks for any frames after it.
+                # If one is found, the file is refused there (below): this frame would be
+                # left at the old level among shifted ones, an audible bump.
+                set_aside = pos
                 pos += 1
                 expect_frame = False
                 continue
@@ -322,6 +331,9 @@ def _frames(data: bytes) -> list[_Frame]:
         elif not header.same_stream(stream):
             raise FrameGainError(f"the stream changes format at byte {pos}")
 
+        if set_aside is not None:
+            raise FrameGainError(f"unrecognized data after the frame at byte {set_aside}, "
+                                 f"with more audio at byte {pos}")
         side_len, gain_bits = _SIDE_INFO[(header.version == _MPEG1, header.mono)]
         side_info = pos + 4 + (2 if header.protected else 0)
         if side_info + side_len > end:
@@ -377,7 +389,7 @@ def apply_gain(path: Path, steps: int) -> int:
     The file is saved through `atomic.save_atomically`, so it is either wholly changed or
     left as it was. Raises FrameGainError, writing nothing, for anything it cannot fully
     read: no frames, Layer I or II, free format, a stream that changes format, a frame that
-    cannot be read or whose CRC is wrong.
+    cannot be read or whose CRC is wrong, or unrecognized data with more audio after it.
     """
     path = Path(path)
     data = path.read_bytes()

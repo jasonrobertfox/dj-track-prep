@@ -252,28 +252,80 @@ def test_two_id3v2_tags_in_front_and_lyrics3_at_the_back_are_left_alone(make_enc
     assert len(global_gains(p)) == len(frames)
 
 
-def test_junk_between_frames_is_left_alone_and_frames_after_it_still_change(make_encoded):
+def test_junk_between_frames_is_refused_and_the_file_left_alone(make_encoded):
+    # The frame just before the junk cannot be told from a chance pattern, so it could not
+    # be shifted; shifting the frames around it would leave a short bump at the old level.
     p = make_encoded("cbr_mono_44k")
     d0 = p.read_bytes()
     frames = _frames(d0)
     cut = frames[len(frames) // 2][0]
     junk = b"junk between frames \xff\x00\xff\xfb" + bytes(range(40))
     p.write_bytes(d0[:cut] + junk + d0[cut:])
-    gains_before = global_gains(p)
-    # The frame just before the junk is not edited: where a frame is followed by neither
-    # a frame nor the end, it cannot be told from a chance pattern, so it is left alone.
-    assert len(gains_before) == len(frames) - 1
+    before = p.read_bytes()
 
-    apply_gain(p, -2)
+    with pytest.raises(FrameGainError):
+        apply_gain(p, -2)
+
+    assert p.read_bytes() == before
+
+
+def test_two_files_joined_the_second_with_its_own_id3v2_tag_are_refused(make_encoded):
+    p = make_encoded("cbr_stereo_44k")
+    second = make_encoded("cbr_stereo_44k", name="second.mp3")
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text=["Second"]))
+    tags.save(second, v2_version=4)
+    joined = p.read_bytes() + second.read_bytes()
+    assert joined[len(p.read_bytes()):][:3] == b"ID3"
+    p.write_bytes(joined)
+
+    with pytest.raises(FrameGainError):
+        apply_gain(p, -2)
+
+    assert p.read_bytes() == joined
+
+
+@pytest.mark.parametrize("trailer", [b"", b"TAG" + bytes(125)], ids=["bare", "then_id3v1"])
+def test_zero_padding_after_the_audio_still_shifts_the_last_frame(make_encoded, trailer):
+    p = make_encoded("cbr_stereo_44k")
+    d0 = p.read_bytes()
+    frames = _frames(d0)
+    padded = d0 + bytes(1000) + trailer
+    p.write_bytes(padded)
+    gains0 = global_gains(p)
+    assert len(gains0) == len(frames)  # the last frame counts too
+
+    assert apply_gain(p, -3) > 0
 
     d1 = p.read_bytes()
-    assert d1[cut:cut + len(junk)] == junk
-    i, n = frames[len(frames) // 2 - 1]
-    assert d1[i:i + n] == d0[i:i + n]
-    after = global_gains(p)
-    assert len(after) == len(frames) - 1
-    last_before, last_after = gains_before[-1], after[-1]
-    assert [b - a for a, b in zip(last_before, last_after)] == [-2] * len(last_before)
+    assert len(d1) == len(padded)
+    assert d1[len(d0):] == padded[len(d0):]
+    gains1 = global_gains(p)
+    for before, after in zip(gains0, gains1):
+        assert list(after) == [0 if g == 0 else g - 3 for g in before]
+    last, length = frames[-1]
+    assert d1[last:last + length] != d0[last:last + length]
+
+    apply_gain(p, 3)
+    assert p.read_bytes() == padded
+
+
+def test_non_zero_junk_after_the_audio_is_left_byte_identical(make_encoded):
+    # As before this round: the frame before trailing junk is not shifted, nothing after
+    # it is touched, and the rest of the file is leveled.
+    p = make_encoded("cbr_stereo_44k")
+    d0 = p.read_bytes()
+    frames = _frames(d0)
+    tail = b"TAG+" + b"extended tag junk " * 12 + bytes(10) + b"\x01"
+    p.write_bytes(d0 + tail)
+
+    assert apply_gain(p, -2) > 0
+
+    d1 = p.read_bytes()
+    assert d1[len(d0):] == tail
+    last, length = frames[-1]
+    assert d1[last:last + length] == d0[last:last + length]
+    assert d1[:last] != d0[:last]
 
 
 def _random_tail(seed: int, header: bytes, size: int = 100_000, plants: int = 1000) -> bytes:
