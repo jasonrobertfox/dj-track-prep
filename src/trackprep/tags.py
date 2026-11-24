@@ -17,7 +17,7 @@ from mutagen.id3 import (
     APIC, COMM, ID3, TBPM, TCON, TDRC, TIT2, TKEY, TPE1, ID3NoHeaderError, PictureType,
 )
 
-from trackprep.atomic import save_atomically
+from trackprep.atomic import fsync_dir, fsync_file, make_temp, save_atomically
 from trackprep.models import TrackName
 from trackprep.titles import MAX_FILENAME_UNITS, cap_length, format_filename
 
@@ -119,11 +119,14 @@ def _load_keeping_version(path: Path) -> tuple[ID3, int]:
 def place_in(folder: Path, src: Path, name: TrackName) -> Path:
     """Move `src` into `folder` as `Artist - Title (Version).mp3` and return the new path.
 
-    If that name is taken, ` (2)`, ` (3)`, ... goes before `.mp3`. An existing file is
-    never overwritten: each candidate is claimed with an exclusive create, then filled
-    by copying, so this works across filesystems (a Windows drive under WSL). The source
-    is removed only after the copy succeeds; if it cannot be removed, the copy is deleted
-    and the error raised, so the file is never in two places.
+    If that name is taken, ` (2)`, ` (3)`, ... goes before `.mp3`. An existing file is never
+    overwritten. The track is first copied to a hidden temp file in `folder` and flushed to
+    disk; only then is the final name claimed, with a call that fails if the name exists. So
+    DJ software watching `folder` never sees a half-copied track under its real name, and a
+    copy cut off part way leaves nothing but a hidden temp file. Copying (not renaming) the
+    source works across filesystems (a Windows drive under WSL). The source is removed only
+    after the new file is on disk; if it cannot be removed, the new file is deleted and the
+    error raised, so the file is never in two places.
     """
     base = format_filename(name)[: -len(_SUFFIX)]
     return _move_unique(folder, src, base, _SUFFIX)
@@ -144,7 +147,11 @@ def move_into(folder: Path, src: Path) -> Path:
 
 def _move_unique(folder: Path, src: Path, base: str, suffix: str) -> Path:
     """`_copy_unique`, then remove `src`. If `src` cannot be removed (held open by another
-    program), the new copy is removed and the error re-raised: the file stays only at `src`."""
+    program), the new copy is removed and the error re-raised: the file stays only at `src`.
+
+    `_copy_unique` has flushed the new file and its folder to disk before this removes the
+    source: for a file parked in `Needs attention` with no `Originals` copy, it is the only one.
+    """
     dest, copied = _copy_unique(folder, src, base, suffix)
     if copied:
         try:
@@ -159,27 +166,57 @@ def _copy_unique(folder: Path, src: Path, base: str, suffix: str) -> tuple[Path,
     """Copy `src` to the first free `base[ (n)]suffix` in `folder` and return (path, True).
 
     A candidate that is `src` itself is returned as (path, False) with nothing copied.
-    A partial copy is never left behind.
+    The copy goes to a hidden temp file first and is flushed before it takes a real name;
+    the new name and its folder are flushed before returning. No partial copy and no temp
+    file is ever left behind.
     """
     folder.mkdir(parents=True, exist_ok=True)
-    counter = 1
-    while True:
-        dest = folder / _candidate(base, counter, suffix)
-        if dest.exists() and dest.resolve() == Path(src).resolve():
-            return dest, False
-        try:
-            out = open(dest, "xb")
-        except FileExistsError:
-            counter += 1
-            continue
-        try:
-            with out, open(src, "rb") as inp:
-                shutil.copyfileobj(inp, out)
-            shutil.copystat(src, dest)
-        except BaseException:
-            dest.unlink(missing_ok=True)
-            raise
-        return dest, True
+    tmp = make_temp(folder)
+    try:
+        with open(src, "rb") as inp, open(tmp, "wb") as out:
+            shutil.copyfileobj(inp, out)
+        shutil.copystat(src, tmp)
+        fsync_file(tmp)
+        counter = 1
+        while True:
+            dest = folder / _candidate(base, counter, suffix)
+            if dest.exists() and dest.resolve() == Path(src).resolve():
+                return dest, False
+            try:
+                _claim(tmp, dest)
+            except FileExistsError:
+                counter += 1
+                continue
+            break
+    finally:
+        tmp.unlink(missing_ok=True)
+    fsync_dir(folder)
+    return dest, True
+
+
+def _claim(tmp: Path, dest: Path) -> None:
+    """Give the finished temp file the name `dest`; FileExistsError if `dest` exists.
+
+    A hard link fails atomically when the name is taken, so two writers can never both get
+    it. Where hard links are not supported (a Windows drive mounted in WSL can refuse them),
+    the name is claimed with an exclusive create of an empty placeholder, which the temp
+    file then replaces at once. Only the caller's own placeholder is ever replaced. The temp
+    file's name is left for the caller to remove.
+    """
+    try:
+        os.link(tmp, dest)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # no hard links on this filesystem
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    os.close(fd)
+    try:
+        os.replace(tmp, dest)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 def _candidate(base: str, counter: int, suffix: str) -> str:

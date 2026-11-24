@@ -396,18 +396,171 @@ def test_place_in_creates_missing_folder_and_moves(tmp_path, make_mp3):
 
 
 def test_place_in_works_when_rename_crosses_filesystems(tmp_path, make_mp3):
+    """The source is copied, never renamed, so a source on another filesystem is fine. (The
+    only renames and links are between a temp file and its final name in one folder.)"""
     src = make_mp3(name="1.mp3")
     data = src.read_bytes()
+    real_link, real_replace = tags_module.os.link, tags_module.os.replace
+
+    def same_folder_only(real):
+        def call(a, b, *args, **kwargs):
+            if Path(a).parent != Path(b).parent:
+                raise OSError(18, "Invalid cross-device link")
+            return real(a, b, *args, **kwargs)
+        return call
 
     def no_cross_device(*args, **kwargs):
         raise OSError(18, "Invalid cross-device link")
 
     with mock.patch.object(tags_module.os, "rename", no_cross_device), \
-         mock.patch.object(tags_module.os, "replace", no_cross_device), \
-         mock.patch.object(tags_module.os, "link", no_cross_device):
+         mock.patch.object(tags_module.os, "replace", same_folder_only(real_replace)), \
+         mock.patch.object(tags_module.os, "link", same_folder_only(real_link)):
         result = place_in(tmp_path / "out", src, NAME)
     assert result.read_bytes() == data
     assert not src.exists()
+
+
+# --- filing through a hidden temp file -------------------------------------------
+
+def _hidden(folder):
+    return [q.name for q in folder.iterdir() if q.name.startswith(".trackprep-")]
+
+
+def test_place_in_no_mp3_name_exists_while_copying(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    out = tmp_path / "out"
+    seen = []
+    real_copy = tags_module.shutil.copyfileobj
+
+    def watching_copy(inp, outp, *args, **kwargs):
+        seen.append(sorted(q.name for q in out.iterdir()))
+        real_copy(inp, outp, *args, **kwargs)
+        seen.append(sorted(q.name for q in out.iterdir()))
+
+    with mock.patch.object(tags_module.shutil, "copyfileobj", watching_copy):
+        result = place_in(out, src, NAME)
+    assert seen and all(not any(n.endswith(".mp3") for n in names) for names in seen)
+    assert all(len(names) == 1 and names[0].startswith(".trackprep-")
+               and names[0].endswith(".tmp") for names in seen)
+    assert [q.name for q in out.iterdir()] == [result.name]
+
+
+def test_place_in_failure_mid_copy_leaves_nothing_in_the_folder(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+
+    def half_then_fail(inp, outp, *args, **kwargs):
+        outp.write(inp.read(1000))
+        raise OSError("the drive went away")
+
+    with mock.patch.object(tags_module.shutil, "copyfileobj", half_then_fail):
+        with pytest.raises(OSError):
+            place_in(out, src, NAME)
+    assert list(out.iterdir()) == []
+    assert src.read_bytes() == data
+
+
+def _no_hard_links(*args, **kwargs):
+    raise OSError(1, "Operation not permitted")  # what a Windows drive in WSL can answer
+
+
+def test_place_in_without_hard_links_files_the_track(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+    with mock.patch.object(tags_module.os, "link", _no_hard_links):
+        result = place_in(out, src, NAME)
+    assert result == out / "A - B (C Remix).mp3"
+    assert result.read_bytes() == data
+    assert not src.exists()
+    assert _hidden(out) == []
+
+
+def test_place_in_without_hard_links_never_overwrites(tmp_path, make_mp3):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "A - B (C Remix).mp3").write_bytes(b"do not touch")
+    with mock.patch.object(tags_module.os, "link", _no_hard_links):
+        second = place_in(out, make_mp3(name="1.mp3"), NAME)
+        third = place_in(out, make_mp3(name="2.mp3"), NAME)
+    assert (out / "A - B (C Remix).mp3").read_bytes() == b"do not touch"
+    assert second.name == "A - B (C Remix) (2).mp3"
+    assert third.name == "A - B (C Remix) (3).mp3"
+    assert _hidden(out) == []
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_place_in_another_writer_taking_the_name_first_wins_it(tmp_path, make_mp3, hard_links):
+    """Between our copy finishing and our claim, another writer files a track under the same
+    name. Ours goes to (2) and theirs is untouched."""
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+    real_link = tags_module.os.link
+    raced = []
+
+    def racing_link(a, b, *args, **kwargs):
+        if not raced:
+            raced.append(b)
+            Path(b).write_bytes(b"the other writer's track")
+        if not hard_links:
+            raise OSError(1, "Operation not permitted")
+        return real_link(a, b, *args, **kwargs)
+
+    with mock.patch.object(tags_module.os, "link", racing_link):
+        result = place_in(out, src, NAME)
+    assert (out / "A - B (C Remix).mp3").read_bytes() == b"the other writer's track"
+    assert result == out / "A - B (C Remix) (2).mp3"
+    assert result.read_bytes() == data
+    assert _hidden(out) == []
+
+
+def test_place_in_without_hard_links_a_failed_swap_leaves_no_placeholder(tmp_path, make_mp3):
+    src = make_mp3(name="1.mp3")
+    data = src.read_bytes()
+    out = tmp_path / "out"
+
+    def locked(a, b):
+        raise PermissionError(13, "in use")
+
+    with mock.patch.object(tags_module.os, "link", _no_hard_links), \
+         mock.patch.object(tags_module.os, "replace", locked):
+        with pytest.raises(PermissionError):
+            place_in(out, src, NAME)
+    assert list(out.iterdir()) == []
+    assert src.read_bytes() == data
+
+
+def test_move_into_makes_the_new_copy_durable_before_removing_the_source(tmp_path):
+    src = tmp_path / "notes.wav"
+    src.write_bytes(b"the only copy")
+    out = tmp_path / "Needs attention"
+    events = []
+    real_fsync_file, real_fsync_dir = tags_module.fsync_file, tags_module.fsync_dir
+    real_unlink = tags_module.os.unlink
+
+    def fsync_file(path):
+        events.append(("fsync file", Path(path).parent))
+        real_fsync_file(path)
+
+    def fsync_dir(folder):
+        events.append(("fsync folder", Path(folder)))
+        real_fsync_dir(folder)
+
+    def unlink(path, *args, **kwargs):
+        if Path(path) == src:
+            events.append(("remove source", src))
+        return real_unlink(path, *args, **kwargs)
+
+    with mock.patch.object(tags_module, "fsync_file", fsync_file), \
+         mock.patch.object(tags_module, "fsync_dir", fsync_dir), \
+         mock.patch.object(tags_module.os, "unlink", unlink):
+        result = move_into(out, src)
+    assert result.read_bytes() == b"the only copy"
+    removed = events.index(("remove source", src))
+    assert ("fsync file", out) in events[:removed]
+    assert ("fsync folder", out) in events[:removed]
 
 
 def test_place_in_failed_copy_leaves_source_and_no_partial(tmp_path, make_mp3):
