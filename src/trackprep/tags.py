@@ -49,8 +49,9 @@ def write_tags(
     file is either fully changed or left as it was.
 
     For the pipeline's own working copy: it sets artist and title too. `key`, `year` and
-    `artwork` set to None, and a `bpm` of 0 or less, leave whatever the file already has. An empty `moods` list removes
-    the genre frame. Artwork bytes become the single front-cover picture.
+    `artwork` set to None, and a `bpm` of 0 or less, leave whatever the file already has.
+    An empty `moods` list removes the genre frame. Artwork bytes become the single
+    front-cover picture.
     """
     try:
         tags = ID3(path)
