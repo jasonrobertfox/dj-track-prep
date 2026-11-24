@@ -97,8 +97,8 @@ again, move the mp3 back into `Inbox` and delete its `.txt` file.
 | `Could not process this file: <step> failed` | Something went wrong at that step. Details are in the log file. Move it back to `Inbox` once; if it fails again, keep the log lines. |
 
 The `<step>` is one of: `reading the file`, `keeping the original`, `making a working copy`,
-`name cleanup`, `audio analysis`, `cue picking`, `mood tagging`, `cover art`, `tag writing`,
-`filing into Set Bucket`, `saving the track record`.
+`name cleanup`, `audio analysis`, `cue picking`, `mood tagging`, `volume leveling`,
+`cue writing`, `cover art`, `tag writing`, `filing into Set Bucket`, `saving the track record`.
 
 ## Cues
 
@@ -131,6 +131,25 @@ you change the track's words or energy; real artwork is never replaced. If you l
 own artwork on a track (in Serato or another tagger), the tool notices and leaves it alone
 from then on.
 
+## Volume leveling
+
+Every track is brought to about the same loudness, so you do not have to ride the gain knobs
+between tracks. Nothing is re-encoded: an mp3 stores a gain value in each of its frames, and
+the tool shifts those values. That changes the volume in every player and leaves the sound
+otherwise exactly as it was. The change comes in steps of 1.5 dB, so tracks land within about
+a step of each other; Serato's Auto Gain can stay on for the fine matching. A quiet track is
+raised only as far as its peaks allow without clipping, so a very dynamic one can stay a
+little quieter than the rest.
+
+The target is -14 LUFS. To change it, add a line such as `target_lufs = -12` (higher is
+louder) to `~/.trackprep/config.toml`; to switch leveling off, add `level_audio = false`.
+Restart the tool after either. Tracks already filed are not changed.
+
+The untouched original is always in `Originals`. The amount applied is recorded in the file
+itself, in a tag named `TRACKPREP_GAIN_STEPS` (the number of 1.5 dB steps, negative for
+quieter), and in the log. If the tool cannot measure a track, or the result is not exactly what
+the change should give, it files the track as it came in and says why in the log.
+
 ## Optional online lookup
 
 The tool can confirm artist, title, year and cover from an audio fingerprint. It is off unless
@@ -148,7 +167,8 @@ internet it is skipped and the cleaned file name stands. To turn it off again, d
 
 `~/.trackprep/config.toml` holds `root` (where the four folders are), `setbucket_mode`
 (`folder` or `crate`, set during the laptop checklist), `structure_package` (which section
-model, also from the checklist) and `acoustid_key`. Restart the tool after changing it.
+model, also from the checklist), `acoustid_key`, and, if you add them, `level_audio` and
+`target_lufs` (see "Volume leveling"). Restart the tool after changing it.
 
 ## Starting, stopping and the log
 

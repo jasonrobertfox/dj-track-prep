@@ -16,6 +16,8 @@ between sections.
 - Five more tracks you have not used for anything else, at least one a well-known commercial
   release (for the optional lookup in item 18).
 - A large mp3 (100 MB or more if you have one) on a USB stick.
+- One obviously loud track and one obviously quiet track, also not used for anything else
+  (for item 19).
 - Your phone, on the same wifi as the laptop.
 
 ## Before you start: a few commands to reuse
@@ -249,7 +251,20 @@ After a minute `http://localhost:8765` should show the review page.
   If not: copy the lookup lines from `~/.trackprep/trackprep.log` for Claude.
   Observed:
 
-- [ ] **19. Everything starts by itself after a restart.**
+- [ ] **19. A loud track and a quiet one play at about the same level.**
+  Do: drop the loud track and the quiet track into `Inbox` with Explorer and wait for both to
+  reach `Set Bucket`. In Serato load one on each deck, set both channel faders and gain knobs
+  the same, and play them back to back without touching the gain knobs. Note whether Serato's
+  Auto Gain is on. Then `grep leveled ~/.trackprep/trackprep.log | tail -2` shows what the
+  tool did to each; copy those two lines.
+  Pass: they sit at about the same level, and neither has any click, dropout or distortion.
+  A very dynamic quiet track may stay a little quieter: the tool will not raise it so far
+  that its peaks clip.
+  If not: note which is louder and by roughly how much, or where the click or distortion is,
+  and tell Claude.
+  Observed:
+
+- [ ] **20. Everything starts by itself after a restart.**
   Do: restart Windows and log in. Do not open Ubuntu or anything else. Drop the last unused
   track into `Inbox`.
   Pass: it appears in `Set Bucket` and on the review page.

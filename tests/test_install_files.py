@@ -24,7 +24,7 @@ CREATED = [
     REPO / "tests" / "test_check_scripts.py",
     Path(__file__),
 ]
-LAPTOP_ITEMS = 19  # items in the build's list of things only the laptop can verify
+LAPTOP_ITEMS = 20  # items in the build's list of things only the laptop can verify
 EM_DASH = chr(0x2014)
 
 
