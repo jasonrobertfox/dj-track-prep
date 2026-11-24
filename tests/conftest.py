@@ -121,7 +121,8 @@ def make_tone(tmp_path):
     `peak_dbfs`.
 
     kind="bursts" gives 20 ms bursts of the tone twice a second: the same peak, much less
-    loudness, so raising it is limited by its peak.
+    loudness, so raising it is limited by its peak. kind="gap" is the tone with digital
+    silence for all but the first and last fifth.
     """
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg not on PATH")
@@ -131,6 +132,8 @@ def make_tone(tmp_path):
         expr = f"{amp}*sin(2*PI*1000*t)"
         if kind == "bursts":
             expr = f"if(lt(mod(t,0.5),0.02),{expr},0)"
+        elif kind == "gap":
+            expr = f"if(between(t,{seconds * 0.2},{seconds * 0.8}),0,{expr})"
         out = tmp_path / name
         subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",

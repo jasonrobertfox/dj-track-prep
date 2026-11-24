@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import ENCODES
 from trackprep import loudness as loudness_module
 from trackprep.framegain import FrameGainError, apply_gain
 from trackprep.loudness import PEAK_CEILING_DB, Loudness, level, measure, steps_for
@@ -229,3 +230,85 @@ def test_a_track_serato_has_analyzed_is_left_at_its_own_level(make_tone, folders
     assert result.note == "Already analyzed by Serato, so its level was left alone"
     assert p.read_bytes() == data
     assert _leftovers(p) == []
+
+
+# --- the decoded-audio checks -----------------------------------------------------------
+
+def _gain_left_unshifted_in(fraction: float):
+    """An apply_gain that shifts the file, then puts back the original bytes of a stretch
+    of frames in the middle, `fraction` of the file long: their gain is left unshifted."""
+    from trackprep.framegain import _frames
+
+    def apply(path, steps):
+        original = path.read_bytes()
+        frames = _frames(original)
+        n = apply_gain(path, steps)
+        first = int(len(frames) * (0.5 - fraction / 2))
+        last = first + int(len(frames) * fraction)
+        a, b = frames[first].offset, frames[last].offset
+        data = bytearray(path.read_bytes())
+        data[a:b] = original[a:b]
+        path.write_bytes(bytes(data))
+        return n
+
+    return apply
+
+
+def test_a_stretch_left_unshifted_is_rejected_and_restored(make_tone, folders, monkeypatch):
+    p = make_tone(-6.0, "loud.mp3", seconds=20)
+    data = p.read_bytes()
+    monkeypatch.setattr(loudness_module, "apply_gain", _gain_left_unshifted_in(0.10))
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied is False and result.steps == 0 and result.note
+    assert p.read_bytes() == data
+    assert _leftovers(p) == []
+
+
+def test_a_stretch_too_short_to_move_the_loudness_is_still_caught(make_tone, folders,
+                                                                  monkeypatch):
+    # 5 percent unshifted moves the whole track's loudness by under the 0.6 dB tolerance;
+    # the block-by-block comparison is what catches it.
+    p = make_tone(-6.0, "loud.mp3", seconds=20)
+    data = p.read_bytes()
+    monkeypatch.setattr(loudness_module, "apply_gain", _gain_left_unshifted_in(0.05))
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied is False and "parts of the adjusted audio" in result.note
+    assert p.read_bytes() == data
+
+
+def test_frames_corrupted_in_the_middle_are_rejected_and_restored(make_tone, folders,
+                                                                  monkeypatch):
+    from trackprep.framegain import _frames
+
+    p = make_tone(-6.0, "loud.mp3", seconds=20)
+    data = p.read_bytes()
+
+    def apply_then_damage(path, steps):
+        n = apply_gain(path, steps)
+        d = bytearray(path.read_bytes())
+        frames = _frames(bytes(d))
+        for f in frames[len(frames) // 2:len(frames) // 2 + 3]:
+            start = f.side_info + f.side_len + 20  # inside the main data
+            d[start:start + 150] = b"\xff" * 150
+        path.write_bytes(bytes(d))
+        return n
+
+    monkeypatch.setattr(loudness_module, "apply_gain", apply_then_damage)
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied is False and result.note
+    assert p.read_bytes() == data
+    assert _leftovers(p) == []
+
+
+@pytest.mark.parametrize("encode", list(ENCODES))
+def test_a_correct_leveling_of_every_variant_passes_the_checks(make_encoded, folders, encode):
+    p = make_encoded(encode)
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied, result.note
+    assert result.steps > 0
+
+
+def test_a_track_with_a_long_silent_passage_passes_the_checks(make_tone, folders):
+    p = make_tone(-6.0, "gap.mp3", kind="gap", seconds=20)
+    result = level(p, TARGET, protected_folders=folders)
+    assert result.applied, result.note

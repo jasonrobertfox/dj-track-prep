@@ -16,10 +16,13 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import soundfile as sf
 from mutagen.id3 import ID3, ID3NoHeaderError
 
@@ -35,6 +38,15 @@ MAX_STEPS_DOWN = -20       # -30 dB
 QUIETEST_LUFS = -50.0  # below this a track is too quiet to measure meaningfully
 CHECK_TOLERANCE_DB = 0.6  # the measured change may differ from steps * 1.5 dB by this much
 CHECK_TOLERANCE_SECONDS = 0.05  # the decoded length must change by less than this
+BLOCK_SECONDS = 1.0  # the decoded audio is compared in blocks this long
+BLOCK_MIN_DB = -60.0  # blocks quieter than this in the original are not compared
+BLOCK_TOLERANCE_DB = 0.5  # each compared block's RMS and peak must move by steps * 1.5 dB
+                          # within this
+# Up to this share of the compared blocks may move by another amount. A gain field held at 0
+# (a silent granule) or clamped at 0 or 255 does not move, and the frame just before a gap
+# of junk is left unedited on purpose (framegain); a block holding one of those moves by
+# less. Above this share the change is not the one intended, so it is not kept.
+BLOCK_ALLOWED_OFF = 0.02
 MEASURE_TIMEOUT_SECONDS = 900  # ffmpeg reads a long mix in well under this
 
 COULD_NOT_MEASURE = "Could not measure loudness"
@@ -131,9 +143,15 @@ def level(path: Path, target_lufs: float, *, protected_folders: Iterable[Path]) 
 
 def _apply_and_check(path: Path, steps: int, before: Loudness) -> str | None:
     """Apply `steps` and check the result; None when it checks out, else one plain sentence
-    saying why it does not. The caller puts the original back on anything but None."""
-    length_before = _decoded_seconds(path)
-    if length_before is None:
+    saying why it does not. The caller puts the original back on anything but None.
+
+    Four checks, all of which must pass: the loudness moved by `steps * 1.5` dB; the
+    decoded length is unchanged; decoding gives no error the original did not; and the
+    audio moved by that amount block by block, not just on average. Each file is decoded
+    once, by ffmpeg, and that one decode serves the last three checks.
+    """
+    original = _decode(path)
+    if original is None:
         return "The audio could not be read before adjusting, so it was left as it was."
     try:
         apply_gain(path, steps)
@@ -147,9 +165,18 @@ def _apply_and_check(path: Path, steps: int, before: Loudness) -> str | None:
     if abs(moved - expected) > CHECK_TOLERANCE_DB:
         return (f"The adjusted audio measured {moved:+.1f} dB instead of {expected:+.1f} dB,"
                 " so the original was kept.")
-    length_after = _decoded_seconds(path)
-    if length_after is None or abs(length_after - length_before) >= CHECK_TOLERANCE_SECONDS:
+    leveled = _decode(path)
+    if leveled is None:
+        return "The adjusted audio could not be decoded, so the original was kept."
+    if abs(leveled.seconds - original.seconds) >= CHECK_TOLERANCE_SECONDS:
         return "The adjusted audio changed length, so the original was kept."
+    if leveled.errors - original.errors:
+        return ("Decoding the adjusted audio gave errors the original did not, so the "
+                "original was kept.")
+    off, compared = _blocks_off(original, leveled, expected)
+    if off > BLOCK_ALLOWED_OFF * compared:
+        return (f"{off} of {compared} parts of the adjusted audio did not change by "
+                f"{expected:+.1f} dB, so the original was kept.")
     return None
 
 
@@ -166,24 +193,89 @@ def _analyzed_by_serato(path: Path) -> bool:
     return any(frame.desc == SERATO_AUTOTAGS for frame in tags.getall("GEOB"))
 
 
-def _decoded_seconds(path: Path) -> float | None:
-    """Length of the audio as soundfile actually decodes it, or None if it cannot.
+@dataclass(frozen=True)
+class _Decoded:
+    """What one full decode of a file tells the checks."""
 
-    Counted by reading the file through: `soundfile.info` takes an mp3's length from its
-    Xing/Info header, which still gives the full length when audio has been lost.
+    seconds: float  # length as actually decoded, not as the Xing/Info header says
+    errors: Counter  # ffmpeg's error lines, with object addresses removed
+    rms: np.ndarray  # per block and channel
+    peak: np.ndarray  # per block and channel, absolute
+
+
+_ADDRESS = re.compile(r" @ 0x[0-9a-fA-F]+")
+
+
+def _decode(path: Path) -> _Decoded | None:
+    """Decode the whole file once with ffmpeg (`-v error`, float samples on stdout) and
+    keep its length, its error lines and each block's RMS and peak; None if it cannot.
+
+    The samples are summarised block by block as they arrive, so a long mix never sits in
+    memory. Channel count and sample rate come from the file's header, which gives those
+    right; only its length is untrustworthy.
     """
-    frames = 0
     try:
-        with sf.SoundFile(str(path)) as f:
-            rate = f.samplerate
-            while True:
-                block = f.read(1 << 16, dtype="float32")
-                if not len(block):
-                    break
-                frames += len(block)
+        info = sf.info(str(path))
+        rate, channels = int(info.samplerate), int(info.channels)
     except Exception:
         return None
-    return frames / rate if rate else None
+    if rate <= 0 or channels <= 0:
+        return None
+    block_bytes = int(rate * BLOCK_SECONDS) * channels * 4
+    rms, peak, samples = [], [], 0
+    with tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.Popen(
+                ["ffmpeg", "-hide_banner", "-nostats", "-v", "error", "-i", f"file:{path}",
+                 "-ac", str(channels), "-ar", str(rate), "-f", "f32le", "-"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+        except OSError:
+            return None
+        with proc:
+            while True:
+                chunk = proc.stdout.read(block_bytes)
+                if not chunk:
+                    break
+                frames = len(chunk) // (4 * channels)
+                if frames == 0:
+                    continue
+                block = np.frombuffer(chunk[:frames * 4 * channels], dtype="<f4")
+                block = block.reshape(frames, channels).astype(np.float64)
+                rms.append(np.sqrt(np.mean(block ** 2, axis=0)))
+                peak.append(np.max(np.abs(block), axis=0))
+                samples += frames
+        if proc.returncode != 0:
+            return None
+        err.seek(0)
+        lines = err.read().decode("utf-8", "replace").splitlines()
+    errors = Counter(_ADDRESS.sub("", line) for line in lines if line.strip())
+    shape = (0, channels)
+    return _Decoded(samples / rate, errors,
+                    np.array(rms).reshape(-1, channels) if rms else np.zeros(shape),
+                    np.array(peak).reshape(-1, channels) if peak else np.zeros(shape))
+
+
+def _blocks_off(original: _Decoded, leveled: _Decoded, expected_db: float) -> tuple[int, int]:
+    """(blocks that did not move by `expected_db`, blocks compared), each channel of each
+    block counted once.
+
+    A block is compared when its original RMS is above -60 dBFS (quieter blocks measure
+    unreliably) and its original peak is below full scale. Both its RMS and its peak must
+    move by `expected_db`: a gain shift scales every sample alike, so both move exactly, and
+    the peak also shows a short click or burst that a one-second RMS averages away.
+    """
+    n = min(len(original.rms), len(leveled.rms))
+    compared = (original.rms[:n] > 10 ** (BLOCK_MIN_DB / 20)) & (original.peak[:n] < 1.0)
+
+    def moved(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return 20 * np.log10(np.where(compared, after[:n], 1.0)
+                                 / np.where(compared, before[:n], 1.0))
+
+    rms_ok = np.abs(moved(original.rms, leveled.rms) - expected_db) <= BLOCK_TOLERANCE_DB
+    peak_ok = np.abs(moved(original.peak, leveled.peak) - expected_db) <= BLOCK_TOLERANCE_DB
+    off = compared & ~(rms_ok & peak_ok)
+    return int(off.sum()), int(compared.sum())
 
 
 def _refuse_protected(path: Path, folders: Iterable[Path]) -> None:
