@@ -195,3 +195,8 @@ def test_empty_grid_gives_start_at_zero_and_no_end(labelled_analysis):
 def test_result_is_sorted_by_pad_with_one_cue_per_pad(labelled_analysis):
     pads = [c.pad for c in pick_cues(labelled_analysis)]
     assert pads == sorted(set(pads))
+
+
+def test_no_tempo_gets_only_start_and_end(labelled_analysis):
+    # Analysis reports bpm 0.0 when it found no beat grid; nothing tempo-based can be placed.
+    assert _by_pad(replace(labelled_analysis, bpm=0.0)) == {1: 0.0, 8: 222.0}

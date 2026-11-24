@@ -89,3 +89,56 @@ def labelled_analysis() -> Analysis:
         energy=7,
         energy_curve=[(i * 16.0, -12.0) for i in range(int(duration / 16.0))],
     )
+
+
+@pytest.fixture
+def make_step_mp3(tmp_path):
+    """An mp3 of 120 bpm noise bursts whose level jumps by `db` dB at `step_at` seconds.
+
+    Returns a factory: make_step_mp3(step_at, db, seconds). Runs 32 s past the step by default.
+    """
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not on PATH")
+    import numpy as np
+    import soundfile as sf
+
+    def _make(step_at: float = 64.0, db: float = 6.0, seconds: float | None = None) -> Path:
+        sr = 22050
+        seconds = step_at + 32.0 if seconds is None else seconds
+        t = np.arange(int(seconds * sr)) / sr
+        rng = np.random.default_rng(0)
+        envelope = np.exp(-np.mod(t, 0.5) / 0.03)  # a sharp hit every half second
+        y = rng.standard_normal(t.size) * envelope * 0.1
+        y[t >= step_at] *= 10 ** (db / 20)
+        wav = tmp_path / "step.wav"
+        out = tmp_path / "step.mp3"
+        sf.write(wav, y.astype(np.float32), sr)
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav),
+             "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", str(out)],
+            check=True,
+        )
+        return out
+
+    return _make
+
+
+class FakeStructure:
+    """A StructureModel that returns fixed values and never looks at the audio."""
+
+    def __init__(self) -> None:
+        self.bpm = 120.0
+        self.beats = [i * 0.5 for i in range(120)]
+        self.downbeats = self.beats[::4]
+        self.sections = [Section(0.0, 20.0, "intro"), Section(20.0, 40.0, "chorus"),
+                         Section(40.0, 60.0, "outro")]
+        self.paths: list[Path] = []
+
+    def run(self, path: Path):
+        self.paths.append(path)
+        return self.bpm, list(self.beats), list(self.downbeats), list(self.sections)
+
+
+@pytest.fixture
+def fake_structure() -> FakeStructure:
+    return FakeStructure()

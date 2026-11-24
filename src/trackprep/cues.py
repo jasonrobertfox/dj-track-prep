@@ -39,6 +39,8 @@ def pick_cues(a: Analysis) -> list[Cue]:
     if grid:
         kept[8] = grid[-1]
 
+    if a.bpm <= 0:  # no tempo: no bar lengths to space or snap cues with
+        return _to_cues(kept)
     if a.duration < MIN_DURATION or a.duration > MAX_DURATION or len(a.sections) < MIN_SECTIONS:
         return _to_cues(kept)
 
