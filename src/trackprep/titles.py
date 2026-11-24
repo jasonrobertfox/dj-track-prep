@@ -44,7 +44,7 @@ _EDGE_PUNCT = " -\u2013\u2014|_,;"
 _KEEP_UPPER = {"vip": "VIP"}
 
 _WINDOWS_ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_MAX_FILENAME_UNITS = 255  # NTFS limit, counted in UTF-16 code units
+MAX_FILENAME_UNITS = 255  # NTFS limit, counted in UTF-16 code units
 
 
 def clean_name(filename: str, artist_tag: str | None, title_tag: str | None) -> TrackName:
@@ -71,7 +71,7 @@ def format_filename(name: TrackName) -> str:
     title = _sanitize(name.title) or UNKNOWN_TITLE
     version = _sanitize(name.version or "")
     stem = f"{artist} - {title}" + (f" ({version})" if version else "")
-    stem = _cap_length(stem, _MAX_FILENAME_UNITS - len(".mp3"))
+    stem = cap_length(stem, MAX_FILENAME_UNITS - len(".mp3"))
     return f"{stem}.mp3"
 
 
@@ -174,7 +174,7 @@ def _sanitize(text: str) -> str:
     return _collapse(text).rstrip(". ")
 
 
-def _cap_length(stem: str, max_units: int) -> str:
+def cap_length(stem: str, max_units: int) -> str:
     while len(stem.encode("utf-16-le")) // 2 > max_units:
         stem = stem[:-1]
     return stem.rstrip(". ")

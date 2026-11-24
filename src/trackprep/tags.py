@@ -15,11 +15,10 @@ from mutagen.id3 import (
 )
 
 from trackprep.models import TrackName
-from trackprep.titles import format_filename
+from trackprep.titles import MAX_FILENAME_UNITS, cap_length, format_filename
 
 _UTF8 = 3  # ID3 text encoding
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-_MAX_FILENAME_UNITS = 255  # NTFS limit, counted in UTF-16 code units
 _SUFFIX = ".mp3"
 
 
@@ -111,10 +110,7 @@ def _candidate(base: str, counter: int) -> str:
     if counter == 1:
         return base + _SUFFIX
     tail = f" ({counter}){_SUFFIX}"
-    limit = _MAX_FILENAME_UNITS - len(tail)
-    while len(base.encode("utf-16-le")) // 2 > limit:
-        base = base[:-1]
-    return base.rstrip(". ") + tail
+    return cap_length(base, MAX_FILENAME_UNITS - len(tail)) + tail
 
 
 def _first_text(tags: ID3, frame_id: str) -> str | None:
