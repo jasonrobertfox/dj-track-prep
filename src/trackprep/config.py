@@ -47,6 +47,8 @@ class Settings:
     acoustid_key: str | None = None
     setbucket_mode: str = "folder"
     structure_package: str = "all-in-one-infer"
+    level_audio: bool = True  # bring every track to `target_lufs`, losslessly
+    target_lufs: float = -14.0
     mood_prompts: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MOOD_PROMPTS))
 
     @property
@@ -65,8 +67,13 @@ class Settings:
     def needs_attention(self) -> Path:
         return self.root / "Needs attention"
 
+    @property
+    def folders(self) -> tuple[Path, Path, Path, Path]:
+        """The four music folders: Inbox, Set Bucket, Originals and Needs attention."""
+        return (self.inbox, self.set_bucket, self.originals, self.needs_attention)
+
     def ensure_folders(self) -> None:
-        for folder in (self.inbox, self.set_bucket, self.originals, self.needs_attention):
+        for folder in self.folders:
             folder.mkdir(parents=True, exist_ok=True)
 
 
@@ -81,9 +88,12 @@ def load_settings(path: Path | None = None) -> Settings:
     for key in ("root", "db_path"):
         if key in data:
             setattr(settings, key, Path(data[key]).expanduser())
-    for key in ("lookup_enabled", "acoustid_key", "setbucket_mode", "structure_package"):
+    for key in ("lookup_enabled", "acoustid_key", "setbucket_mode", "structure_package",
+                "level_audio"):
         if key in data:
             setattr(settings, key, data[key])
+    if "target_lufs" in data:
+        settings.target_lufs = float(data["target_lufs"])
     if "mood_prompts" in data:
         settings.mood_prompts = dict(data["mood_prompts"])
     return settings

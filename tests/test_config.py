@@ -66,3 +66,22 @@ def test_acoustid_key_read_from_toml(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text('acoustid_key = "abc123"\n')
     assert load_settings(cfg).acoustid_key == "abc123"
+
+
+def test_folders_lists_the_four_music_folders(tmp_path):
+    s = Settings(root=tmp_path)
+    assert s.folders == (s.inbox, s.set_bucket, s.originals, s.needs_attention)
+
+
+def test_leveling_is_on_at_minus_14_by_default(tmp_path):
+    s = load_settings(tmp_path / "nope.toml")
+    assert s.level_audio is True
+    assert s.target_lufs == -14.0
+
+
+def test_leveling_settings_read_from_toml(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("level_audio = false\ntarget_lufs = -12\n")
+    s = load_settings(cfg)
+    assert s.level_audio is False
+    assert s.target_lufs == -12.0 and isinstance(s.target_lufs, float)

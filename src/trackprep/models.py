@@ -46,3 +46,13 @@ class Metadata:
     title: str
     year: str | None
     artwork: bytes | None
+
+
+@dataclass(frozen=True)
+class Leveling:
+    """What volume leveling measured and did to one track."""
+
+    measured_lufs: float | None  # integrated loudness before leveling; None if unmeasurable
+    steps: int  # global_gain steps applied, 1.5 dB each; 0 when nothing was applied
+    applied: bool
+    note: str | None  # one plain sentence when leveling was skipped or undone
