@@ -5,6 +5,11 @@ The one exception is a vocabulary rename or removal, which touches many files: a
 cannot be written is skipped, named in the result and flagged in the store as out of date,
 and the word itself still changes. Any later successful write to that file clears the flag;
 "Looks right" on a flagged track writes the file.
+
+Every file write goes through `atomic.save_atomically`: the track is copied beside itself,
+the copy is changed and swapped in, so a cut-off write never leaves a damaged file, and a
+file another program holds open is refused (409) and left as it was. A vocabulary rename or
+removal across many tracks therefore copies each of those files once.
 """
 from __future__ import annotations
 

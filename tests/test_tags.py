@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 from unittest import mock
 
 import mutagen.id3
@@ -135,6 +136,68 @@ def test_write_tags_works_on_file_without_id3_header(make_mp3):
     write_tags(p, NAME, ["chill"], 3, 100.0, "Am")
     t = ID3(p)
     assert t["TPE1"].text == ["A"] and t["COMM::eng"].text == ["E3"]
+
+
+# --- all-or-nothing save --------------------------------------------------------
+
+def test_write_tags_failure_during_save_leaves_original_and_no_stray_file(make_mp3, monkeypatch):
+    p = make_mp3(seconds=30)
+    before = p.read_bytes()
+    listing = sorted(p.parent.iterdir())
+
+    def broken_save(self, filething=None, **kwargs):
+        with open(filething, "r+b") as f:  # half-written file, then the disk fills
+            f.truncate(100)
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(mutagen.id3.ID3, "save", broken_save)
+    with pytest.raises(OSError):
+        write_tags(p, NAME, ["chill"], 3, 100.0, "Am", artwork=_jpeg())
+    assert p.read_bytes() == before
+    assert sorted(p.parent.iterdir()) == listing
+
+
+def test_write_tags_failed_replace_leaves_original_and_no_stray_file(make_mp3, monkeypatch):
+    p = make_mp3(seconds=30)
+    before = p.read_bytes()
+    listing = sorted(p.parent.iterdir())
+
+    def locked(src, dst):
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(tags_module.os, "replace", locked)
+    with pytest.raises(PermissionError):
+        write_tags(p, NAME, ["chill"], 3, 100.0, "Am")
+    assert p.read_bytes() == before
+    assert sorted(p.parent.iterdir()) == listing
+
+
+def test_write_tags_saves_through_a_hidden_temp_file_beside_the_track(make_mp3, monkeypatch):
+    p = make_mp3(seconds=10)
+    seen = []
+    real_replace = tags_module.os.replace
+
+    def spy(src, dst):
+        seen.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(tags_module.os, "replace", spy)
+    write_tags(p, NAME, ["chill"], 3, 100.0, None)
+    [(src, dst)] = seen
+    assert dst == p and src.parent == p.parent
+    assert src.name.startswith(".trackprep-") and src.name.endswith(".tmp")
+    assert sorted(q.name for q in p.parent.iterdir()) == [p.name]
+
+
+def test_write_tags_into_file_with_name_at_length_cap(make_mp3):
+    from trackprep.titles import MAX_FILENAME_UNITS
+
+    name = "a" * (MAX_FILENAME_UNITS - len(".mp3")) + ".mp3"
+    p = make_mp3(seconds=10, name=name)
+    assert len(p.name) == MAX_FILENAME_UNITS
+    write_tags(p, NAME, ["chill"], 3, 100.0, "Am", artwork=_jpeg())
+    assert ID3(p)["TCON"].text == ["chill"]
+    assert [q.name for q in p.parent.iterdir()] == [name]
 
 
 # --- artwork -------------------------------------------------------------------

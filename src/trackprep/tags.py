@@ -14,6 +14,7 @@ from mutagen.id3 import (
     APIC, COMM, ID3, TBPM, TCON, TDRC, TIT2, TKEY, TPE1, ID3NoHeaderError, PictureType,
 )
 
+from trackprep.atomic import save_atomically
 from trackprep.models import TrackName
 from trackprep.titles import MAX_FILENAME_UNITS, cap_length, format_filename
 
@@ -41,7 +42,8 @@ def write_tags(
     year: str | None = None,
     artwork: bytes | None = None,
 ) -> None:
-    """Write the tool's frames and save as ID3v2.4.
+    """Write the tool's frames and save as ID3v2.4, through `atomic.save_atomically`, so the
+    file is either fully changed or left as it was.
 
     `key`, `year` and `artwork` set to None leave whatever the file already has.
     An empty `moods` list removes the genre frame. Artwork bytes become the
@@ -72,7 +74,7 @@ def write_tags(
         tags.add(APIC(encoding=_UTF8, mime=mime, type=PictureType.COVER_FRONT,
                       desc="", data=artwork))
 
-    tags.save(path, v2_version=4)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=4))
 
 
 def place_in(folder: Path, src: Path, name: TrackName) -> Path:

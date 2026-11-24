@@ -1,3 +1,4 @@
+import os
 import re
 import shutil
 from pathlib import Path
@@ -329,6 +330,31 @@ def test_locked_file_is_409_and_changes_nothing(client, store, track, mood_model
     assert r.json()["detail"] == LOCKED
     assert store.get_tags(track["id"]) == ({"chill"}, 5, False)
     assert track["path"].read_bytes() == before
+    assert len(mood_model.fits) == fits
+
+
+@pytest.mark.parametrize("call", [
+    lambda c, tid: c.post(f"/tracks/{tid}/words/fresh"),
+    lambda c, tid: c.post(f"/tracks/{tid}/energy", json={"delta": 1}),
+])
+def test_file_held_open_at_the_swap_is_409_and_changes_nothing(client, store, track, mood_model,
+                                                               monkeypatch, call):
+    """Windows refuses the final rename while another program holds the file."""
+    def held_open(src, dst):
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(os, "replace", held_open)
+    before = track["path"].read_bytes()
+    listing = sorted(track["path"].parent.iterdir())
+    stored = store.get_track(track["id"])
+    fits = len(mood_model.fits)
+    r = call(client, track["id"])
+    assert r.status_code == 409
+    assert r.json()["detail"] == LOCKED
+    assert track["path"].read_bytes() == before
+    assert sorted(track["path"].parent.iterdir()) == listing
+    assert store.get_tags(track["id"]) == ({"chill"}, 5, False)
+    assert store.get_track(track["id"]) == stored
     assert len(mood_model.fits) == fits
 
 

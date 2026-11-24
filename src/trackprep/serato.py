@@ -5,15 +5,14 @@ saved loops and the track color from. The older "Serato Markers_" frame is read 
 hot cue in either frame counts as an existing cue that must not be overwritten.
 
 serato-tools parses and encodes the frame contents; mutagen adds the frame and saves the
-file, so the file's ID3 version and every other frame stay as they were.
+file, so the file's ID3 version and every other frame stay as they were. The save goes through
+`atomic.save_atomically`, the one way the tool changes an existing music file.
 """
 from __future__ import annotations
 
 import logging
 import os
 import re
-import shutil
-import tempfile
 from pathlib import Path
 
 from mutagen.id3 import GEOB
@@ -22,6 +21,7 @@ from serato_tools.crate import Crate
 from serato_tools.track_cues_v1 import TrackCuesV1
 from serato_tools.track_cues_v2 import TrackCuesV2
 
+from trackprep.atomic import save_atomically
 from trackprep.config import Settings
 from trackprep.models import Cue
 
@@ -79,7 +79,8 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     if old_v1_cues:
         _put_geob(mp3, TrackCuesV1.GEOB_KEY, _blank_v1_cues(v1.raw_data, old_v1_cues))
 
-    _save_atomically(mp3, Path(path), v2_version=3 if mp3.tags.version[:2] == (2, 3) else 4)
+    version = 3 if mp3.tags.version[:2] == (2, 3) else 4
+    save_atomically(Path(path), lambda copy: mp3.save(str(copy), v2_version=version))
     return True
 
 
@@ -197,43 +198,6 @@ def _load(path: Path) -> MP3:
     # translate=False keeps v2.3 frames (TYER, TDAT, ...) as stored, so saving the tag back at
     # its own version writes every other frame unchanged.
     return MP3(str(path), translate=False)
-
-
-def _save_atomically(mp3: MP3, path: Path, v2_version: int) -> None:
-    """Save the tags so the file on disk is either the old one or the new one, never half.
-
-    mutagen rewrites in place and may shift the whole audio payload, so the tags are saved into
-    a copy beside the target, flushed to disk, then swapped in with os.replace. The copy has a
-    short fixed hidden name not ending in .mp3: folder watchers and DJ software ignore it, and it
-    fits beside a track whose own name is already at the filename length limit.
-    """
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".trackprep-", suffix=".tmp")
-    os.close(fd)
-    tmp = Path(tmp_name)
-    try:
-        shutil.copy2(path, tmp)
-        mp3.save(str(tmp), v2_version=v2_version)
-        with open(tmp, "rb") as f:
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    _fsync_dir(path.parent)
-
-
-def _fsync_dir(folder: Path) -> None:
-    """Make the rename durable; skipped where directories cannot be opened (Windows)."""
-    try:
-        fd = os.open(folder, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 def _put_geob(mp3: MP3, key: str, data: bytes) -> None:
