@@ -187,6 +187,15 @@ def _feature_array(out) -> np.ndarray:
     return np.asarray(tensor.cpu().numpy())
 
 
+class ModelsUnavailable(RuntimeError):
+    """torch or transformers would not load. The message names the real cause in one line."""
+
+    def __init__(self, error: Exception) -> None:
+        self.cause = f"{type(error).__name__}: {' '.join(str(error).split())}"
+        super().__init__(f"Mood tagging cannot start: torch or transformers did not load "
+                         f"({self.cause}). Run scripts/install_wsl.sh again.")
+
+
 class ClapEmbedder:
     """Audio and text embeddings from the CLAP music model. Needs the `models` extra.
 
@@ -197,11 +206,8 @@ class ClapEmbedder:
         try:
             import torch
             from transformers import ClapModel, ClapProcessor
-        except (ImportError, OSError) as e:  # OSError: a torch build whose native libraries fail
-            raise RuntimeError(
-                f"mood tagging needs torch and transformers ({e}); "
-                "install the `models` extra: pip install 'trackprep[models]'"
-            ) from e
+        except Exception as e:  # not installed, or a broken torch, numpy or transformers
+            raise ModelsUnavailable(e) from e
         try:
             self._model = ClapModel.from_pretrained(model_id, local_files_only=True).eval()
             self._processor = ClapProcessor.from_pretrained(model_id, local_files_only=True)

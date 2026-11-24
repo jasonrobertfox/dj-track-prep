@@ -20,7 +20,7 @@ from trackprep import serato
 from trackprep.config import Settings, load_settings
 from trackprep.lookup import make_identify
 from trackprep.models import Cue
-from trackprep.moods import MoodModel
+from trackprep.moods import ModelsUnavailable, MoodModel
 from trackprep.pipeline import Pipeline, ProcessResult, configure_logging
 from trackprep.store import Store
 from trackprep.structure import get_structure_model
@@ -28,8 +28,6 @@ from trackprep.watcher import Watcher
 
 log = logging.getLogger(__name__)
 
-MODELS_MISSING = ("Mood tagging needs the 'models' extra, which is not installed: "
-                  "pip install 'trackprep[models]'")
 CLAP_NOT_CACHED = ("The mood model is not in the local Hugging Face cache yet, so mood tagging "
                    "cannot start (details in trackprep.log).")
 EVERY_TRACK = -1  # SQLite reads a negative LIMIT as no limit
@@ -86,12 +84,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def build_pipeline(settings: Settings, store: Store) -> Pipeline:
     """The pipeline with the real models. Raises SetupError when they cannot be loaded."""
-    if not _models_installed():
-        raise SetupError(MODELS_MISSING)
+    problem = _models_problem()
+    if problem is not None:
+        raise SetupError(str(problem))
     from trackprep.moods import ClapEmbedder
 
     try:
         embedder = ClapEmbedder()
+    except ModelsUnavailable as e:
+        raise SetupError(str(e)) from e
     except RuntimeError as e:
         log.error("%s", e)
         raise SetupError(CLAP_NOT_CACHED) from e
@@ -105,13 +106,14 @@ def build_pipeline(settings: Settings, store: Store) -> Pipeline:
                     identify=make_identify(settings))
 
 
-def _models_installed() -> bool:
+def _models_problem() -> ModelsUnavailable | None:
+    """None when torch and transformers import, else why not (with the real cause)."""
     try:
         import torch  # noqa: F401
         import transformers  # noqa: F401
-    except (ImportError, OSError):  # OSError: a torch build whose native libraries fail to load
-        return False
-    return True
+    except Exception as e:  # not installed, or a broken torch or numpy failing any other way
+        return ModelsUnavailable(e)
+    return None
 
 
 # -- run and process -----------------------------------------------------------------------

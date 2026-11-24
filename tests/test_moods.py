@@ -384,7 +384,22 @@ def test_read_clap_windows_uses_a_short_track_whole(make_mp3):
 def test_clap_embedder_without_the_models_extra_raises_a_clear_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setitem(sys.modules, "transformers", None)
-    with pytest.raises(RuntimeError, match="models"):
+    with pytest.raises(RuntimeError, match=r"scripts/install_wsl\.sh again"):
+        ClapEmbedder()
+
+
+def test_clap_embedder_with_a_broken_torch_raises_the_same_clear_error(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def broken(name, *args, **kwargs):
+        if name in ("torch", "transformers"):
+            raise ValueError("numpy.dtype size changed, may indicate binary incompatibility")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken)
+    with pytest.raises(RuntimeError, match="binary incompatibility"):
         ClapEmbedder()
 
 

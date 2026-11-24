@@ -244,8 +244,36 @@ def test_missing_models_extra_is_one_plain_sentence(settings, command, capsys):
     captured = capsys.readouterr()
     text = (captured.out + captured.err).strip()
     assert len(text.splitlines()) == 1
-    assert "models" in text and "Traceback" not in text
+    assert "scripts/install_wsl.sh again" in text and "Traceback" not in text
+    assert "pip install" not in text
     assert f.exists()  # nothing was touched
+    _no_em_dash(text)
+
+
+@pytest.mark.parametrize("command", ["process", "run"])
+def test_a_mood_model_that_breaks_on_import_is_one_plain_sentence(settings, command, capsys,
+                                                                  monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def broken(name, *args, **kwargs):
+        if name in ("torch", "transformers"):
+            raise ValueError("numpy.dtype size changed, may indicate binary incompatibility")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken)
+    settings.ensure_folders()
+    f = settings.inbox / "a.mp3"
+    f.write_bytes(b"x" * 10)
+    argv = ["process", str(f)] if command == "process" else ["run"]
+    assert cli.main(argv) != 0
+    captured = capsys.readouterr()
+    text = (captured.out + captured.err).strip()
+    assert len(text.splitlines()) == 1
+    assert "binary incompatibility" in text  # the real cause
+    assert "scripts/install_wsl.sh again" in text and "Traceback" not in text
+    assert f.exists()
     _no_em_dash(text)
 
 
@@ -407,7 +435,7 @@ def fake_models(monkeypatch, fake_structure, fake_embedder):
     """Let build_pipeline run without torch, transformers or a cached model."""
     from trackprep import moods
 
-    monkeypatch.setattr(cli, "_models_installed", lambda: True)
+    monkeypatch.setattr(cli, "_models_problem", lambda: None)
     monkeypatch.setattr(moods, "ClapEmbedder", lambda: fake_embedder, raising=False)
     monkeypatch.setattr(cli, "get_structure_model", lambda settings: fake_structure)
 

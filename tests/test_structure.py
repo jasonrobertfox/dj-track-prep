@@ -88,7 +88,7 @@ def test_all_in_one_byproducts_go_to_a_temporary_directory(monkeypatch, tmp_path
 
 def test_all_in_one_missing_package_raises_a_clear_error(monkeypatch, tmp_path):
     _hide(monkeypatch, "allin1_infer")
-    with pytest.raises(RuntimeError, match=r"all-in-one-infer.*models"):
+    with pytest.raises(RuntimeError, match=r"all-in-one-infer.*scripts/install_wsl\.sh again"):
         AllInOneStructure("all-in-one-infer").run(tmp_path / "x.mp3")
 
 
@@ -152,3 +152,46 @@ def test_fallback_warning_for_allin1_names_allin1(settings, monkeypatch, caplog)
         get_structure_model(settings)
     message = caplog.records[-1].getMessage()
     assert "pip install allin1" in message and "models" not in message
+
+
+def _broken_import(monkeypatch, error):
+    """Importing either section-model package fails with `error`, as a broken torch or numpy
+    install can make it do; anything else imports as usual."""
+    from trackprep import structure
+
+    real = structure.importlib.import_module
+
+    def import_module(name, *args, **kwargs):
+        if name in ("allin1_infer", "allin1"):
+            raise error
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(structure.importlib, "import_module", import_module)
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("Numpy is not available"),
+    AttributeError("module 'numpy' has no attribute 'float'"),
+    ValueError("numpy.dtype size changed, may indicate binary incompatibility"),
+])
+def test_a_package_that_breaks_on_import_falls_back_with_one_warning(settings, monkeypatch,
+                                                                     caplog, error):
+    _broken_import(monkeypatch, error)
+    settings.structure_package = "all-in-one-infer"
+    with caplog.at_level(logging.WARNING, logger="trackprep.structure"):
+        model = get_structure_model(settings)
+    assert isinstance(model, EnergyStructure)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert str(error) in message  # the real cause, not a guess about the setting
+    assert "scripts/install_wsl.sh again" in message
+    assert "pip install" not in message
+
+
+def test_allin1_that_breaks_on_import_keeps_its_own_install_hint(settings, monkeypatch, caplog):
+    _broken_import(monkeypatch, RuntimeError("Numpy is not available"))
+    settings.structure_package = "allin1"
+    with caplog.at_level(logging.WARNING, logger="trackprep.structure"):
+        assert isinstance(get_structure_model(settings), EnergyStructure)
+    assert "pip install allin1" in caplog.records[-1].getMessage()

@@ -19,9 +19,9 @@ log = logging.getLogger(__name__)
 FALLBACK = "fallback"
 # Setting value -> module it imports as.
 PACKAGES: dict[str, str] = {"all-in-one-infer": "allin1_infer", "allin1": "allin1"}
-# Setting value -> how to install it. Only all-in-one-infer is in the `models` extra.
+# Setting value -> how to install it. Only all-in-one-infer is installed by the install script.
 INSTALL_HINTS: dict[str, str] = {
-    "all-in-one-infer": "install the 'models' extra (pip install 'trackprep[models]')",
+    "all-in-one-infer": "run scripts/install_wsl.sh again",
     "allin1": "install it with pip install allin1",
 }
 SILENCE_LABELS = ("start", "end")  # all-in-one marks silence before and after the music
@@ -84,14 +84,20 @@ class EnergyStructure:
 
 
 def _import(package: str):
-    """Import the module for `package`, or raise a RuntimeError saying how to install it."""
+    """Import the module for `package`, or raise a RuntimeError naming the real cause and
+    saying how to install it."""
     try:
         return importlib.import_module(PACKAGES[package])
-    except (ImportError, OSError) as e:  # OSError: a torch build whose native libraries fail to load
+    except Exception as e:  # not installed, or a broken torch or numpy failing any other way
         raise RuntimeError(
-            f"structure package {package!r} is not installed ({e}); "
+            f"structure package {package!r} could not be loaded ({_cause(e)}); "
             f"{INSTALL_HINTS[package]} or set structure_package = \"{FALLBACK}\""
         ) from e
+
+
+def _cause(error: Exception) -> str:
+    """The exception as one short line: its type and message, line breaks folded."""
+    return f"{type(error).__name__}: {' '.join(str(error).split())}"
 
 
 def get_structure_model(settings: Settings) -> StructureModel:
