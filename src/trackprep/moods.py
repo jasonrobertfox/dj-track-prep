@@ -134,6 +134,17 @@ def clap_windows(samples: np.ndarray, sr: int) -> list[np.ndarray]:
     return windows
 
 
+def _feature_array(out) -> np.ndarray:
+    """Features from `get_audio_features` / `get_text_features` as a numpy array.
+
+    transformers v4 returns the tensor itself; v5 returns an output object with the
+    projected features in `.pooler_output`. Duck-typed so it works on both.
+    """
+    pooled = getattr(out, "pooler_output", None)
+    tensor = pooled if pooled is not None else out
+    return np.asarray(tensor.cpu().numpy())
+
+
 class ClapEmbedder:
     """Audio and text embeddings from the CLAP music model. Needs the `models` extra.
 
@@ -165,13 +176,13 @@ class ClapEmbedder:
         inputs = self._processor.feature_extractor(
             windows, sampling_rate=CLAP_SR, return_tensors="pt")
         with self._torch.no_grad():
-            feats = self._model.get_audio_features(**inputs).cpu().numpy()
+            feats = _feature_array(self._model.get_audio_features(**inputs))
         return _unit(np.mean([_unit(f) for f in feats], axis=0)).astype(np.float32)
 
     def text(self, prompt: str) -> np.ndarray:
         if prompt not in self._text_cache:
             inputs = self._processor.tokenizer([prompt], padding=True, return_tensors="pt")
             with self._torch.no_grad():
-                feats = self._model.get_text_features(**inputs).cpu().numpy()
+                feats = _feature_array(self._model.get_text_features(**inputs))
             self._text_cache[prompt] = _unit(feats[0]).astype(np.float32)
         return self._text_cache[prompt]

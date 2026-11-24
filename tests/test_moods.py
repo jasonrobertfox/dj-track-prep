@@ -7,6 +7,7 @@ import pytest
 from trackprep.moods import (
     CLAP_MODEL,
     ClapEmbedder,
+    _feature_array,
     MoodModel,
     apply_grit_rule,
     clap_windows,
@@ -267,6 +268,46 @@ def test_clap_embedder_without_the_models_extra_raises_a_clear_error(monkeypatch
     monkeypatch.setitem(sys.modules, "transformers", None)
     with pytest.raises(RuntimeError, match="models"):
         ClapEmbedder()
+
+
+class _StandInTensor:
+    """Just the part of a torch tensor `_feature_array` uses."""
+
+    def __init__(self, values):
+        self._values = np.asarray(values, dtype=np.float32)
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self._values
+
+
+class _StandInOutput:
+    """Like transformers v5's BaseModelOutputWithPooling: features in `.pooler_output`."""
+
+    def __init__(self, pooler_output, last_hidden_state=None):
+        self.pooler_output = pooler_output
+        self.last_hidden_state = last_hidden_state
+
+
+def test_feature_array_takes_a_plain_tensor():
+    # transformers v4: get_*_features returns the tensor itself.
+    out = _feature_array(_StandInTensor([[1.0, 2.0], [3.0, 4.0]]))
+    np.testing.assert_array_equal(out, [[1.0, 2.0], [3.0, 4.0]])
+
+
+def test_feature_array_takes_pooler_output_from_an_output_object():
+    # transformers v5: get_*_features returns an output object.
+    result = _StandInOutput(_StandInTensor([[0.5, 0.75]]),
+                            last_hidden_state=_StandInTensor([[9.0, 9.0, 9.0]]))
+    np.testing.assert_array_equal(_feature_array(result), [[0.5, 0.75]])
+
+
+def test_feature_array_treats_a_none_pooler_output_as_absent():
+    value = _StandInTensor([[1.0]])
+    value.pooler_output = None
+    np.testing.assert_array_equal(_feature_array(value), [[1.0]])
 
 
 def _clap_is_cached() -> bool:
