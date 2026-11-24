@@ -140,6 +140,52 @@ def test_write_tags_works_on_file_without_id3_header(make_mp3):
     assert t["TPE1"].text == ["A"] and t["COMM::eng"].text == ["E3"]
 
 
+# --- the energy comment and bpm ---------------------------------------------------
+
+def _empty_desc_comments(path):
+    return [(c.lang, c.text) for c in ID3(path).getall("COMM") if c.desc == ""]
+
+
+@pytest.mark.parametrize("write", [
+    lambda p: write_tags(p, NAME, ["chill"], 7, 100.0, None),
+    lambda p: write_moods(p, ["chill"], 7),
+])
+def test_energy_comment_replaces_empty_comments_in_any_language(make_mp3, write):
+    p = make_mp3()
+    _add(p, mutagen.id3.COMM(encoding=3, lang="XXX", desc="", text=["from another tagger"]),
+         mutagen.id3.COMM(encoding=3, lang="deu", desc="", text=["noch einer"]),
+         mutagen.id3.COMM(encoding=3, lang="eng", desc="", text=["E2"]))
+    write(p)
+    assert _empty_desc_comments(p) == [("eng", ["E7"])]
+
+
+@pytest.mark.parametrize("write", [
+    lambda p: write_tags(p, NAME, ["chill"], 7, 100.0, None),
+    lambda p: write_moods(p, ["chill"], 7),
+])
+def test_comments_with_a_description_survive(make_mp3, write):
+    p = make_mp3()
+    _add(p, mutagen.id3.COMM(encoding=3, lang="XXX", desc="ID3v1 Comment", text=["kept"]),
+         mutagen.id3.COMM(encoding=3, lang="eng", desc="notes", text=["also kept"]))
+    write(p)
+    t = ID3(p)
+    assert t["COMM:ID3v1 Comment:XXX"].text == ["kept"]
+    assert t["COMM:notes:eng"].text == ["also kept"]
+
+
+def test_bpm_zero_writes_no_bpm_frame(make_mp3):
+    p = make_mp3()
+    write_tags(p, NAME, ["chill"], 3, 0.0, None)
+    assert "TBPM" not in ID3(p)
+
+
+def test_bpm_zero_leaves_an_existing_bpm_alone(make_mp3):
+    p = make_mp3()
+    _add(p, mutagen.id3.TBPM(encoding=3, text=["124"]))
+    write_tags(p, NAME, ["chill"], 3, 0.0, None)
+    assert ID3(p)["TBPM"].text == ["124"]
+
+
 # --- write_moods ---------------------------------------------------------------
 
 def _hand_edited(make_mp3, version=4):

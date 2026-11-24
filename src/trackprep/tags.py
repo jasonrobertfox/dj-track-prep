@@ -49,7 +49,7 @@ def write_tags(
     file is either fully changed or left as it was.
 
     For the pipeline's own working copy: it sets artist and title too. `key`, `year` and
-    `artwork` set to None leave whatever the file already has. An empty `moods` list removes
+    `artwork` set to None, and a `bpm` of 0 or less, leave whatever the file already has. An empty `moods` list removes
     the genre frame. Artwork bytes become the single front-cover picture.
     """
     try:
@@ -61,7 +61,8 @@ def write_tags(
     tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
     tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
     _set_moods(tags, moods, energy, artwork)
-    tags.setall("TBPM", [TBPM(encoding=_UTF8, text=[str(round(bpm))])])
+    if bpm > 0:  # 0 means no tempo was found: leave whatever the file has
+        tags.setall("TBPM", [TBPM(encoding=_UTF8, text=[str(round(bpm))])])
     if key is not None:
         tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
     if year is not None:
@@ -89,7 +90,11 @@ def _set_moods(tags: ID3, moods: list[str], energy: int, artwork: bytes | None) 
         tags.setall("TCON", [TCON(encoding=_UTF8, text=[", ".join(moods)])])
     else:
         tags.delall("TCON")
-    tags.delall("COMM::eng")
+    # Every comment with an empty description is "the" comment to some program, whatever its
+    # language (other taggers often write XXX), so all of them go and the energy is the only
+    # one left. Comments with a description of their own are kept.
+    for key in [k for k, frame in tags.items() if frame.FrameID == "COMM" and frame.desc == ""]:
+        del tags[key]
     tags.add(COMM(encoding=_UTF8, lang="eng", desc="", text=[f"E{energy}"]))
     if artwork is not None:
         mime = "image/png" if artwork.startswith(_PNG_MAGIC) else "image/jpeg"
