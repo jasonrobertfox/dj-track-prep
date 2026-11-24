@@ -134,3 +134,21 @@ def test_all_in_one_structure_on_real_audio(make_step_mp3):
     bpm, beats, downbeats, sections = AllInOneStructure("all-in-one-infer").run(make_step_mp3())
     assert bpm > 0 and beats == sorted(beats)
     assert all(s.label == s.label.lower() and s.label not in ("start", "end") for s in sections)
+
+
+def test_allin1_missing_package_says_to_install_allin1_not_the_extra(monkeypatch, tmp_path):
+    _hide(monkeypatch, "allin1")
+    with pytest.raises(RuntimeError) as err:
+        AllInOneStructure("allin1").run(tmp_path / "x.mp3")
+    message = str(err.value)
+    assert "pip install allin1" in message
+    assert "models" not in message and "all-in-one-infer" not in message
+
+
+def test_fallback_warning_for_allin1_names_allin1(settings, monkeypatch, caplog):
+    _hide(monkeypatch, "allin1")
+    settings.structure_package = "allin1"
+    with caplog.at_level(logging.WARNING, logger="trackprep.structure"):
+        get_structure_model(settings)
+    message = caplog.records[-1].getMessage()
+    assert "pip install allin1" in message and "models" not in message

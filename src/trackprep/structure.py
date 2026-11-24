@@ -19,6 +19,11 @@ log = logging.getLogger(__name__)
 FALLBACK = "fallback"
 # Setting value -> module it imports as.
 PACKAGES: dict[str, str] = {"all-in-one-infer": "allin1_infer", "allin1": "allin1"}
+# Setting value -> how to install it. Only all-in-one-infer is in the `models` extra.
+INSTALL_HINTS: dict[str, str] = {
+    "all-in-one-infer": "install the 'models' extra (pip install 'trackprep[models]')",
+    "allin1": "install it with pip install allin1",
+}
 SILENCE_LABELS = ("start", "end")  # all-in-one marks silence before and after the music
 BEATS_PER_BAR = 4
 SECTION_CHANGE_DB = 3.0
@@ -85,8 +90,7 @@ def _import(package: str):
     except (ImportError, OSError) as e:  # OSError: a torch build whose native libraries fail to load
         raise RuntimeError(
             f"structure package {package!r} is not installed ({e}); "
-            f"install the 'models' extra (pip install 'trackprep[models]') "
-            f"or set structure_package = \"{FALLBACK}\""
+            f"{INSTALL_HINTS[package]} or set structure_package = \"{FALLBACK}\""
         ) from e
 
 
