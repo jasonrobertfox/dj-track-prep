@@ -4,10 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
+import librosa
 import numpy as np
+import soundfile as sf
 from sklearn.linear_model import LogisticRegression
 
-from trackprep.analysis import load_audio
 
 NEUTRAL_PROMPT = "music"
 TEMPERATURE = 0.07
@@ -134,20 +135,44 @@ class MoodModel:
         return _choose(candidates, order, groups)
 
 
+def _window_spans(n: int, size: int) -> list[tuple[int, int]]:
+    """(start, stop) of three `size` windows centred at 25%, 50% and 75% of `n` samples,
+    kept inside the track; the whole track once when it is no longer than one window."""
+    if n <= size:
+        return [(0, n)]
+    spans = []
+    for centre in WINDOW_CENTRES:
+        start = int(round(centre * n)) - size // 2
+        start = min(max(start, 0), n - size)
+        spans.append((start, start + size))
+    return spans
+
+
 def clap_windows(samples: np.ndarray, sr: int) -> list[np.ndarray]:
     """Three WINDOW_SECONDS windows centred at 25%, 50% and 75%, kept inside the track.
 
     A track shorter than one window is used whole, once.
     """
     size = int(round(WINDOW_SECONDS * sr))
-    n = len(samples)
-    if n <= size:
-        return [samples]
+    return [samples[start:stop] for start, stop in _window_spans(len(samples), size)]
+
+
+def read_clap_windows(path: Path, sr: int = CLAP_SR) -> list[np.ndarray]:
+    """The same windows as `clap_windows`, read straight from the file as mono float32 at
+    `sr`: only the three windows are decoded (at most 30 seconds), never the whole track,
+    so a long mix costs no more than a short one."""
+    info = sf.info(str(path))
+    size = int(round(WINDOW_SECONDS * info.samplerate))
     windows = []
-    for centre in WINDOW_CENTRES:
-        start = int(round(centre * n)) - size // 2
-        start = min(max(start, 0), n - size)
-        windows.append(samples[start:start + size])
+    for start, stop in _window_spans(info.frames, size):
+        data, file_sr = sf.read(str(path), start=start, stop=stop, dtype="float32",
+                                always_2d=True)
+        mono = data.mean(axis=1)
+        if file_sr != sr:
+            length = int(round(len(mono) * sr / file_sr))  # resample may round up by one
+            mono = librosa.util.fix_length(
+                librosa.resample(mono, orig_sr=file_sr, target_sr=sr), size=length)
+        windows.append(np.ascontiguousarray(mono, dtype=np.float32))
     return windows
 
 
@@ -188,8 +213,7 @@ class ClapEmbedder:
         self._text_cache: dict[str, np.ndarray] = {}
 
     def audio(self, path: Path) -> np.ndarray:
-        samples = load_audio(path, sr=CLAP_SR)
-        windows = clap_windows(samples, CLAP_SR)
+        windows = read_clap_windows(path, CLAP_SR)
         inputs = self._processor.feature_extractor(
             windows, sampling_rate=CLAP_SR, return_tensors="pt")
         with self._torch.no_grad():

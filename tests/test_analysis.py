@@ -115,3 +115,42 @@ def test_duplicate_beats_are_merged_before_estimating_bpm(make_mp3):
     beats = [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5]
     a = analyze(make_mp3(seconds=5), _Model(math.nan, beats, [0.0]))
     assert a.beats == [0.0, 0.5, 1.0, 1.5] and a.bpm == pytest.approx(120.0)
+
+
+# -- long tracks skip section detection ---------------------------------------------------
+
+class _MustNotRun:
+    """A structure model that fails the test if it is asked for anything."""
+
+    def run(self, path):
+        pytest.fail("the structure model ran on a track over the length limit")
+
+
+def test_track_over_the_length_limit_skips_the_structure_model(make_mp3, monkeypatch):
+    from trackprep import cues
+
+    monkeypatch.setattr(cues, "MAX_DURATION", 20.0)
+    a = analyze(make_mp3(seconds=21, kind="clicks"), _MustNotRun())
+    assert a.sections == []
+    assert a.bpm > 0 and a.beats and a.downbeats
+    assert a.duration > 20.0
+
+
+def test_track_under_the_length_limit_uses_the_structure_model(make_mp3, monkeypatch):
+    from trackprep import cues
+
+    monkeypatch.setattr(cues, "MAX_DURATION", 20.0)
+    model = _Model(120.0, [i * 0.5 for i in range(38)], [i * 2.0 for i in range(10)],
+                   [Section(0.0, 10.0, "intro"), Section(10.0, 19.0, "chorus")])
+    calls = []
+    real_run = model.run
+
+    def run(path):
+        calls.append(path)
+        return real_run(path)
+
+    model.run = run
+    a = analyze(make_mp3(seconds=19, kind="clicks"), model)
+    assert len(calls) == 1
+    assert [s.label for s in a.sections] == ["intro", "chorus"]
+

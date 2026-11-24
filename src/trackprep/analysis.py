@@ -10,6 +10,7 @@ import librosa
 import numpy as np
 import soundfile as sf
 
+from trackprep import cues
 from trackprep.energy import SILENCE_DB, energy_curve, energy_score, rms_dbfs
 from trackprep.models import Analysis
 
@@ -92,9 +93,22 @@ def _clean_grid(
 
 
 def analyze(path: Path, structure: StructureModel) -> Analysis:
-    """Analyse the mp3 at `path`, taking beats and sections from `structure`."""
+    """Analyse the mp3 at `path`, taking beats and sections from `structure`.
+
+    A track longer than `cues.MAX_DURATION` (a long mix) gets no sections, and the structure
+    model is not run on it: its stem separation could take hours or run out of memory. Its
+    beats and downbeats come from the energy-only method instead. The length is read from
+    the file's header first, without decoding the audio.
+    """
+    from trackprep.structure import EnergyStructure  # here: structure imports this module
+
+    info = sf.info(str(path))
+    if info.frames / info.samplerate > cues.MAX_DURATION:
+        bpm, beats, downbeats, _ = EnergyStructure().run(path)
+        sections = []
+    else:
+        bpm, beats, downbeats, sections = structure.run(path)
     samples = load_audio(path)
-    bpm, beats, downbeats, sections = structure.run(path)
     bpm, beats, downbeats = _clean_grid(bpm, beats, downbeats)
     return Analysis(
         duration=samples.size / ANALYSIS_SR,

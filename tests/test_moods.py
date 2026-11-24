@@ -12,6 +12,7 @@ from trackprep.moods import (
     apply_scale_rule,
     clap_windows,
     first_guess,
+    read_clap_windows,
 )
 from trackprep.store import Store
 from trackprep.models import TrackName
@@ -335,6 +336,49 @@ def test_clap_windows_use_the_whole_track_once_under_ten_seconds():
     windows = clap_windows(samples, 10)
     assert len(windows) == 1
     np.testing.assert_array_equal(windows[0], samples)
+
+
+def test_read_clap_windows_reads_only_three_ten_second_windows(make_mp3, monkeypatch):
+    import soundfile as sf
+
+    from trackprep import moods
+
+    path = make_mp3(seconds=120)
+    file_sr = sf.info(str(path)).samplerate
+    read = []
+    real_read = sf.read
+
+    def counting_read(file, *args, **kwargs):
+        data, sr = real_read(file, *args, **kwargs)
+        read.append(len(data))
+        return data, sr
+
+    monkeypatch.setattr(moods.sf, "read", counting_read)
+    windows = read_clap_windows(path)
+    assert sum(read) <= 30 * file_sr
+    assert len(windows) == 3
+    assert all(len(w) == 10 * moods.CLAP_SR for w in windows)
+    assert all(w.dtype == np.float32 and w.ndim == 1 for w in windows)
+
+
+def test_read_clap_windows_matches_the_in_memory_windows(make_mp3):
+    from trackprep.analysis import load_audio
+    from trackprep.moods import CLAP_SR
+
+    path = make_mp3(seconds=40)
+    expected = clap_windows(load_audio(path, sr=CLAP_SR), CLAP_SR)
+    got = read_clap_windows(path)
+    assert [len(w) for w in got] == [len(w) for w in expected]
+    for a, b in zip(got, expected):
+        assert np.max(np.abs(a - b)) < 0.05  # the same audio, give or take resampling edges
+
+
+def test_read_clap_windows_uses_a_short_track_whole(make_mp3):
+    from trackprep.moods import CLAP_SR
+
+    windows = read_clap_windows(make_mp3(seconds=4))
+    assert len(windows) == 1
+    assert abs(len(windows[0]) - 4 * CLAP_SR) < 0.1 * CLAP_SR
 
 
 def test_clap_embedder_without_the_models_extra_raises_a_clear_error(monkeypatch):
