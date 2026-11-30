@@ -21,12 +21,16 @@ from trackprep import serato, status
 from trackprep.config import Settings, load_settings
 from trackprep.lookup import make_identify
 from trackprep.models import Cue
-from trackprep.moods import ModelsUnavailable, MoodModel
-from trackprep.pipeline import Pipeline, ProcessResult, configure_logging
+from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
+from trackprep.camelot import to_camelot
+from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS
+from trackprep.moods import ModelsUnavailable, MoodModel, baseline_from
+from trackprep.pipeline import Pipeline, ProcessResult, configure_logging, key_flags
 from trackprep.playlist import PlaylistError
 from trackprep.progress import Progress
 from trackprep.unzip import UnzipRefused, unpack
 from trackprep.store import Store
+from trackprep.tags import write_key
 from trackprep.structure import get_structure_model
 from trackprep.watcher import Watcher
 
@@ -96,6 +100,12 @@ def _parser() -> argparse.ArgumentParser:
     unzip = commands.add_parser(
         "unzip", help="open every zip in the intake folder now; needs no models")
     unzip.set_defaults(handler=_unzip)
+
+    reguess = commands.add_parser(
+        "reguess",
+        help="guess mood words and missing keys again for tracks already processed "
+             "(tracks you have checked keep their words)")
+    reguess.set_defaults(handler=_reguess)
 
     playlist = commands.add_parser(
         "playlist", help="read the playlist and list the songs that still have no file")
@@ -291,6 +301,90 @@ def _unzip(settings: Settings, args: argparse.Namespace) -> int:
         else:
             print(f"{path.name}: unpacked {len(files)} files into the intake folder", flush=True)
     return 1 if failed else 0
+
+
+def _reguess(settings: Settings, args: argparse.Namespace) -> int:
+    """Listen to every processed track again with the mood model, then guess mood words for
+    the tracks the owner has not checked and a key for the tracks that have none.
+
+    Nothing the owner has set is changed: a checked track keeps its words, and a track that
+    has a key keeps it. Only the genre, the tool's own cover and the key tag are written.
+    """
+    from trackprep.web.corrections import Conflict, Corrections, Gone
+
+    with Store(settings.db_path, settings.mood_prompts) as store:
+        try:
+            embedder, mood_model = _mood_parts(store)
+        except SetupError as e:
+            print(e)
+            return 1
+        fixes = Corrections(store)
+        tracks = list(reversed(store.recent_tracks(limit=EVERY_TRACK)))
+        print(f"Listening to {len(tracks)} tracks again...", flush=True)
+        heard = []
+        for track in tracks:
+            if not track["path"].is_file():
+                print(f"  {track['path'].name}: file not found, skipped", flush=True)
+                continue
+            try:
+                store.save_embedding(track["id"], embedder.audio(track["path"]))
+                heard.append(track["id"])
+            except Exception as e:
+                log.exception("%s: could not be heard again", track["path"].name)
+                print(f"  {track['path'].name}: could not be read ({e}), skipped", flush=True)
+
+        prompts, groups, vocabulary = store.prompts(), store.scale_groups(), store.vocabulary()
+        baseline = baseline_from(store.all_embeddings(), embedder, prompts)
+        worded = keyed = 0
+        for track_id in heard:
+            track = store.get_track(track_id)
+            flags = list(track["flags"])
+            try:
+                words, energy, confirmed = store.get_tags(track_id)
+                if not confirmed:
+                    guessed = mood_model.predict(store.get_embedding(track_id), embedder, prompts,
+                                                 groups, baseline=baseline)
+                    if guessed != words:
+                        fixes._write(track, vocabulary, guessed, energy)
+                        store.set_tags(track_id, guessed, energy, confirmed=False)
+                        worded += 1
+                    flags = [f for f in flags if f != FLAG_NO_MOODS]
+                    if not guessed:
+                        flags.append(FLAG_NO_MOODS)
+                if track["analysis"].key is None:
+                    key, fit = estimate_key_scored(load_audio(track["path"]), ANALYSIS_SR)
+                    if key is not None:
+                        write_key(track["path"], to_camelot(key))
+                        store.set_key(track_id, key, fit)
+                        keyed += 1
+                        flags = [f for f in flags if f != FLAG_NO_KEY]
+                        flags += key_flags(store.get_track(track_id)["analysis"])
+            except (Conflict, Gone, OSError) as e:
+                print(f"  {track['path'].name}: not updated ({getattr(e, 'message', e)})", flush=True)
+                continue
+            store.set_flags(track_id, flags)
+    print(f"Done. Mood words changed on {worded} tracks, a key found for {keyed}.")
+    return 0
+
+
+def _mood_parts(store: Store) -> tuple:
+    """(the mood model's embedder, a MoodModel fitted on the confirmed tracks). Raises
+    SetupError when the model cannot be loaded."""
+    problem = _models_problem()
+    if problem is not None:
+        raise SetupError(str(problem))
+    from trackprep.moods import ClapEmbedder
+
+    try:
+        embedder = ClapEmbedder()
+    except ModelsUnavailable as e:
+        raise SetupError(str(e)) from e
+    except RuntimeError as e:
+        log.error("%s", e)
+        raise SetupError(CLAP_NOT_CACHED) from e
+    mood_model = MoodModel()
+    mood_model.fit(store.confirmed_examples(), store.vocabulary())
+    return embedder, mood_model
 
 
 def _playlist(settings: Settings, args: argparse.Namespace) -> int:

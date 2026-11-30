@@ -28,6 +28,9 @@ class Analysis:
     sections: list[Section]
     energy: int  # 1..10
     energy_curve: list[tuple[float, float]]  # (block start seconds, mean RMS dB) per 8 bars
+    # How well the key fits, 0 to 1 (the correlation with the key's profile); None when
+    # there is no key, the owner gave it, or the track was analysed before this was kept.
+    key_confidence: float | None = None
 
 
 @dataclass(frozen=True)

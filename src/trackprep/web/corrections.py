@@ -22,7 +22,9 @@ from mutagen import MutagenError
 
 from trackprep.artwork import embedded_pictures, generate_cover
 from trackprep.camelot import from_camelot, to_camelot
-from trackprep.flags import FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME
+from trackprep.flags import (
+    FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, WEAK_KEY_START,
+)
 from trackprep.models import TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
@@ -209,7 +211,8 @@ class Corrections:
                 log.warning("%s: could not write the key: %s", path.name, e)
                 raise Conflict(FILE_LOCKED) from e
             self.store.set_key(track_id, from_camelot(code))
-            self.store.set_flags(track_id, [f for f in track["flags"] if f != FLAG_NO_KEY])
+            self.store.set_flags(track_id, [f for f in track["flags"]
+                                            if f != FLAG_NO_KEY and not f.startswith(WEAK_KEY_START)])
 
     def remove(self, track_id: int, folder) -> None:
         """Take a track out of the set: its file moves to `folder` (Needs attention) with a

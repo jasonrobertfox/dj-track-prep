@@ -33,6 +33,10 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `run-output.log` and `run-errors.log` beside the database. Restart it after code changes.
 - `progress.py` holds what the pipeline is doing now; `/status` shows it live. `flags.py`
   holds the review flag sentences. The review page edits name and key and removes tracks.
+- The mood model is `laion/larger_clap_general`. Do not go back to `larger_clap_music`: that
+  published checkpoint is untrained (R69). The tests use a fake embedder, so they cannot
+  catch a broken model; check a real track when anything about the model changes.
+  `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
 - **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install

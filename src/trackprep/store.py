@@ -204,13 +204,15 @@ class Store:
             raise KeyError(track_id)
 
     @_locked
-    def set_key(self, track_id: int, key: str | None) -> None:
-        """Replace the key in the track's stored analysis (musical notation, like `Am`)."""
+    def set_key(self, track_id: int, key: str | None, confidence: float | None = None) -> None:
+        """Replace the key in the track's stored analysis (musical notation, like `Am`) and
+        how sure the estimate was; None for a key the owner gave."""
         row = self._db.execute("SELECT analysis FROM tracks WHERE id = ?", (track_id,)).fetchone()
         if row is None:
             raise KeyError(track_id)
         analysis = json.loads(row["analysis"])
         analysis["key"] = key
+        analysis["key_confidence"] = confidence
         with self._db:
             self._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?",
                              (json.dumps(analysis), track_id))
@@ -370,6 +372,12 @@ class Store:
         if row is None:
             raise KeyError(track_id)
         return self._words_for(track_id), row["energy"], bool(row["confirmed"])
+
+    @_locked
+    def all_embeddings(self) -> list[np.ndarray]:
+        """Every stored track embedding, oldest track first."""
+        rows = self._db.execute("SELECT vec FROM embeddings ORDER BY track_id").fetchall()
+        return [np.frombuffer(r["vec"], dtype=np.float32).copy() for r in rows]
 
     @_locked
     def confirmed_examples(self) -> list[tuple[np.ndarray, set[str]]]:

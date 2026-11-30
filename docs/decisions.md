@@ -226,11 +226,29 @@ Made with Jason in Claude Code, after the first build.
   restart; a startup task for plain Windows has not been written.
 - **R68.** A track tried a second time does not get a second identical copy in `Originals`.
 
+- **R69.** The mood model is `laion/larger_clap_general`, not `laion/larger_clap_music`.
+  The music checkpoint, as published (checked by its SHA-256 against Hugging Face), has
+  untrained weights: every normalisation weight is exactly 1.0, every text prompt gives the
+  same vector, and audio and text never line up. No threshold could have worked. The
+  general checkpoint tells Jason's tracks and prompts apart. This was invisible to the
+  tests, which use a fake embedder. *If wrong:* one constant in `moods.py`, then
+  `trackprep reguess`. Embeddings made with the old model are worthless and must be redone.
+- **R70.** Words not yet learned are guessed relative to the library: a word fits a track
+  that sits closer to its prompt than the library's tracks usually do (0.8 standard
+  deviations; failing that, the single best word above 0.3), at most two words. A fixed
+  threshold guessed "dirty" for nearly everything, because that prompt sits close to all
+  dance music. Under 20 tracks, the fixed threshold is still used. *If wrong:* guesses are
+  relative, so a library that is all one mood still gets a spread of words.
+- **R71.** A key is named down to a fit of 0.3 (was 0.5) and flagged "a weak guess" below
+  0.5. *If wrong:* more wrong keys in the tag, each flagged for Jason to check by ear.
+- **R72.** `trackprep reguess` listens to every processed track again, replaces its
+  embedding, guesses words for tracks Jason has not checked and a key for tracks with none.
+  A checked track keeps its words; a track with a key keeps it. *If wrong:* nothing lost.
+
 Not done yet, agreed or proposed in the same session:
 
-- Seen on the first 23 real tracks: almost every one got no first-guess mood words, and
-  about four in ten got no key. Both are flagged, but the thresholds behind them look too
-  cautious and have not been tuned.
+- Energy came out as E6 to E8 on all of the first 43 real tracks. The scale is not using
+  its range on this library and has not been looked at.
 
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).
 - The cover the tool draws does not show the Camelot code.

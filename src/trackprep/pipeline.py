@@ -24,17 +24,17 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from trackprep.analysis import analyze
+from trackprep.analysis import SURE_KEY_CORRELATION, analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.cues import pick_cues
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
 from trackprep.flags import (
-    FLAG_NO_NAME, FLAG_NAME_GUESSED, FLAG_NO_MOODS, FLAG_NO_KEY,
+    FLAG_NO_NAME, FLAG_NAME_GUESSED, FLAG_NO_MOODS, FLAG_NO_KEY, FLAG_WEAK_KEY,
     FLAG_NO_TEMPO, FLAG_LONG, FLAG_SHORT, FLAG_NOT_LEVELED,
 )
-from trackprep.moods import Embedder, MoodModel
+from trackprep.moods import Embedder, MoodModel, baseline_from
 from trackprep.progress import UNPACKING, Progress
 from trackprep.serato import add_to_set_bucket_crate, write_cues
 from trackprep.store import Store
@@ -157,8 +157,10 @@ class Pipeline:
             cues = pick_cues(analysis)
             step = self._at("mood tagging")
             vec = self.embedder.audio(track)
-            words = self.mood_model.predict(vec, self.embedder, self.store.prompts(),
-                                            self.store.scale_groups())
+            prompts = self.store.prompts()
+            words = self.mood_model.predict(
+                vec, self.embedder, prompts, self.store.scale_groups(),
+                baseline=baseline_from(self.store.all_embeddings() + [vec], self.embedder, prompts))
             moods = [w for w in self.store.vocabulary() if w in words]
             # Analysis and the embedding above hear the audio as it came in; everything
             # written from here on (cues, cover, tags) lands on the leveled audio.
@@ -360,8 +362,7 @@ def _flags(name: TrackName, name_source: str, analysis: Analysis,
         flags.append(FLAG_NAME_GUESSED)
     if not moods:
         flags.append(FLAG_NO_MOODS)
-    if analysis.key is None:
-        flags.append(FLAG_NO_KEY)
+    flags += key_flags(analysis)
     if analysis.bpm <= 0:
         flags.append(FLAG_NO_TEMPO)
     if analysis.duration > LONG_TRACK_SECONDS:
@@ -371,6 +372,15 @@ def _flags(name: TrackName, name_source: str, analysis: Analysis,
     if leveling is not None and not leveling.applied and leveling.note:
         flags.append(FLAG_NOT_LEVELED.format(note=leveling.note.rstrip(".")))
     return flags
+
+
+def key_flags(analysis: Analysis) -> list[str]:
+    """The flag a track's key earns, if any: none found, or found but a weak fit."""
+    if analysis.key is None:
+        return [FLAG_NO_KEY]
+    if analysis.key_confidence is not None and analysis.key_confidence < SURE_KEY_CORRELATION:
+        return [FLAG_WEAK_KEY.format(code=to_camelot(analysis.key))]
+    return []
 
 
 def _already_kept(kept: Path, file_hash: str) -> bool:
