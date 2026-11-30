@@ -1,0 +1,5 @@
+# Keep LF line endings on every platform: the install script runs under WSL and
+# breaks if a Windows checkout rewrites it with CRLF.
+* text=auto eol=lf
+*.ttf binary
+*.mp3 binary
