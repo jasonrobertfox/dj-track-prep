@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from trackprep import playlist, status
 from trackprep.artwork import embedded_art
+from trackprep.camelot import mixes_with, to_camelot
 from trackprep.config import Settings
 from trackprep.moods import MoodModel
 from trackprep.store import Store
@@ -238,9 +239,12 @@ def _row(store: Store, track: dict) -> dict:
         missing = False
     except OSError:
         version, missing = 0, True
+    code = to_camelot(track["analysis"].key)
     return {"id": track["id"], "name": display_name(track["name"]), "words": words,
             "energy": energy, "confirmed": confirmed, "missing": missing, "version": version,
-            "stale": track["file_stale"]}
+            "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
+            "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
+            "flags": track["flags"]}
 
 
 def _row_html(store: Store, track_id: int) -> str:

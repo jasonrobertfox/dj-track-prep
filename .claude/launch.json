@@ -4,7 +4,17 @@
     {
       "name": "trackprep-pages",
       "runtimeExecutable": ".venv/Scripts/trackprep.exe",
-      "runtimeArgs": ["page"],
+      "runtimeArgs": [
+        "page"
+      ],
+      "port": 8765
+    },
+    {
+      "name": "trackprep",
+      "runtimeExecutable": ".venv/Scripts/trackprep.exe",
+      "runtimeArgs": [
+        "run"
+      ],
       "port": 8765
     }
   ]

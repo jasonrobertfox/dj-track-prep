@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Protocol
@@ -25,6 +26,8 @@ INSTALL_HINTS: dict[str, str] = {
     "allin1": "install it with pip install allin1",
 }
 SILENCE_LABELS = ("start", "end")  # all-in-one marks silence before and after the music
+DIRECT_SUFFIXES = (".wav", ".flac")  # what the section model reads without extra packages
+MODEL_SR = 44100
 BEATS_PER_BAR = 4
 SECTION_CHANGE_DB = 3.0
 
@@ -47,7 +50,7 @@ class AllInOneStructure:
         module = _import(self.package)
         with tempfile.TemporaryDirectory(prefix="trackprep-") as tmp:
             result = module.analyze(
-                str(path),
+                str(_as_wav(Path(path), Path(tmp))),
                 out_dir=None,
                 demix_dir=str(Path(tmp) / "demix"),
                 spec_dir=str(Path(tmp) / "spec"),
@@ -81,6 +84,27 @@ class EnergyStructure:
         bounds.append(duration)
         sections = [Section(a, b, "inst") for a, b in zip(bounds, bounds[1:]) if b > a]
         return bpm, beats, downbeats, sections
+
+
+def _as_wav(path: Path, folder: Path) -> Path:
+    """`path` itself when it is wav or flac, else a wav decoded from it by ffmpeg in `folder`.
+
+    The section model reads wav and flac on its own, but needs an extra decoder package for
+    mp3 that is not part of the install and is hard to get on Windows. ffmpeg is already
+    required, so the model is always handed something it can read. Only this temporary copy
+    is decoded; the track itself is not touched.
+    """
+    if path.suffix.lower() in DIRECT_SUFFIXES:
+        return path
+    wav = folder / "input.wav"
+    done = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(path.resolve()),
+         "-vn", "-ac", "2", "-ar", str(MODEL_SR), str(wav)],
+        capture_output=True, text=True, errors="replace")
+    if done.returncode != 0 or not wav.is_file():
+        raise RuntimeError(f"ffmpeg could not decode {path.name} for the section model: "
+                           f"{' '.join(done.stderr.split())[:300]}")
+    return wav
 
 
 def _import(package: str):

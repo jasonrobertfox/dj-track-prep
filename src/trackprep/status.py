@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from trackprep.config import Settings
+from trackprep.models import TrackName
 from trackprep.playlist import song_url
+from trackprep.titles import clean_name
 from trackprep.store import Store
 from trackprep.unzip import AUDIO_SUFFIXES, audio_entries, entry_sha256
 from trackprep.watcher import is_ignored
@@ -48,6 +50,7 @@ _VERSION = frozenset("""
     extended radio edit instrumental club dub acoustic live remix bootleg mashup flip cover
 """.split())
 _WORD = re.compile(r"[a-z0-9]+")
+_DASH = re.compile(r"\s[-–—]\s")  # "Artist - Title"
 _INITIALS = re.compile(r"(?:[a-z0-9]\.){2,}[a-z0-9]?")  # H.S.K.T. -> hskt
 _GUESTS = re.compile(r"[(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]", re.IGNORECASE)
 _QUOTES = str.maketrans("", "", "'‘’`´")
@@ -144,6 +147,38 @@ def settle(settings: Settings, store: Store, key: str, label: str, same: bool) -
             store.set_pair(key, label, _fingerprint(file), same)
             return
     raise KeyError(label)
+
+
+def playlist_name(store: Store, filename: str, file_hash: str | None) -> TrackName | None:
+    """The artist and title the playlist gives for a file in the intake folder, or None when
+    no entry clearly belongs to it.
+
+    A ripped file is usually named "Title - Uploader", which reads backwards as a track
+    name. The playlist entry knows better. An entry the owner called the same song wins;
+    otherwise the best-scoring entry is used, and only when it is a clear match. An entry
+    whose title already reads "Artist - Title" (a video upload) is taken apart as written;
+    for any other, the entry's artist is the artist.
+    """
+    items = {item["key"]: item for item in store.playlist_items()}
+    if not items:
+        return None
+    chosen = None
+    for verdict in store.pairs():
+        mine = verdict["label"] == filename or (
+            file_hash is not None and verdict["file_hash"] == file_hash)
+        if verdict["same"] and mine and verdict["key"] in items:
+            chosen = items[verdict["key"]]
+            break
+    if chosen is None:
+        words = File(filename, "", UNPACKED).words
+        best = max(items.values(), key=lambda i: score(i["title"], i["artist"], words))
+        if score(best["title"], best["artist"], words) < HAVE_SCORE:
+            return None
+        chosen = best
+    title, artist = chosen["title"], chosen["artist"].removesuffix(" - Topic")
+    if _DASH.search(title):
+        return clean_name(title + ".mp3", None, None)
+    return clean_name(title + ".mp3", artist, title)
 
 
 def _fingerprint(file: File) -> str | None:

@@ -179,10 +179,33 @@ Made with Jason in Claude Code, after the first build.
   Python 3.11) and the config in his Windows home. The models extra is not installed there.
   *If wrong:* nothing lost; the WSL install path is unchanged.
 
+- **R57.** The key tag is written as a Camelot code (`8A`), reversing R12 for the tag. The
+  store keeps the musical key, and the review page shows both with the three codes that mix
+  with it. Jason asked for Camelot. *If wrong:* one line in the pipeline. rekordbox does its
+  own key analysis on import and may show its own answer.
+- **R58.** A file's name comes from the playlist entry that belongs to it, ahead of the
+  file's tags and file name (the optional lookup still wins). Ripped files are named
+  "Title - Uploader", which reads backwards as a track name; the playlist knows the artist.
+  Only a clear match is used, or one Jason called the same song. *If wrong:* a wrong pairing
+  puts the wrong name on a track; "not sure" pairs are never used for names.
+- **R59.** Each track carries review flags, plain sentences shown on its row: name guessed
+  from the file name, no name, no mood words, no key, no tempo, very long, very short, not
+  leveled and why. *If wrong:* noise on the page. They are set once, at processing.
+- **R60.** The section model is always handed a wav that ffmpeg decodes from the track into
+  a temporary folder, never the mp3. Its own mp3 reading needs a decoder package that is not
+  in the install and did not work on Windows. *If wrong:* a few seconds per track and a
+  temporary file about ten times the mp3's size. The track itself is not touched.
+- **R61.** Both models run on plain Windows, so WSL was not set up. `torchaudio` had to be
+  added by hand (2.11.1, CPU build, no dependencies): the section model imports it without
+  declaring it, and it is not in `uv.lock`. *If wrong:* the WSL install script would hit the
+  same missing package and quietly fall back to finding sections from energy alone.
+
 Not done yet, agreed or proposed in the same session:
 
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).
-- Camelot key (`8A`) in the key tag and on the review page.
+- Names cannot be corrected on the review page yet. A flagged name has to be fixed in the DJ
+  software or by hand.
+- The cover the tool draws does not show the Camelot code.
 - Reading Serato cues back out of the files into a rekordbox XML at upgrade time. Until then
   Serato cue tags stay the only cue format, so the file remains the source of truth.
 - The install script still writes `Music/TrackPrep` as the root.
@@ -190,8 +213,9 @@ Not done yet, agreed or proposed in the same session:
   under WSL. Six older tests fail on plain Windows and did before this work: four for the
   install script (it needs Linux), one TOML test that writes a Windows path with
   backslashes, and one loudness test with a file name Windows does not allow.
-- Processing itself (tags, moods, cues, leveling) has still never run on real tracks. It
-  needs the two models, which are not installed on this PC.
+- Processing first ran on Jason's real tracks on 2026-11-30, on plain Windows with both
+  models. Nothing has been loaded in Serato yet, so the cues, tags and leveling are still
+  unheard and unseen in DJ software.
 
 ## Reviewed and left alone
 

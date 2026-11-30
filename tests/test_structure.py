@@ -57,7 +57,7 @@ def test_energy_structure_on_a_flat_track_is_one_section(make_mp3):
     assert abs(sections[0].end - 20.0) < 0.2
 
 
-def test_all_in_one_labels_are_lowercased_and_silence_sections_dropped(monkeypatch, tmp_path):
+def test_all_in_one_labels_are_lowercased_and_silence_sections_dropped(monkeypatch, make_mp3):
     result = _result(
         bpm=128,
         beats=[0.5, 1.0, 1.5, 2.0, 2.5],
@@ -68,18 +68,18 @@ def test_all_in_one_labels_are_lowercased_and_silence_sections_dropped(monkeypat
                   (230.0, 232.0, "end")],
     )
     calls = _fake_allin1(monkeypatch, "allin1_infer", result)
-    bpm, beats, downbeats, sections = AllInOneStructure("all-in-one-infer").run(tmp_path / "x.mp3")
+    bpm, beats, downbeats, sections = AllInOneStructure("all-in-one-infer").run(make_mp3(seconds=2))
     assert bpm == 128.0 and isinstance(bpm, float)
     assert beats == [0.5, 1.0, 1.5, 2.0, 2.5] and downbeats == [0.5, 2.5]
     assert [s.label for s in sections] == [
         "intro", "chorus", "break", "bridge", "inst", "solo", "verse", "outro"]
     assert sections[0] == Section(0.5, 30.0, "intro")
-    assert calls[0][0] == str(tmp_path / "x.mp3")
+    assert Path(calls[0][0]).name == "input.wav"  # a wav decoded from the mp3
 
 
-def test_all_in_one_byproducts_go_to_a_temporary_directory(monkeypatch, tmp_path):
+def test_all_in_one_byproducts_go_to_a_temporary_directory(monkeypatch, make_mp3):
     calls = _fake_allin1(monkeypatch, "allin1", _result(120, [0.5, 1.0], [0.5], []))
-    AllInOneStructure("allin1").run(tmp_path / "x.mp3")
+    AllInOneStructure("allin1").run(make_mp3(seconds=2))
     kwargs = calls[0][1]
     assert kwargs["keep_byproducts"] is False
     assert kwargs["out_dir"] is None
@@ -195,3 +195,36 @@ def test_allin1_that_breaks_on_import_keeps_its_own_install_hint(settings, monke
     with caplog.at_level(logging.WARNING, logger="trackprep.structure"):
         assert isinstance(get_structure_model(settings), EnergyStructure)
     assert "pip install allin1" in caplog.records[-1].getMessage()
+
+
+def test_the_section_model_is_handed_a_wav_never_the_mp3(monkeypatch, make_mp3):
+    import soundfile as sf
+    seen = {}
+    calls = _fake_allin1(monkeypatch, "allin1_infer", _result(120, [0.5, 1.0], [0.5], []))
+    src = make_mp3(seconds=3)
+    before = src.read_bytes()
+
+    def look(path, **kwargs):
+        info = sf.info(path)
+        seen.update(suffix=Path(path).suffix, frames=info.frames, rate=info.samplerate)
+    monkeypatch.setattr(sys.modules["allin1_infer"], "analyze",
+                        lambda path, **kw: (look(path, **kw), calls.append(((path,), kw)),
+                                            _result(120, [0.5, 1.0], [0.5], []))[-1])
+    AllInOneStructure("all-in-one-infer").run(src)
+    assert seen["suffix"] == ".wav" and seen["rate"] == 44100
+    assert abs(seen["frames"] / 44100 - 3.0) < 0.2
+    assert src.read_bytes() == before  # the track itself is untouched
+
+
+def test_a_wav_goes_to_the_section_model_as_it_is(monkeypatch, tmp_path):
+    calls = _fake_allin1(monkeypatch, "allin1_infer", _result(120, [0.5, 1.0], [0.5], []))
+    AllInOneStructure("all-in-one-infer").run(tmp_path / "x.wav")
+    assert calls[0][0] == str(tmp_path / "x.wav")
+
+
+def test_an_undecodable_file_is_a_clear_error(monkeypatch, tmp_path):
+    _fake_allin1(monkeypatch, "allin1_infer", _result(120, [0.5, 1.0], [0.5], []))
+    bad = tmp_path / "bad.mp3"
+    bad.write_bytes(b"not audio")
+    with pytest.raises(RuntimeError, match="ffmpeg could not decode bad.mp3"):
+        AllInOneStructure("all-in-one-infer").run(bad)

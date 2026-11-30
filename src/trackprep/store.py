@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     file_stale INTEGER NOT NULL DEFAULT 0,
     cover_hash TEXT,
     gain_steps INTEGER NOT NULL DEFAULT 0,
-    measured_lufs REAL
+    measured_lufs REAL,
+    flags TEXT
 );
 CREATE TABLE IF NOT EXISTS cues (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -131,6 +132,8 @@ class Store:
                     "ALTER TABLE tracks ADD COLUMN gain_steps INTEGER NOT NULL DEFAULT 0")
             if "measured_lufs" not in columns:
                 self._db.execute("ALTER TABLE tracks ADD COLUMN measured_lufs REAL")
+            if "flags" not in columns:  # a database made before tracks carried review flags
+                self._db.execute("ALTER TABLE tracks ADD COLUMN flags TEXT")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(words)")}
             for column, kind in (("prompt", "TEXT"), ("scale", "TEXT"), ("scale_rank", "INTEGER")):
                 if column not in columns:  # a database made before words carried these
@@ -187,7 +190,17 @@ class Store:
             "cover_hash": row["cover_hash"],
             "gain_steps": row["gain_steps"],
             "measured_lufs": row["measured_lufs"],
+            "flags": json.loads(row["flags"]) if row["flags"] else [],
         }
+
+    @_locked
+    def set_flags(self, track_id: int, flags: list[str]) -> None:
+        """What the review page asks the owner to look at for this track: plain sentences."""
+        with self._db:
+            cur = self._db.execute("UPDATE tracks SET flags = ? WHERE id = ?",
+                                   (json.dumps(list(flags)) if flags else None, track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
 
     @_locked
     def get_track(self, track_id: int) -> dict:

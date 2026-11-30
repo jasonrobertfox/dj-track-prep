@@ -705,3 +705,49 @@ def test_a_damaged_zip_is_parked_untouched(pipeline, settings):
     r = pipeline.process(z)
     assert not r.ok and r.reason == "Could not open this zip file"
     assert (settings.needs_attention / "broken.zip").read_bytes() == b"not a zip"
+
+
+# --- Camelot, playlist names and flags -------------------------------------------
+
+def test_the_key_tag_is_a_camelot_code_and_the_store_keeps_the_musical_key(
+        pipeline, settings, store, make_mp3):
+    from trackprep.camelot import to_camelot
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=60, name="a - b.mp3")))
+    key = store.get_track(r.track_id)["analysis"].key
+    if key is None:
+        assert "TKEY" not in ID3(r.final_path)
+    else:
+        assert ID3(r.final_path)["TKEY"].text[0] == to_camelot(key)
+        assert ID3(r.final_path)["TKEY"].text[0][-1] in "AB"
+
+
+def test_a_ripped_file_gets_its_name_from_the_playlist_not_read_backwards(
+        pipeline, settings, store, make_mp3):
+    from trackprep.playlist import Entry
+    store.save_playlist([Entry("v1", "Hooked", "Notion", "3:27")], "2026-11-30T12:00:00")
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=120, name="Hooked - NOTION (192k).mp3")))
+    assert r.final_path.name == "Notion - Hooked.mp3"
+    assert store.get_track(r.track_id)["flags"] == []
+
+
+def test_a_video_style_playlist_title_is_taken_apart_as_written(pipeline, settings, store, make_mp3):
+    from trackprep.playlist import Entry
+    store.save_playlist([Entry("v1", "AYER - Young (Synchronice Remix)", "ENM", "4:36")],
+                        "2026-11-30T12:00:00")
+    r = pipeline.process(_to_inbox(
+        settings, make_mp3(seconds=60, name="AYER - Young (Synchronice Remix) - ENM (192k).mp3")))
+    assert r.final_path.name == "AYER - Young (Synchronice Remix).mp3"
+
+
+def test_a_file_the_playlist_does_not_know_is_named_from_itself_and_flagged(
+        pipeline, settings, store, make_mp3):
+    from trackprep.playlist import Entry
+    store.save_playlist([Entry("v1", "Hooked", "Notion", "3:27")], "2026-11-30T12:00:00")
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=120, name="someone - something else.mp3")))
+    assert r.final_path.name == "Someone - Something Else.mp3"
+    assert store.get_track(r.track_id)["flags"] == [pipeline_module.FLAG_NAME_GUESSED]
+
+
+def test_a_short_track_is_flagged(pipeline, settings, store, make_mp3):
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=30, name="a - b.mp3")))
+    assert "Very short (30 seconds). Is it a whole song?" in store.get_track(r.track_id)["flags"]

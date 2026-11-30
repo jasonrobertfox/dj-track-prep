@@ -26,7 +26,10 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `uv` is not on the PATH), with the config in his Windows home. Run things as
   `.venv/Scripts/trackprep ...` and `.venv/Scripts/python -m pytest`. Six older tests fail
   there because they need Linux; see the end of the 2026-11-30 section of `docs/decisions.md`.
-  The models extra is not installed, so `run` and `process` cannot start there yet.
+  Both models are installed there too (torch CPU, transformers, all-in-one-infer, plus
+  `torchaudio==2.11.1` added by hand, see R61), so `run` and `process` work without WSL.
+- Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
+  belongs to the file; each track carries review flags. See R57-R61.
 - **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
   scripts on Windows, not the two models. `docs/laptop-checklist.md` is the first-run test and
   has not been worked through. Expect it to find things.

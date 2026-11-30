@@ -34,7 +34,9 @@ from trackprep.serato import add_to_set_bucket_crate, write_cues
 from trackprep.store import Store
 from trackprep.structure import StructureModel
 from trackprep.tags import copy_into, move_into, place_in, read_basic_tags, write_tags
-from trackprep.titles import clean_name
+from trackprep.camelot import to_camelot
+from trackprep.status import playlist_name
+from trackprep.titles import UNKNOWN_ARTIST, UNKNOWN_TITLE, clean_name
 from trackprep.unzip import UnzipRefused, unpack
 
 log = logging.getLogger(__name__)
@@ -48,6 +50,18 @@ NOT_AUDIO = "Could not read this file as audio"
 IN_USE = "File is in use by another program"
 ALREADY_PROCESSED = "Already processed as {name}"
 FAILED = "Could not process this file: {what} failed"
+
+# Flags: what the review page asks the owner to look at.
+FLAG_NO_NAME = "No artist or title could be found. Check the name."
+FLAG_NAME_GUESSED = "The name came from the file name only. Check artist and title."
+FLAG_NO_MOODS = "No mood words were guessed. Tap the ones that fit."
+FLAG_NO_KEY = "No key was found."
+FLAG_NO_TEMPO = "No tempo was found, so it has only a first and last cue."
+FLAG_LONG = "A long one ({minutes} minutes): cue placement is rougher."
+FLAG_SHORT = "Very short ({seconds} seconds). Is it a whole song?"
+FLAG_NOT_LEVELED = "Not leveled: {note}."
+LONG_TRACK_SECONDS = 15 * 60
+SHORT_TRACK_SECONDS = 90
 
 
 @dataclass
@@ -110,7 +124,7 @@ class Pipeline:
 
             step = "name cleanup"
             meta = self._lookup(track)
-            name = self._name(inbox_file.name, track, meta)
+            name, name_source = self._name(inbox_file.name, track, meta, file_hash)
             step = "audio analysis"
             analysis = analyze(track, self.structure)
             step = "cue picking"
@@ -130,7 +144,8 @@ class Pipeline:
             art, art_source = choose_art(track, meta.artwork if meta else None, name, analysis,
                                          moods, analysis.energy)
             step = "tag writing"
-            write_tags(track, name, moods, analysis.energy, analysis.bpm, analysis.key,
+            write_tags(track, name, moods, analysis.energy, analysis.bpm,
+                       to_camelot(analysis.key),
                        year=meta.year if meta else None,
                        artwork=art if art_source != "file" else None,
                        gain_steps=leveling.steps if leveling and leveling.applied else None)
@@ -140,7 +155,8 @@ class Pipeline:
             step = "saving the track record"
             cover_hash = hashlib.sha256(art).hexdigest() if art_source == "generated" else None
             track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source,
-                                  cover_hash, leveling)
+                                  cover_hash, leveling,
+                                  _flags(name, name_source, analysis, leveling, moods))
         except _Park as e:
             return self._park(inbox_file, e.reason)
         except Exception:
@@ -182,12 +198,24 @@ class Pipeline:
             log.warning("%s: lookup failed, using tags and filename: %s", track.name, e)
             return None
 
-    def _name(self, filename: str, track: Path, meta: Metadata | None) -> TrackName:
-        """Lookup result wins over the file's tags, tags win over the filename."""
+    def _name(self, filename: str, track: Path, meta: Metadata | None,
+              file_hash: str | None = None) -> tuple[TrackName, str]:
+        """(the track's name, where it came from). The lookup result wins; then the playlist
+        entry that belongs to this file; then the file's tags; then the filename."""
         tag_artist, tag_title = read_basic_tags(track)
+        if meta and meta.artist and meta.artist.strip() and meta.title and meta.title.strip():
+            return clean_name(filename, meta.artist, meta.title), "lookup"
+        try:
+            listed = playlist_name(self.store, filename, file_hash)
+        except Exception:
+            log.exception("%s: could not ask the playlist for a name", filename)
+            listed = None
+        if listed is not None:
+            return listed, "playlist"
         artist = meta.artist if meta and meta.artist and meta.artist.strip() else tag_artist
         title = meta.title if meta and meta.title and meta.title.strip() else tag_title
-        return clean_name(filename, artist, title)
+        source = "tags" if artist and title else "filename"
+        return clean_name(filename, artist, title), source
 
     def _level(self, track: Path, inbox_file: Path, file_hash: str) -> Leveling | None:
         """Bring the working copy to the target loudness; None when leveling is switched off.
@@ -242,11 +270,13 @@ class Pipeline:
 
     def _save(self, file_hash: str, final: Path, name: TrackName, analysis: Analysis,
               cues: list[Cue], vec: np.ndarray, moods: list[str], art_source: str,
-              cover_hash: str | None, leveling: Leveling | None) -> int:
+              cover_hash: str | None, leveling: Leveling | None,
+              flags: list[str] | None = None) -> int:
         """Store the track; on failure leave no record and take the file out of Set Bucket."""
         track_id = None
         try:
             track_id = self.store.add_track(file_hash, final, name, analysis)
+            self.store.set_flags(track_id, flags or [])
             self.store.save_cues(track_id, cues)
             self.store.save_embedding(track_id, vec)
             self.store.set_tags(track_id, set(moods), analysis.energy, confirmed=False)
@@ -285,6 +315,29 @@ class Pipeline:
             log.exception("%s: could not move to Needs attention (%s); left in Inbox",
                           inbox_file.name, reason)
         return ProcessResult(False, None, None, reason)
+
+
+def _flags(name: TrackName, name_source: str, analysis: Analysis,
+           leveling: Leveling | None, moods: list[str]) -> list[str]:
+    """What the owner should look at on the review page, one plain sentence each."""
+    flags = []
+    if name.artist == UNKNOWN_ARTIST or name.title == UNKNOWN_TITLE:
+        flags.append(FLAG_NO_NAME)
+    elif name_source == "filename":
+        flags.append(FLAG_NAME_GUESSED)
+    if not moods:
+        flags.append(FLAG_NO_MOODS)
+    if analysis.key is None:
+        flags.append(FLAG_NO_KEY)
+    if analysis.bpm <= 0:
+        flags.append(FLAG_NO_TEMPO)
+    if analysis.duration > LONG_TRACK_SECONDS:
+        flags.append(FLAG_LONG.format(minutes=round(analysis.duration / 60)))
+    if analysis.duration < SHORT_TRACK_SECONDS:
+        flags.append(FLAG_SHORT.format(seconds=round(analysis.duration)))
+    if leveling is not None and not leveling.applied and leveling.note:
+        flags.append(FLAG_NOT_LEVELED.format(note=leveling.note.rstrip(".")))
+    return flags
 
 
 def _sha256(path: Path) -> str:

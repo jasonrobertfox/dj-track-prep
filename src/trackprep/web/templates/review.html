@@ -3,8 +3,19 @@
   <div class="head">
     <img class="art" src="/art/{{ t.id }}?v={{ t.version }}" alt="" width="56" height="56" loading="lazy" onerror="this.style.visibility='hidden'">
     <button type="button" class="play" data-name="{{ t.name }}" aria-label="Play {{ t.name }}"{% if t.missing %} disabled{% endif %}>&#9654;</button>
-    <div class="name">{{ t.name }} <span class="badge">Confirmed</span></div>
+    <div class="name">{{ t.name }} <span class="badge">Confirmed</span>
+      <div class="facts">
+        {%- if t.camelot %}<b class="key">{{ t.camelot }}</b> {{ t.key }} &middot; mixes with {{ t.mixes_with | join(", ") }}{% else %}no key{% endif %}
+        {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}</div>
+    </div>
   </div>
+  {%- if t.flags %}
+  <ul class="flags">
+    {%- for flag in t.flags %}
+    <li>{{ flag }}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
   <div class="chips">
     {%- for w in vocabulary %}
     <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
@@ -54,6 +65,10 @@
   .play { flex: none; width: 44px; padding: 0; }
   .play.on { background: var(--accent); border-color: var(--accent); }
   .name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .facts { color: var(--muted); font-size: .8em; font-weight: 400; }
+  .facts .key { color: var(--text); }
+  .flags { list-style: none; margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--warn);
+           color: var(--warn); font-size: .9em; }
   .badge { display: none; color: var(--on); font-size: .8em; font-weight: 400; }
   .confirmed .badge { display: inline; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
