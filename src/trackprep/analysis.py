@@ -132,6 +132,6 @@ def analyze(path: Path, structure: StructureModel) -> Analysis:
         beats=beats,
         downbeats=downbeats,
         sections=list(sections),
-        energy=energy_score(samples, ANALYSIS_SR),
+        energy=energy_score(samples, ANALYSIS_SR, bpm=bpm),
         energy_curve=energy_curve(samples, ANALYSIS_SR, downbeats),
     )

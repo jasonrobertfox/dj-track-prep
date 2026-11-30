@@ -23,7 +23,9 @@ from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
+from trackprep.energy import energy_score
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS
+from trackprep.loudness import STEP_DB
 from trackprep.moods import ModelsUnavailable, MoodModel, baseline_from
 from trackprep.pipeline import Pipeline, ProcessResult, configure_logging, key_flags
 from trackprep.playlist import PlaylistError
@@ -304,11 +306,13 @@ def _unzip(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def _reguess(settings: Settings, args: argparse.Namespace) -> int:
-    """Listen to every processed track again with the mood model, then guess mood words for
-    the tracks the owner has not checked and a key for the tracks that have none.
+    """Listen to every processed track again with the mood model, then guess mood words and
+    score energy for the tracks the owner has not checked, and find a key for the tracks
+    that have none.
 
-    Nothing the owner has set is changed: a checked track keeps its words, and a track that
-    has a key keeps it. Only the genre, the tool's own cover and the key tag are written.
+    Nothing the owner has set is changed: a checked track keeps its words and energy, and a
+    track that has a key keeps it. Only the genre, the energy comment, the tool's own cover
+    and the key tag are written.
     """
     from trackprep.web.corrections import Conflict, Corrections, Gone
 
@@ -335,24 +339,31 @@ def _reguess(settings: Settings, args: argparse.Namespace) -> int:
 
         prompts, groups, vocabulary = store.prompts(), store.scale_groups(), store.vocabulary()
         baseline = baseline_from(store.all_embeddings(), embedder, prompts)
-        worded = keyed = 0
+        worded = keyed = scored = 0
         for track_id in heard:
             track = store.get_track(track_id)
             flags = list(track["flags"])
             try:
                 words, energy, confirmed = store.get_tags(track_id)
+                samples = load_audio(track["path"])
+                # The file is leveled; add back what leveling took off, so it is scored at
+                # the level it was mastered at, as a newly processed track is.
+                fresh = energy_score(samples, ANALYSIS_SR, bpm=track["analysis"].bpm,
+                                     level_offset_db=-STEP_DB * track["gain_steps"])
+                store.set_analysed_energy(track_id, fresh)
                 if not confirmed:
                     guessed = mood_model.predict(store.get_embedding(track_id), embedder, prompts,
                                                  groups, baseline=baseline)
-                    if guessed != words:
-                        fixes._write(track, vocabulary, guessed, energy)
-                        store.set_tags(track_id, guessed, energy, confirmed=False)
-                        worded += 1
+                    if guessed != words or fresh != energy:
+                        fixes._write(track, vocabulary, guessed, fresh)
+                        store.set_tags(track_id, guessed, fresh, confirmed=False)
+                        worded += guessed != words
+                        scored += fresh != energy
                     flags = [f for f in flags if f != FLAG_NO_MOODS]
                     if not guessed:
                         flags.append(FLAG_NO_MOODS)
                 if track["analysis"].key is None:
-                    key, fit = estimate_key_scored(load_audio(track["path"]), ANALYSIS_SR)
+                    key, fit = estimate_key_scored(samples, ANALYSIS_SR)
                     if key is not None:
                         write_key(track["path"], to_camelot(key))
                         store.set_key(track_id, key, fit)
@@ -363,7 +374,8 @@ def _reguess(settings: Settings, args: argparse.Namespace) -> int:
                 print(f"  {track['path'].name}: not updated ({getattr(e, 'message', e)})", flush=True)
                 continue
             store.set_flags(track_id, flags)
-    print(f"Done. Mood words changed on {worded} tracks, a key found for {keyed}.")
+    print(f"Done. Mood words changed on {worded} tracks, energy on {scored}, "
+          f"a key found for {keyed}.")
     return 0
 
 

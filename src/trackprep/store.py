@@ -218,6 +218,19 @@ class Store:
                              (json.dumps(analysis), track_id))
 
     @_locked
+    def set_analysed_energy(self, track_id: int, energy: int) -> None:
+        """Replace the energy in the track's stored analysis (the tool's own score, as
+        distinct from the energy in its tags, which the owner may have nudged)."""
+        row = self._db.execute("SELECT analysis FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if row is None:
+            raise KeyError(track_id)
+        analysis = json.loads(row["analysis"])
+        analysis["energy"] = int(energy)
+        with self._db:
+            self._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?",
+                             (json.dumps(analysis), track_id))
+
+    @_locked
     def set_flags(self, track_id: int, flags: list[str]) -> None:
         """What the review page asks the owner to look at for this track: plain sentences."""
         with self._db:

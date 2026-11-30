@@ -245,10 +245,19 @@ Made with Jason in Claude Code, after the first build.
   embedding, guesses words for tracks Jason has not checked and a key for tracks with none.
   A checked track keeps its words; a track with a key keeps it. *If wrong:* nothing lost.
 
-Not done yet, agreed or proposed in the same session:
+- **R73.** The energy score is rebuilt. It was half raw loudness mapped from -30 to -8 dBFS,
+  and every modern master sits near the top of that, so all of the first 43 real tracks
+  scored 6, 7 or 8. It is now five parts, each mapped across the range those 43 tracks
+  actually cover: how busy (onsets a second, 30%), how hard the hits land (20%), tempo
+  (20%), brightness (15%) and mastered loudness (15%), with the sum stretched so that
+  library spans 2 to 9. The ranges are fixed numbers, so scores stay comparable. On the same
+  tracks it now runs from 2 to 10. *If wrong:* the ranges were set from one library of
+  dance music and will sit badly on very different music; a half-time tempo reading (75 for
+  150) pulls a track down. It is a first guess, and Jason nudges it.
+- **R74.** `reguess` also re-scores energy for tracks Jason has not checked, at the level
+  the track was mastered at (leveling's change is added back). *If wrong:* nothing lost.
 
-- Energy came out as E6 to E8 on all of the first 43 real tracks. The scale is not using
-  its range on this library and has not been looked at.
+Not done yet, agreed or proposed in the same session:
 
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).
 - The cover the tool draws does not show the Camelot code.
