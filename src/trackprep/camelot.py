@@ -29,6 +29,18 @@ def to_camelot(key: str | None) -> str | None:
     return None if number is None else f"{number}{'A' if minor else 'B'}"
 
 
+def from_camelot(code: str | None) -> str | None:
+    """`8A` -> `Am`, `2B` -> `F#`. None when `code` is not a Camelot code."""
+    if not code or not _is_code(code.strip()):
+        return None
+    code = code.strip()
+    number, minor = int(code[:-1]), code[-1].upper() == "A"
+    for tonic, n in (_MINOR if minor else _MAJOR).items():
+        if n == number:
+            return tonic + ("m" if minor else "")
+    return None
+
+
 def mixes_with(code: str | None) -> list[str]:
     """The three codes that blend with `code`: one step down, one step up, and the other
     letter. Empty when `code` is not a Camelot code."""

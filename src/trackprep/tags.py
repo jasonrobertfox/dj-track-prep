@@ -146,6 +146,49 @@ def write_moods(path: Path, moods: list[str], energy: int, artwork: bytes | None
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
+def write_name(path: Path, name: TrackName, artwork: bytes | None = None) -> None:
+    """Write only the artist and title (and, when `artwork` is given, the front cover),
+    through `atomic.save_atomically`. For a name the owner corrected on the review page."""
+    tags, version = _load_keeping_version(path)
+    title = f"{name.title} ({name.version})" if name.version else name.title
+    tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
+    tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
+    if artwork is not None:
+        _set_cover(tags, artwork)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
+def write_key(path: Path, key: str) -> None:
+    """Write only the key tag, through `atomic.save_atomically`."""
+    tags, version = _load_keeping_version(path)
+    tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
+def rename_in_place(path: Path, name: TrackName) -> Path:
+    """Give the file at `path` the name `Artist - Title (Version).mp3` in its own folder and
+    return where it is now. A name already taken gets ` (2)`, ` (3)`, ...; nothing is ever
+    overwritten. A file already named right is left alone."""
+    path = Path(path)
+    base = format_filename(name)[: -len(_SUFFIX)]
+    counter = 1
+    while True:
+        dest = path.with_name(_candidate(base, counter, _SUFFIX))
+        if dest.name == path.name:
+            return path
+        if dest.name.lower() == path.name.lower():  # only the letter case differs
+            os.rename(path, dest)
+            return dest
+        try:
+            _claim(path, dest)
+        except FileExistsError:
+            counter += 1
+            continue
+        path.unlink(missing_ok=True)  # a hard-link claim leaves the old name behind
+        fsync_dir(dest.parent)
+        return dest
+
+
 def _set_moods(tags: ID3, moods: list[str], energy: int, artwork: bytes | None) -> None:
     """The frames both writers share: genre, energy comment and (if given) the cover."""
     if moods:
@@ -159,10 +202,15 @@ def _set_moods(tags: ID3, moods: list[str], energy: int, artwork: bytes | None) 
         del tags[key]
     tags.add(COMM(encoding=_UTF8, lang="eng", desc="", text=[f"E{energy}"]))
     if artwork is not None:
-        mime = "image/png" if artwork.startswith(_PNG_MAGIC) else "image/jpeg"
-        tags.delall("APIC")
-        tags.add(APIC(encoding=_UTF8, mime=mime, type=PictureType.COVER_FRONT,
-                      desc="", data=artwork))
+        _set_cover(tags, artwork)
+
+
+def _set_cover(tags: ID3, artwork: bytes) -> None:
+    """Make `artwork` the file's single front-cover picture."""
+    mime = "image/png" if artwork.startswith(_PNG_MAGIC) else "image/jpeg"
+    tags.delall("APIC")
+    tags.add(APIC(encoding=_UTF8, mime=mime, type=PictureType.COVER_FRONT,
+                  desc="", data=artwork))
 
 
 def _load_keeping_version(path: Path) -> tuple[ID3, int]:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import shutil
 import tempfile
 import time
@@ -29,7 +30,12 @@ from trackprep.config import Settings
 from trackprep.cues import pick_cues
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
+from trackprep.flags import (
+    FLAG_NO_NAME, FLAG_NAME_GUESSED, FLAG_NO_MOODS, FLAG_NO_KEY,
+    FLAG_NO_TEMPO, FLAG_LONG, FLAG_SHORT, FLAG_NOT_LEVELED,
+)
 from trackprep.moods import Embedder, MoodModel
+from trackprep.progress import UNPACKING, Progress
 from trackprep.serato import add_to_set_bucket_crate, write_cues
 from trackprep.store import Store
 from trackprep.structure import StructureModel
@@ -41,6 +47,7 @@ from trackprep.unzip import UnzipRefused, unpack
 
 log = logging.getLogger(__name__)
 
+_DASH = re.compile(r"\s[-–—]\s")  # "Artist - Title"
 LOG_FILE_NAME = "trackprep.log"
 LOCK_ATTEMPTS = 3
 LOCK_WAIT_SECONDS = 2
@@ -51,15 +58,6 @@ IN_USE = "File is in use by another program"
 ALREADY_PROCESSED = "Already processed as {name}"
 FAILED = "Could not process this file: {what} failed"
 
-# Flags: what the review page asks the owner to look at.
-FLAG_NO_NAME = "No artist or title could be found. Check the name."
-FLAG_NAME_GUESSED = "The name came from the file name only. Check artist and title."
-FLAG_NO_MOODS = "No mood words were guessed. Tap the ones that fit."
-FLAG_NO_KEY = "No key was found."
-FLAG_NO_TEMPO = "No tempo was found, so it has only a first and last cue."
-FLAG_LONG = "A long one ({minutes} minutes): cue placement is rougher."
-FLAG_SHORT = "Very short ({seconds} seconds). Is it a whole song?"
-FLAG_NOT_LEVELED = "Not leveled: {note}."
 LONG_TRACK_SECONDS = 15 * 60
 SHORT_TRACK_SECONDS = 90
 
@@ -97,9 +95,36 @@ class Pipeline:
         self.embedder = embedder
         self.mood_model = mood_model
         self.identify = identify
+        self.progress: Progress | None = None  # set by whoever wants to watch
 
     def process(self, inbox_file: Path) -> ProcessResult:
+        """Take one file from the intake folder through every step, reporting progress."""
         inbox_file = Path(inbox_file)
+        if self.progress is not None:
+            self.progress.begin(inbox_file.name)
+        result = None
+        try:
+            result = self._process(inbox_file)
+            return result
+        finally:
+            if self.progress is not None:
+                if result is None:
+                    self.progress.finish(inbox_file.name, False, "stopped by an error")
+                elif result.unpacked is not None:
+                    self.progress.finish(inbox_file.name, True,
+                                         f"unpacked {len(result.unpacked)} files")
+                elif result.ok:
+                    self.progress.finish(inbox_file.name, True, result.final_path.name)
+                else:
+                    self.progress.finish(inbox_file.name, False, result.reason or "not processed")
+
+    def _at(self, step: str) -> str:
+        """Report the step now starting, and hand its name back."""
+        if self.progress is not None:
+            self.progress.step(step)
+        return step
+
+    def _process(self, inbox_file: Path) -> ProcessResult:
         self.settings.ensure_folders()
         if inbox_file.suffix.lower() == ".zip":
             return self._unzip(inbox_file)
@@ -107,52 +132,53 @@ class Pipeline:
             return self._park(inbox_file, NOT_AN_MP3)
 
         work: Path | None = None
-        step = "reading the file"
+        step = self._at("reading the file")
         try:
             file_hash = _sha256(inbox_file)
             done = self.store.find_by_hash(file_hash)
             if done is not None:
                 raise _Park(ALREADY_PROCESSED.format(name=self.store.get_track(done)["path"].name))
-            step = "keeping the original"
-            copy_into(self.settings.originals, inbox_file)
-            step = "making a working copy"
+            step = self._at("keeping the original")
+            if not _already_kept(self.settings.originals / inbox_file.name, file_hash):
+                copy_into(self.settings.originals, inbox_file)
+            step = self._at("making a working copy")
             work = Path(tempfile.mkdtemp(prefix="trackprep-"))
             track = work / inbox_file.name
             shutil.copyfile(inbox_file, track)
             if not _decodes(track):
                 raise _Park(NOT_AUDIO)
 
-            step = "name cleanup"
+            step = self._at("name cleanup")
             meta = self._lookup(track)
             name, name_source = self._name(inbox_file.name, track, meta, file_hash)
-            step = "audio analysis"
+            step = self._at("audio analysis")
             analysis = analyze(track, self.structure)
-            step = "cue picking"
+            step = self._at("cue picking")
             cues = pick_cues(analysis)
-            step = "mood tagging"
+            step = self._at("mood tagging")
             vec = self.embedder.audio(track)
             words = self.mood_model.predict(vec, self.embedder, self.store.prompts(),
                                             self.store.scale_groups())
             moods = [w for w in self.store.vocabulary() if w in words]
             # Analysis and the embedding above hear the audio as it came in; everything
             # written from here on (cues, cover, tags) lands on the leveled audio.
-            step = "volume leveling"
+            step = self._at("volume leveling")
             leveling = self._level(track, inbox_file, file_hash)
-            step = "cue writing"
+            step = self._at("cue writing")
             self._write_cues(track, cues)
-            step = "cover art"
+            step = self._at("cover art")
             art, art_source = choose_art(track, meta.artwork if meta else None, name, analysis,
                                          moods, analysis.energy)
-            step = "tag writing"
+            step = self._at("tag writing")
             write_tags(track, name, moods, analysis.energy, analysis.bpm,
                        to_camelot(analysis.key),
                        year=meta.year if meta else None,
                        artwork=art if art_source != "file" else None,
                        gain_steps=leveling.steps if leveling and leveling.applied else None)
-            step = "filing into Set Bucket"
+            step = self._at("filing into Set Bucket")
             final = self._place(track, name)
             self._add_to_crate(final)
-            step = "saving the track record"
+            step = self._at("saving the track record")
             cover_hash = hashlib.sha256(art).hexdigest() if art_source == "generated" else None
             track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source,
                                   cover_hash, leveling,
@@ -178,6 +204,7 @@ class Pipeline:
     def _unzip(self, zip_file: Path) -> ProcessResult:
         """Put the zip's music in the intake folder and remove the zip. A zip that cannot be
         used is parked untouched."""
+        self._at(UNPACKING)
         try:
             files = unpack(zip_file, self.settings.inbox)
         except UnzipRefused as e:
@@ -214,6 +241,12 @@ class Pipeline:
             return listed, "playlist"
         artist = meta.artist if meta and meta.artist and meta.artist.strip() else tag_artist
         title = meta.title if meta and meta.title and meta.title.strip() else tag_title
+        if title and _DASH.search(title):
+            as_written = clean_name(title + ".mp3", None, None)
+            if as_written.artist != UNKNOWN_ARTIST:
+                # The title tag already reads "Artist - Title", so the artist tag is most
+                # likely the uploader. Flagged as a guess for the owner to check.
+                return as_written, "filename"
         source = "tags" if artist and title else "filename"
         return clean_name(filename, artist, title), source
 
@@ -338,6 +371,15 @@ def _flags(name: TrackName, name_source: str, analysis: Analysis,
     if leveling is not None and not leveling.applied and leveling.note:
         flags.append(FLAG_NOT_LEVELED.format(note=leveling.note.rstrip(".")))
     return flags
+
+
+def _already_kept(kept: Path, file_hash: str) -> bool:
+    """True when `Originals` already holds this exact file under this name, as it does when
+    a track is processed a second time after being stopped part way."""
+    try:
+        return kept.is_file() and _sha256(kept) == file_hash
+    except OSError:
+        return False
 
 
 def _sha256(path: Path) -> str:

@@ -28,6 +28,11 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   there because they need Linux; see the end of the 2026-11-30 section of `docs/decisions.md`.
   Both models are installed there too (torch CPU, transformers, all-in-one-infer, plus
   `torchaudio==2.11.1` added by hand, see R61), so `run` and `process` work without WSL.
+- On that PC the tool runs as a hidden background process started by hand (R67), not through
+  the app's preview server, which stops it after about 50 minutes. Its output goes to
+  `run-output.log` and `run-errors.log` beside the database. Restart it after code changes.
+- `progress.py` holds what the pipeline is doing now; `/status` shows it live. `flags.py`
+  holds the review flag sentences. The review page edits name and key and removes tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
 - **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
@@ -109,7 +114,7 @@ Each of these was a bug or a near miss during the build.
   `--replace` to do otherwise.
 - **Never replace artwork the tool did not make**, and never revert edits made in the DJ
   software. Review-page corrections write only mood words, the energy comment and the tool's
-  own cover.
+  own cover, plus the artist, title or key when Jason types a new one there (R63).
 - **Works offline.** Models load from the local cache only. The online lookup is optional and
   off without a key.
 - **The playlist only adds.** Nothing in the library is ever removed or changed because of the

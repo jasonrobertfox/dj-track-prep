@@ -30,6 +30,18 @@
   button:disabled { opacity: .4; cursor: default; }
   button.copied { background: var(--on); border-color: var(--on); color: #000; }
   button.pair.yes { border-color: var(--on); }
+  #processing[hidden], #now[hidden] { display: none; }
+  .bar { background: #2a2a2a; border-radius: 6px; height: 12px; overflow: hidden; margin: 0 0 6px; }
+  .bar.thin { height: 6px; margin: 6px 0 0; }
+  .bar > div { background: var(--on); height: 100%; width: 0; transition: width .4s; }
+  .bar.thin > div { background: var(--accent); }
+  .row.now { border-left-color: var(--accent); }
+  details { margin: 0 0 8px; }
+  summary { cursor: pointer; padding: 8px 0; color: var(--muted); }
+  #queue, #recent { margin: 0; padding: 0 0 0 28px; color: var(--text); font-size: .9em; list-style: decimal; }
+  #recent { list-style: none; padding-left: 0; }
+  #queue li, #recent li { padding: 3px 0; overflow-wrap: anywhere; }
+  #recent li.bad { color: var(--warn); }
   .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
   .tile { background: var(--card); border-radius: 8px; padding: 8px 14px; min-width: 104px; }
   .tile b { display: block; font-size: 1.5em; font-variant-numeric: tabular-nums; }
@@ -70,6 +82,29 @@
   config file and restart: <code>playlist = "the playlist's link"</code>. The playlist must be public.</p>
 {% endif %}
 
+<section id="processing" hidden>
+  <h2>Processing</h2>
+  <div class="bar"><div id="overall"></div></div>
+  <p class="hint" id="overall-text"></p>
+  <div class="row now" id="now" hidden>
+    <div class="info">
+      <div class="name" id="now-file"></div>
+      <div class="meta" id="now-step"></div>
+      <div class="bar thin"><div id="now-bar"></div></div>
+    </div>
+  </div>
+  <p class="empty" id="idle" hidden></p>
+  <details id="queue-box" hidden>
+    <summary id="queue-title"></summary>
+    <ol id="queue"></ol>
+  </details>
+  <details id="recent-box" hidden>
+    <summary>Just finished</summary>
+    <ul id="recent"></ul>
+  </details>
+</section>
+
+<div id="lists">
 <div class="tiles">
   <div class="tile"><b>{{ v.on_playlist }}</b>on the playlist</div>
   <div class="tile ok"><b>{{ v.have | length }}</b>have a file</div>
@@ -170,10 +205,67 @@
   {%- endfor %}
 </ul>
 {% endif %}
+</div>
 
 <script>
 (() => {
   const msg = document.getElementById("msg");
+  const el = (id) => document.getElementById(id);
+  let finished = null;
+
+  function clock(seconds) {
+    const m = Math.floor(seconds / 60), s = seconds % 60;
+    return m + ":" + String(s).padStart(2, "0");
+  }
+
+  // Swap in the lists below the progress panel without losing the place on the page.
+  async function refreshLists() {
+    try {
+      const fresh = new DOMParser().parseFromString(await (await fetch(location.href)).text(), "text/html");
+      const filter = el("filter") ? el("filter").value : "";
+      el("lists").replaceChildren(...fresh.getElementById("lists").childNodes);
+      if (filter && el("filter")) { el("filter").value = filter; el("filter").dispatchEvent(new Event("input")); }
+    } catch (err) { /* next poll tries again */ }
+  }
+
+  async function progress() {
+    let p;
+    try { p = await (await fetch("/progress")).json(); } catch (err) { return; }
+    const box = el("processing");
+    const left = p.waiting.length + (p.current ? 1 : 0);
+    if (!p.running && !left) { box.hidden = true; return; }
+    box.hidden = false;
+    const total = p.finished + left;
+    el("overall").style.width = (total ? Math.round(100 * p.finished / total) : 0) + "%";
+    el("overall-text").textContent = p.finished + " of " + total + " songs processed" +
+      (left ? ", " + left + " to go" : "") +
+      (p.minutes_left ? ", about " + (p.minutes_left >= 90 ? Math.round(p.minutes_left / 60) + " hours" : p.minutes_left + " minutes") + " left" : "") + ".";
+    el("now").hidden = !p.current;
+    if (p.current) {
+      el("now-file").textContent = p.current.file;
+      el("now-step").textContent = "Step " + p.current.number + " of " + p.current.of + ": " +
+        p.current.step + " (" + clock(p.current.step_seconds) + ") -- " + clock(p.current.seconds) + " on this song";
+      el("now-bar").style.width = Math.round(100 * p.current.number / p.current.of) + "%";
+    }
+    el("idle").hidden = Boolean(p.current);
+    el("idle").textContent = !p.running
+      ? "Nothing is being processed: only the pages are running. Start the full tool to work through the songs waiting."
+      : (left ? "Waiting for the next song to settle in the intake folder." : "Nothing waiting. All caught up.");
+    el("queue-box").hidden = !p.waiting.length;
+    el("queue-title").textContent = "Up next (" + p.waiting.length + ", in this order)";
+    el("queue").replaceChildren(...p.waiting.map((name) => {
+      const li = document.createElement("li"); li.textContent = name; return li; }));
+    el("recent-box").hidden = !p.recent.length;
+    el("recent").replaceChildren(...p.recent.map((r) => {
+      const li = document.createElement("li");
+      li.textContent = r.file + (r.ok ? "  ->  " : "  --  NOT PROCESSED: ") + r.result;
+      if (!r.ok) li.className = "bad";
+      return li; }));
+    if (finished !== null && p.finished !== finished) refreshLists();
+    finished = p.finished;
+  }
+  progress();
+  setInterval(progress, 3000);
   function copy(text, button) {
     const label = button.textContent;
     const done = () => { button.classList.add("copied"); button.textContent = "Copied";

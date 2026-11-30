@@ -9,6 +9,17 @@
         {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}</div>
     </div>
   </div>
+  <div class="tools">
+    <button type="button" class="small edit-name">Edit name</button>
+    <button type="button" class="small edit-key" data-key="{{ t.camelot or '' }}">{{ "Change key" if t.camelot else "Set key" }}</button>
+    <button type="button" class="small remove-track" data-name="{{ t.name }}">Remove</button>
+  </div>
+  <form class="name-form" hidden>
+    <label>Artist <input name="artist" value="{{ t.artist }}" maxlength="200" autocomplete="off"></label>
+    <label>Title <input name="title" value="{{ t.title }}" maxlength="200" autocomplete="off"></label>
+    <label>Version <input name="version" value="{{ t.version }}" maxlength="200" autocomplete="off" placeholder="Extended Mix, a remix name, or empty"></label>
+    <div class="form-actions"><button type="submit">Save name</button><button type="button" class="cancel-name">Cancel</button></div>
+  </form>
   {%- if t.flags %}
   <ul class="flags">
     {%- for flag in t.flags %}
@@ -65,6 +76,20 @@
   .play { flex: none; width: 44px; padding: 0; }
   .play.on { background: var(--accent); border-color: var(--accent); }
   .name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+  button.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted); }
+  .name-form { margin: 10px 0 0; display: grid; gap: 8px; }
+  .name-form[hidden] { display: none; }
+  .name-form label { display: grid; gap: 2px; font-size: .8em; color: var(--muted); }
+  .form-actions { display: flex; gap: 6px; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+  .filters a { color: var(--text); text-decoration: none; border: 1px solid var(--line); border-radius: 22px;
+               padding: 9px 14px; background: #2a2a2a; }
+  .filters a.on { background: var(--accent); border-color: var(--accent); }
+  #working { background: var(--card); border-left: 5px solid var(--accent); border-radius: 8px;
+             padding: 8px 10px; margin: 0 0 12px; font-size: .9em; }
+  #working[hidden] { display: none; }
+  #working a { color: var(--accent); }
   .facts { color: var(--muted); font-size: .8em; font-weight: 400; }
   .facts .key { color: var(--text); }
   .flags { list-style: none; margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--warn);
@@ -103,6 +128,13 @@
 <h1>trackprep</h1>
 <p class="hint">Tap a word to switch it on or off, nudge the energy, or tap Looks right. Every change goes into the file straight away. <a href="/status" style="color: var(--accent)">Song status</a></p>
 
+<p id="working" hidden></p>
+<nav class="filters">
+  <a href="/"{% if show == "all" %} class="on"{% endif %}>All {{ counts.all }}</a>
+  <a href="/?show=flagged"{% if show == "flagged" %} class="on"{% endif %}>Flagged {{ counts.flagged }}</a>
+  <a href="/?show=unchecked"{% if show == "unchecked" %} class="on"{% endif %}>Not checked {{ counts.unchecked }}</a>
+</nav>
+
 <ul id="tracks">
 {%- for t in rows %}
 {{ row(t, vocabulary) }}
@@ -113,8 +145,9 @@
 {%- endif %}
 
 <nav class="pages">
-  <span>{% if page > 1 %}<a href="/?page={{ page - 1 }}">Newer tracks</a>{% endif %}</span>
-  <span>{% if has_next %}<a href="/?page={{ page + 1 }}">Older tracks</a>{% endif %}</span>
+  {%- set keep = "" if show == "all" else "show=" ~ show ~ "&" %}
+  <span>{% if page > 1 %}<a href="/?{{ keep }}page={{ page - 1 }}">Newer tracks</a>{% endif %}</span>
+  <span>{% if has_next %}<a href="/?{{ keep }}page={{ page + 1 }}">Older tracks</a>{% endif %}</span>
 </nav>
 
 <section id="vocabulary">
@@ -196,8 +229,63 @@ document.getElementById("tracks").addEventListener("click", (e) => {
     change(id, "/tracks/" + id + "/energy", {delta: Number(b.dataset.delta)});
   } else if (b.classList.contains("confirm")) {
     change(id, "/tracks/" + id + "/confirm");
+  } else if (b.classList.contains("edit-name")) {
+    const form = b.closest(".track").querySelector(".name-form");
+    form.hidden = !form.hidden;
+    if (!form.hidden) form.elements.artist.focus();
+  } else if (b.classList.contains("cancel-name")) {
+    b.closest(".name-form").hidden = true;
+  } else if (b.classList.contains("edit-key")) {
+    const key = prompt("Key, as a Camelot code like 8A or a key like Am:", b.dataset.key);
+    if (key !== null && key.trim()) change(id, "/tracks/" + id + "/key", {key: key.trim()});
+  } else if (b.classList.contains("remove-track")) {
+    if (confirm('Remove "' + b.dataset.name + '" from the set? Its file moves to Needs attention. Nothing is deleted.')) removeTrack(id);
   }
 });
+
+document.getElementById("tracks").addEventListener("submit", (e) => {
+  const form = e.target.closest(".name-form");
+  if (!form) return;
+  e.preventDefault();
+  const id = form.closest(".track").dataset.id;
+  change(id, "/tracks/" + id + "/name", {artist: form.elements.artist.value,
+    title: form.elements.title.value, version: form.elements.version.value});
+});
+
+async function removeTrack(id) {
+  const row = document.getElementById("track-" + id);
+  row.classList.add("busy");
+  try {
+    const r = await fetch("/tracks/" + id, {method: "DELETE"});
+    if (!r.ok) { row.querySelector(".msg").textContent = await problem(r); row.classList.remove("busy"); return; }
+    if (playing === id) { audio.pause(); document.getElementById("player").hidden = true; playing = null; }
+    row.remove();
+  } catch (e) {
+    row.querySelector(".msg").textContent = NO_SERVER;
+    row.classList.remove("busy");
+  }
+}
+
+// What the tool is working on right now, in one line, with a link to the full picture.
+async function working() {
+  const line = document.getElementById("working");
+  try {
+    const p = await (await fetch("/progress")).json();
+    if (!p.running || (!p.current && !p.waiting.length)) { line.hidden = true; return; }
+    line.replaceChildren();
+    const text = p.current
+      ? "Processing " + p.current.file + " -- step " + p.current.number + " of " + p.current.of +
+        ", " + p.current.step + ". " + p.waiting.length + " waiting. "
+      : p.waiting.length + " waiting to be processed. ";
+    line.append(text);
+    const a = document.createElement("a");
+    a.href = "/status"; a.textContent = "See the queue";
+    line.append(a);
+    line.hidden = false;
+  } catch (e) { line.hidden = true; }
+}
+working();
+setInterval(working, 5000);
 
 // Vocabulary: after a change, fetch this page again and swap in the rows and the word list,
 // so the player keeps playing and the scroll position stays.

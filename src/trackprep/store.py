@@ -194,6 +194,28 @@ class Store:
         }
 
     @_locked
+    def rename_track(self, track_id: int, name: TrackName, path: Path) -> None:
+        """The track's corrected name and where its file is now."""
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE tracks SET artist = ?, title = ?, version = ?, path = ? WHERE id = ?",
+                (name.artist, name.title, name.version, str(path), track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
+
+    @_locked
+    def set_key(self, track_id: int, key: str | None) -> None:
+        """Replace the key in the track's stored analysis (musical notation, like `Am`)."""
+        row = self._db.execute("SELECT analysis FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if row is None:
+            raise KeyError(track_id)
+        analysis = json.loads(row["analysis"])
+        analysis["key"] = key
+        with self._db:
+            self._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?",
+                             (json.dumps(analysis), track_id))
+
+    @_locked
     def set_flags(self, track_id: int, flags: list[str]) -> None:
         """What the review page asks the owner to look at for this track: plain sentences."""
         with self._db:

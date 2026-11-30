@@ -200,11 +200,39 @@ Made with Jason in Claude Code, after the first build.
   declaring it, and it is not in `uv.lock`. *If wrong:* the WSL install script would hit the
   same missing package and quietly fall back to finding sections from energy alone.
 
+- **R62.** The pipeline reports each step as it starts to a shared in-memory `Progress`, and
+  the status page shows the song being processed, its step, the queue in the order it will
+  be taken, and what just finished, refreshed every few seconds. Jason asked for this after
+  a batch stalled unseen. *If wrong:* nothing; it is display only and empty after a restart.
+- **R63.** The review page can change a track's name, change its key, and remove a track.
+  This widens R30: a name or key Jason types on the review page is written into the file
+  (artist, title, key tag), the file is renamed to match, and the tool's own cover is
+  redrawn. Edits made in the DJ software are still never reverted, and nothing but these
+  explicit edits writes those fields after processing. *If wrong:* renaming a file Serato
+  already has in its library makes Serato lose track of it; rename before importing.
+- **R64.** "Remove" moves the file to `Needs attention` with a one-line reason and drops its
+  record. Nothing is deleted, and the untouched original stays in `Originals`.
+  *If wrong:* nothing lost; move the file back to the intake folder to process it again.
+- **R65.** "Looks right" clears a track's review flags; tapping a mood word clears the "no
+  mood words" flag; a corrected name or key clears its own flag. *If wrong:* a flag Jason
+  had not read is gone once he confirms the track.
+- **R66.** Names: a playlist title whose only dash is inside its brackets keeps the entry's
+  artist; an artist listed twice is named once; and a title tag that already reads
+  "Artist - Title" wins over the artist tag (usually the uploader), flagged as a guess.
+  *If wrong:* a real title with a dash in it is split in two; the flag asks Jason to check.
+- **R67.** The tool runs on Jason's PC as its own hidden process, started by hand, with its
+  output in `run-output.log` and `run-errors.log` beside the database. The app's preview
+  server stopped it after 50 minutes. *If wrong:* it does not start at logon or survive a
+  restart; a startup task for plain Windows has not been written.
+- **R68.** A track tried a second time does not get a second identical copy in `Originals`.
+
 Not done yet, agreed or proposed in the same session:
 
+- Seen on the first 23 real tracks: almost every one got no first-guess mood words, and
+  about four in ten got no key. Both are flagged, but the thresholds behind them look too
+  cautious and have not been tuned.
+
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).
-- Names cannot be corrected on the review page yet. A flagged name has to be fixed in the DJ
-  software or by hand.
 - The cover the tool draws does not show the Camelot code.
 - Reading Serato cues back out of the files into a rekordbox XML at upgrade time. Until then
   Serato cue tags stay the only cue format, so the file remains the source of truth.

@@ -24,6 +24,7 @@ from trackprep.models import Cue
 from trackprep.moods import ModelsUnavailable, MoodModel
 from trackprep.pipeline import Pipeline, ProcessResult, configure_logging
 from trackprep.playlist import PlaylistError
+from trackprep.progress import Progress
 from trackprep.unzip import UnzipRefused, unpack
 from trackprep.store import Store
 from trackprep.structure import get_structure_model
@@ -189,6 +190,7 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
     from trackprep.web.app import create_app
 
     processing = threading.Event()
+    pipeline.progress = Progress()
 
     def on_ready(path: Path) -> None:
         processing.set()
@@ -202,7 +204,7 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
         target=Watcher(settings.inbox, on_ready, interval=WATCH_INTERVAL).run_forever,
         args=(stop,), name=WATCHER_THREAD, daemon=True)
     with Store(settings.db_path, settings.mood_prompts) as web_store:
-        app = create_app(settings, web_store, pipeline.mood_model)
+        app = create_app(settings, web_store, pipeline.mood_model, progress=pipeline.progress)
         watcher.start()
         _start_playlist_reader(settings, stop)
         try:

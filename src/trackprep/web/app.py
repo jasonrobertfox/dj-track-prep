@@ -25,6 +25,7 @@ from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
 from trackprep.config import Settings
 from trackprep.moods import MoodModel
+from trackprep.progress import Progress
 from trackprep.store import Store
 from trackprep.web.corrections import (
     FILE_GONE, FILE_STALE, NO_SUCH_TRACK, CorrectionError, Corrections, Gone, NotFound, Refitter,
@@ -34,6 +35,7 @@ from trackprep.web.corrections import (
 log = logging.getLogger(__name__)
 
 TRACKS_PER_PAGE = 50
+EVERY_TRACK = -1
 NO_PLAYLIST = "No playlist is set in the config file."
 NO_SUCH_PAIR = "That song or file is no longer there. Reload the page."
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -60,6 +62,16 @@ class Rename(BaseModel):
     to: str
 
 
+class NewName(BaseModel):
+    artist: str
+    title: str
+    version: str | None = None
+
+
+class NewKey(BaseModel):
+    key: str
+
+
 class PairAnswer(BaseModel):
     key: str  # the playlist entry
     file: str  # the file as the status page names it
@@ -78,9 +90,11 @@ def refresh_playlist(settings: Settings, store: Store,
 
 
 def create_app(settings: Settings, store: Store, mood_model: MoodModel,
-               read_playlist: Callable[[str], list] = playlist.fetch) -> FastAPI:
+               read_playlist: Callable[[str], list] = playlist.fetch,
+               progress: Progress | None = None) -> FastAPI:
     """The review page on `store`. Corrections refit `mood_model`, the pipeline's own model.
-    `read_playlist` reads the playlist for the status page."""
+    `read_playlist` reads the playlist for the status page. `progress` is the running
+    pipeline's own progress, or None when nothing is being processed (pages only)."""
     app = FastAPI(title="trackprep", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.store = store
@@ -110,12 +124,54 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
     @app.get("/", response_class=HTMLResponse)
-    def review_page(page: int = Query(1, ge=1)) -> str:
-        tracks = store.recent_tracks(limit=TRACKS_PER_PAGE + 1,
-                                     offset=(page - 1) * TRACKS_PER_PAGE)
-        rows = [_row(store, t) for t in tracks[:TRACKS_PER_PAGE]]
-        return _render(rows=rows, vocabulary=store.vocabulary(), page=page,
-                       has_next=len(tracks) > TRACKS_PER_PAGE)
+    def review_page(page: int = Query(1, ge=1),
+                    show: Literal["all", "flagged", "unchecked"] = "all") -> str:
+        every = [_row(store, t) for t in store.recent_tracks(limit=EVERY_TRACK)]
+        counts = {"all": len(every), "flagged": sum(bool(r["flags"]) for r in every),
+                  "unchecked": sum(not r["confirmed"] for r in every)}
+        if show == "flagged":
+            every = [r for r in every if r["flags"]]
+        elif show == "unchecked":
+            every = [r for r in every if not r["confirmed"]]
+        first = (page - 1) * TRACKS_PER_PAGE
+        return _render(rows=every[first:first + TRACKS_PER_PAGE], vocabulary=store.vocabulary(),
+                       page=page, has_next=len(every) > first + TRACKS_PER_PAGE,
+                       show=show, counts=counts)
+
+    @app.get("/progress")
+    def progress_now() -> JSONResponse:
+        """What is being processed, what is waiting (in the order it will be taken), and
+        how much is done."""
+        now = progress.snapshot() if progress is not None else None
+        waiting_files = status.queue(settings)
+        working = now["current"]["file"] if now and now["current"] else None
+        waiting = [name for name in waiting_files if name != working]
+        per_track = now["seconds_per_track"] if now else None
+        return JSONResponse({
+            "running": progress is not None,
+            "current": now["current"] if now else None,
+            "recent": now["recent"] if now else [],
+            "waiting": waiting,
+            "finished": len(store.recent_tracks(limit=EVERY_TRACK)),
+            "minutes_left": (round(per_track * (len(waiting) + (1 if working else 0)) / 60)
+                             if per_track else None),
+        })
+
+    @app.post("/tracks/{track_id}/name", response_class=HTMLResponse)
+    def rename_track(track_id: int, new: NewName) -> str:
+        fixes.rename(track_id, new.artist, new.title, new.version)
+        return _row_html(store, track_id)
+
+    @app.post("/tracks/{track_id}/key", response_class=HTMLResponse)
+    def set_key(track_id: int, new: NewKey) -> str:
+        fixes.set_key(track_id, new.key)
+        return _row_html(store, track_id)
+
+    @app.delete("/tracks/{track_id}")
+    def remove_track(track_id: int, background: BackgroundTasks) -> JSONResponse:
+        fixes.remove(track_id, settings.needs_attention)
+        background.add_task(refit)
+        return JSONResponse({"ok": True})
 
     @app.get("/status", response_class=HTMLResponse)
     def status_page() -> str:
@@ -240,7 +296,9 @@ def _row(store: Store, track: dict) -> dict:
     except OSError:
         version, missing = 0, True
     code = to_camelot(track["analysis"].key)
-    return {"id": track["id"], "name": display_name(track["name"]), "words": words,
+    name = track["name"]
+    return {"id": track["id"], "name": display_name(name), "artist": name.artist,
+            "title": name.title, "version": name.version or "", "words": words,
             "energy": energy, "confirmed": confirmed, "missing": missing, "version": version,
             "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),

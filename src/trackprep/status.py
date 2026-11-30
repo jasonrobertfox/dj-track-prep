@@ -26,7 +26,7 @@ from pathlib import Path
 from trackprep.config import Settings
 from trackprep.models import TrackName
 from trackprep.playlist import song_url
-from trackprep.titles import clean_name
+from trackprep.titles import UNKNOWN_ARTIST, clean_name
 from trackprep.store import Store
 from trackprep.unzip import AUDIO_SUFFIXES, audio_entries, entry_sha256
 from trackprep.watcher import is_ignored
@@ -135,6 +135,17 @@ def library_files(settings: Settings, store: Store) -> list[File]:
     return files
 
 
+def queue(settings: Settings) -> list[str]:
+    """The files waiting in the intake folder, in the order the watcher takes them: oldest
+    first, then by name."""
+    def order(path: Path) -> tuple[int, str]:
+        try:
+            return path.stat().st_mtime_ns, path.name
+        except OSError:
+            return 0, path.name
+    return [p.name for p in sorted(_listing(settings.inbox), key=order)]
+
+
 def settle(settings: Settings, store: Store, key: str, label: str, same: bool) -> None:
     """Record the owner's word that playlist entry `key` and the file shown as `label` are
     the same song, or are not. The file's contents are fingerprinted, so the answer still
@@ -175,10 +186,28 @@ def playlist_name(store: Store, filename: str, file_hash: str | None) -> TrackNa
         if score(best["title"], best["artist"], words) < HAVE_SCORE:
             return None
         chosen = best
-    title, artist = chosen["title"], chosen["artist"].removesuffix(" - Topic")
+    title, artist = chosen["title"], _artists(chosen["artist"])
     if _DASH.search(title):
-        return clean_name(title + ".mp3", None, None)
+        # A video upload: the title reads "Artist - Title" and the entry's artist is the
+        # uploader. A dash that is only inside the brackets ("Remix - Instrumental") leaves
+        # no artist, and then the entry's artist is the artist after all.
+        as_written = clean_name(title + ".mp3", None, None)
+        if as_written.artist != UNKNOWN_ARTIST:
+            return as_written
     return clean_name(title + ".mp3", artist, title)
+
+
+def _artists(text: str) -> str:
+    """The entry's artist line with the uploader mark and repeated names taken out:
+    `A, B, B` -> `A & B`."""
+    text = text.removesuffix(" - Topic").strip()
+    names: list[str] = []
+    for name in re.split(r"\s*(?:,|&)\s*", text):
+        if name and name.lower() not in (n.lower() for n in names):
+            names.append(name)
+    if len(names) <= 1:
+        return text if not names else names[0]
+    return ", ".join(names[:-1]) + " & " + names[-1]
 
 
 def _fingerprint(file: File) -> str | None:

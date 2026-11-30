@@ -21,10 +21,12 @@ from typing import Callable
 from mutagen import MutagenError
 
 from trackprep.artwork import embedded_pictures, generate_cover
+from trackprep.camelot import from_camelot, to_camelot
+from trackprep.flags import FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME
 from trackprep.models import TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
-from trackprep.tags import write_moods
+from trackprep.tags import move_into, rename_in_place, write_key, write_moods, write_name
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +44,12 @@ WORD_EMPTY = "Type a word first."
 WORD_TOO_LONG = f"A mood word can be at most {MAX_WORD_LENGTH} characters."
 WORD_HAS_COMMA = "A mood word cannot contain a comma."
 WORD_HAS_CONTROL = "A mood word cannot contain tabs, line breaks or other hidden characters."
+MAX_NAME_LENGTH = 200
+NAME_EMPTY = "A track needs both an artist and a title."
+NAME_BAD = "That name is too long or has hidden characters in it."
+KEY_UNKNOWN = "That is not a key. Use a Camelot code like 8A, or a key like Am or F#."
+REMOVED = "Removed from the set on the review page"
+NAME_FLAGS = (FLAG_NO_NAME, FLAG_NAME_GUESSED)
 
 
 class CorrectionError(Exception):
@@ -74,6 +82,16 @@ def display_name(name: TrackName) -> str:
     """`Artist - Title (Version)`, as the row shows it."""
     title = f"{name.title} ({name.version})" if name.version else name.title
     return f"{name.artist} - {title}"
+
+
+def _field(raw: str, empty: str) -> str:
+    """An artist or title as typed, trimmed; Invalid when empty or holding hidden characters."""
+    value = " ".join((raw or "").split())
+    if not value:
+        raise Invalid(empty)
+    if len(value) > MAX_NAME_LENGTH or not value.isprintable():
+        raise Invalid(NAME_BAD)
+    return value
 
 
 def normalize_word(raw: str) -> str:
@@ -115,6 +133,8 @@ class Corrections:
                 words.add(word)
             self._write(track, vocabulary, words, energy)
             self.store.set_tags(track_id, words, energy, confirmed=True)
+            if words:
+                self.store.set_flags(track_id, [f for f in track["flags"] if f != FLAG_NO_MOODS])
 
     def nudge_energy(self, track_id: int, delta: int) -> None:
         """Move energy by `delta`, kept within 1..10."""
@@ -135,6 +155,77 @@ class Corrections:
             if track["file_stale"]:
                 self._write(track, self.store.vocabulary(), words, energy)
             self.store.set_tags(track_id, words, energy, confirmed=True)
+            self.store.set_flags(track_id, [])  # the owner has looked: nothing left to flag
+
+    def rename(self, track_id: int, artist: str, title: str, version: str | None) -> None:
+        """The owner's corrected name: written into the file's artist and title, the file
+        renamed to match, the tool's own cover redrawn with it, and the name flags cleared.
+
+        This is the owner's own edit, so it does replace the artist and title in the file.
+        If the tags are written but the file cannot be renamed, the new name is kept and the
+        file stays under its old file name.
+        """
+        with self._lock:
+            track, words, energy = self._load(track_id)
+            name = TrackName(_field(artist, NAME_EMPTY), _field(title, NAME_EMPTY),
+                             (version or "").strip() or None)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            generated = track["art_source"] == "generated"
+            cover = None
+            try:
+                if generated and self._cover_is_ours(track):
+                    moods = [w for w in self.store.vocabulary() if w in words]
+                    cover = generate_cover(name, track["analysis"].energy_curve, moods, energy)
+                write_name(path, name, artwork=cover)
+            except (OSError, MutagenError) as e:
+                log.warning("%s: could not write the new name: %s", path.name, e)
+                raise Conflict(FILE_LOCKED) from e
+            try:
+                path = rename_in_place(path, name)
+            except OSError as e:
+                log.warning("%s: the name is in the tags, but the file could not be renamed: %s",
+                            path.name, e)
+            self.store.rename_track(track_id, name, path)
+            if cover is not None:
+                self.store.set_art_source(track_id, "generated", hashlib.sha256(cover).hexdigest())
+            self.store.set_flags(track_id, [f for f in track["flags"] if f not in NAME_FLAGS])
+
+    def set_key(self, track_id: int, raw: str) -> None:
+        """The owner's corrected key, given as a Camelot code (`8A`) or a key (`Am`). The
+        key tag gets the Camelot code; the store keeps the musical key."""
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            code = to_camelot(raw)
+            if code is None:
+                raise Invalid(KEY_UNKNOWN)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            try:
+                write_key(path, code)
+            except (OSError, MutagenError) as e:
+                log.warning("%s: could not write the key: %s", path.name, e)
+                raise Conflict(FILE_LOCKED) from e
+            self.store.set_key(track_id, from_camelot(code))
+            self.store.set_flags(track_id, [f for f in track["flags"] if f != FLAG_NO_KEY])
+
+    def remove(self, track_id: int, folder) -> None:
+        """Take a track out of the set: its file moves to `folder` (Needs attention) with a
+        one-line reason beside it, and its record is dropped. Nothing is deleted; the
+        untouched original stays in Originals."""
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if path.is_file():
+                try:
+                    dest = move_into(folder, path)
+                    dest.with_name(dest.name + ".txt").write_text(REMOVED + "\n", encoding="utf-8")
+                except OSError as e:
+                    log.warning("%s: could not move it out of the set: %s", path.name, e)
+                    raise Conflict(FILE_LOCKED) from e
+            self.store.delete_track(track_id)
 
     # -- vocabulary ----------------------------------------------------------------
 
