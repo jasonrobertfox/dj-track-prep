@@ -1,4 +1,4 @@
-"""The `trackprep` command: `run`, `process <file>` and `rewrite-cues`."""
+"""The `trackprep` command: `run`, `page`, `process <file>`, `playlist` and `rewrite-cues`."""
 from __future__ import annotations
 
 import os
@@ -16,12 +16,13 @@ from pathlib import Path
 
 import uvicorn
 
-from trackprep import serato
+from trackprep import serato, status
 from trackprep.config import Settings, load_settings
 from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.moods import ModelsUnavailable, MoodModel
 from trackprep.pipeline import Pipeline, ProcessResult, configure_logging
+from trackprep.playlist import PlaylistError
 from trackprep.store import Store
 from trackprep.structure import get_structure_model
 from trackprep.watcher import Watcher
@@ -36,6 +37,8 @@ WEB_HOST = "0.0.0.0"  # every interface, so a phone on the home network can open
 WEB_PORT = 8765
 WATCH_INTERVAL = 5.0  # seconds between Inbox polls
 WATCHER_THREAD = "trackprep-inbox-watcher"
+PLAYLIST_THREAD = "trackprep-playlist-reader"
+PLAYLIST_INTERVAL = 6 * 60 * 60.0  # seconds between readings of the playlist while running
 
 
 class SetupError(Exception):
@@ -61,12 +64,21 @@ def _parser() -> argparse.ArgumentParser:
         prog="trackprep", description="Tag, rename and cue mp3s for DJ software.")
     commands = parser.add_subparsers(dest="command", metavar="command")
 
-    run = commands.add_parser("run", help="watch the Inbox folder and process each new track")
+    run = commands.add_parser("run", help="watch the intake folder and process each new track")
     run.set_defaults(handler=_run)
 
-    process = commands.add_parser("process", help="process one file that is already in Inbox")
-    process.add_argument("file", help="an mp3 in the Inbox folder")
+    page = commands.add_parser(
+        "page", help="show the review and status pages only; nothing is processed")
+    page.set_defaults(handler=_page)
+
+    process = commands.add_parser("process",
+                                  help="process one file that is already in the intake folder")
+    process.add_argument("file", help="an mp3 or zip in the intake folder")
     process.set_defaults(handler=_process)
+
+    playlist = commands.add_parser(
+        "playlist", help="read the playlist and list the songs that still have no file")
+    playlist.set_defaults(handler=_playlist)
 
     rewrite = commands.add_parser(
         "rewrite-cues",
@@ -172,6 +184,7 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
     with Store(settings.db_path, settings.mood_prompts) as web_store:
         app = create_app(settings, web_store, pipeline.mood_model)
         watcher.start()
+        _start_playlist_reader(settings, stop)
         try:
             _run_web_server(app)
         finally:
@@ -179,6 +192,74 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
             if processing.is_set():
                 print("Finishing the track being processed...", flush=True)
             watcher.join()
+
+
+def _start_playlist_reader(settings: Settings, stop: threading.Event) -> None:
+    """Read the playlist now and every few hours, on a background thread, when one is set.
+
+    A failed reading (no network, YouTube changed something) is logged and tried again
+    next time; the saved list stays as it was and nothing else is affected.
+    """
+    if not settings.playlist:
+        return
+    from trackprep.web.app import refresh_playlist
+
+    def loop() -> None:
+        with Store(settings.db_path, settings.mood_prompts) as store:
+            while not stop.is_set():
+                try:
+                    refresh_playlist(settings, store)
+                except PlaylistError as e:
+                    log.warning("playlist not read: %s", e)
+                except Exception:
+                    log.exception("reading the playlist failed")
+                stop.wait(PLAYLIST_INTERVAL)
+
+    threading.Thread(target=loop, name=PLAYLIST_THREAD, daemon=True).start()
+
+
+def _page(settings: Settings, args: argparse.Namespace) -> int:
+    """The review and status pages on their own: no watcher and no models, so it starts
+    anywhere the core install runs."""
+    from trackprep.web.app import create_app
+
+    with Store(settings.db_path, settings.mood_prompts) as store:
+        mood_model = MoodModel()
+        mood_model.fit(store.confirmed_examples(), store.vocabulary())
+        print(f"Pages: http://localhost:{WEB_PORT} (review) and http://localhost:{WEB_PORT}/status "
+              "(song status). Nothing is being processed. Press Ctrl+C to stop.", flush=True)
+        stop = threading.Event()
+        _start_playlist_reader(settings, stop)
+        try:
+            _run_web_server(create_app(settings, store, mood_model))
+        except SetupError as e:
+            print(e)
+            return 1
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop.set()
+    print("Stopped.")
+    return 0
+
+
+def _playlist(settings: Settings, args: argparse.Namespace) -> int:
+    from trackprep.web.app import refresh_playlist
+
+    with Store(settings.db_path, settings.mood_prompts) as store:
+        try:
+            count = refresh_playlist(settings, store)
+        except PlaylistError as e:
+            print(e)
+            return 1
+        view = status.build(settings, store)
+    print(f"{count} songs on the playlist: {len(view['have'])} have a file, "
+          f"{len(view['need'])} still needed, {len(view['unsure'])} not sure.")
+    for row in view["need"]:
+        print(f"  needed: {row['title']} -- {row['artist']}  {row['url']}")
+    for row in view["unsure"]:
+        print(f"  not sure: {row['title']} -- {row['artist']}  (closest file: {row['file']})")
+    return 0
 
 
 def _run_web_server(app) -> None:
@@ -198,7 +279,7 @@ def _process(settings: Settings, args: argparse.Namespace) -> int:
         print(f"No such file: {path}")
         return 1
     if path.resolve().parent != settings.inbox.resolve():
-        print(f"{path.name} is not in the Inbox folder; move it into {settings.inbox} "
+        print(f"{path.name} is not in the intake folder; move it into {settings.inbox} "
               "and run this again.")
         return 1
     with Store(settings.db_path, settings.mood_prompts) as store:
@@ -218,7 +299,10 @@ def _process(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def _report(path: Path, result: ProcessResult) -> None:
-    if result.ok:
+    if result.ok and result.unpacked is not None:
+        print(f"{path.name}: unpacked {len(result.unpacked)} files into the intake folder",
+              flush=True)
+    elif result.ok:
         print(f"{path.name}: filed in Set Bucket as {result.final_path.name}", flush=True)
     else:
         print(f"{path.name}: not processed -- {result.reason}. See the Needs attention folder.",

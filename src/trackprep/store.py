@@ -59,6 +59,17 @@ CREATE TABLE IF NOT EXISTS track_words (
     PRIMARY KEY (track_id, word_id)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS playlist_items (
+    key TEXT PRIMARY KEY,
+    video_id TEXT,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    duration TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    on_playlist INTEGER NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
 """
 
 
@@ -197,6 +208,46 @@ class Store:
         rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ? OFFSET ?",
                                 (limit, offset))
         return [self._row_to_track(r) for r in rows]
+
+    # -- playlist ------------------------------------------------------------
+
+    @_locked
+    def save_playlist(self, entries: list, when: str) -> None:
+        """Record one reading of the playlist, taken at `when` (an ISO time).
+
+        The record only grows: an entry seen before keeps its `first_seen`, and an entry
+        that has left the playlist is kept and marked as no longer on it. Nothing about the
+        library is touched. An empty reading is ignored, so a failed read can never mark
+        every song as gone.
+        """
+        if not entries:
+            return
+        with self._db:
+            self._db.execute("UPDATE playlist_items SET on_playlist = 0")
+            for position, e in enumerate(entries):
+                self._db.execute(
+                    "INSERT INTO playlist_items (key, video_id, title, artist, duration,"
+                    " position, on_playlist, first_seen, last_seen)"
+                    " VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET video_id = excluded.video_id,"
+                    " title = excluded.title, artist = excluded.artist,"
+                    " duration = excluded.duration, position = excluded.position,"
+                    " on_playlist = 1, last_seen = excluded.last_seen",
+                    (e.key, e.video_id, e.title, e.artist, e.duration, position, when, when))
+            self._db.execute("INSERT OR REPLACE INTO meta VALUES ('playlist_read', ?)", (when,))
+
+    @_locked
+    def playlist_items(self) -> list[dict]:
+        """Every entry ever seen on the playlist: those on it now first, in playlist order."""
+        rows = self._db.execute(
+            "SELECT * FROM playlist_items ORDER BY on_playlist DESC, position, title")
+        return [dict(r) | {"on_playlist": bool(r["on_playlist"])} for r in rows]
+
+    @_locked
+    def playlist_read_at(self) -> str | None:
+        """When the playlist was last read successfully, or None if never."""
+        row = self._db.execute("SELECT value FROM meta WHERE key = 'playlist_read'").fetchone()
+        return None if row is None else row["value"]
 
     # -- cues ----------------------------------------------------------------
 

@@ -129,6 +129,51 @@ history reads straight.
   mid-stream) is not leveled. Zero padding at the end is fine. *If wrong:* those files keep
   their own level.
 
+## Drive intake, zips and the playlist check (2026-11-30)
+
+Made with Jason in Claude Code, after the first build.
+
+- **R46.** All four folders can live under one folder on Google Drive
+  (`My Drive/DJ Music`), and the intake folder's name is a setting (`inbox_name`, his is
+  `intake`). Jason's call. *If wrong:* `Originals` doubles what Drive stores; move `root`
+  back with one line in `config.toml`.
+- **R47.** A zip in the intake folder is one more file type in the pipeline, not a separate
+  pass. Its audio and nested zips come out into the intake folder under hidden names, take
+  their real names only when all are written, and only then is the zip deleted. A damaged,
+  password-protected or music-free zip is parked untouched. *If wrong:* a kill between the
+  names being taken and the zip being deleted leaves both; the copies then park as "Already
+  processed".
+- **R48.** A zip's cover image is written into each mp3 from it that has no picture, so it is
+  kept inside the tracks; text, pdf and folder clutter go with the zip. Jason asked for
+  covers to be kept. A zip with several images and none named like a cover gives no cover.
+  *If wrong:* a wrong image lands on tracks from a mixed zip; the tool then treats it as the
+  file's own art and never replaces it.
+- **R49.** The playlist is read from YouTube Music's own web endpoint, with no key and no
+  sign-in, not from the official YouTube Data API. The regular YouTube view of the same
+  playlist hid 11 of Jason's songs and appended 5 recommended ones; the YouTube Music view
+  matched what he sees. *If wrong:* it is unofficial and can break when YouTube changes it.
+  A failed read keeps the last saved list and nothing else depends on it. It reads names
+  only, never audio: the hard rule stands.
+- **R50.** The playlist only ever adds. Its record in the store keeps every entry ever seen;
+  one that leaves the playlist is marked, not deleted, and no file is ever touched because of
+  the playlist. An empty reading is ignored. Jason's rule. *If wrong:* nothing lost.
+- **R51.** A playlist entry is paired with a file by the words in their names, best pairs
+  first, each file used once. Different version words ("extended", "instrumental") cap a
+  pair at "not sure". *If wrong:* a song shows as "have" when the file is another version,
+  or as "not sure" when it is the same; there is no way yet to settle a pair by hand.
+- **R52.** `trackprep page` serves the review and status pages with no watcher and no models.
+  *If wrong:* nothing; it is one more command.
+
+Not done yet, agreed or proposed in the same session:
+
+- `Originals` kept only until Jason confirms a track (he was offered this; not answered).
+- Camelot key (`8A`) in the key tag and on the review page.
+- Reading Serato cues back out of the files into a rekordbox XML at upgrade time. Until then
+  Serato cue tags stay the only cue format, so the file remains the source of truth.
+- The install script still writes `Music/TrackPrep` as the root.
+- The new code has only been run on plain Windows with Python 3.12, through a test shim for
+  one file-flush call. It has not run under WSL.
+
 ## Reviewed and left alone
 
 Raised by the final review and deliberately not acted on:

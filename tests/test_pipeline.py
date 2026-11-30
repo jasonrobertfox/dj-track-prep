@@ -657,3 +657,51 @@ def test_a_working_copy_that_cannot_be_restored_parks_the_track(pipeline, settin
     assert store.recent_tracks() == []
     assert len(copies_into_work) == 2
     assert "working copy could not be restored" in _log_text(settings)
+
+
+# --- zips ------------------------------------------------------------------------
+
+def _zip_in_inbox(settings, entries, name="songs.zip"):
+    import zipfile
+    settings.ensure_folders()
+    path = settings.inbox / name
+    with zipfile.ZipFile(path, "w") as z:
+        for arc, data in entries.items():
+            z.writestr(arc, data)
+    return path
+
+
+def test_a_zip_is_unpacked_into_the_intake_folder_not_parked(pipeline, settings, make_mp3):
+    song = make_mp3(seconds=30, name="a - b.mp3")
+    z = _zip_in_inbox(settings, {"folder/a - b.mp3": song.read_bytes(), "notes.txt": b"x"})
+    r = pipeline.process(z)
+    assert r.ok and r.track_id is None and r.final_path is None
+    assert [p.name for p in r.unpacked] == ["a - b.mp3"]
+    assert sorted(p.name for p in settings.inbox.iterdir()) == ["a - b.mp3"]
+    assert list(settings.needs_attention.iterdir()) == []
+
+
+def test_a_song_from_a_zip_then_processes_like_any_other(pipeline, settings, make_mp3):
+    song = make_mp3(seconds=30, name="a - b.mp3")
+    r = pipeline.process(_zip_in_inbox(settings, {"a - b.mp3": song.read_bytes()}))
+    done = pipeline.process(r.unpacked[0])
+    assert done.ok and done.final_path == settings.set_bucket / "A - B.mp3"
+    assert list(settings.inbox.iterdir()) == []
+
+
+def test_a_zip_with_no_music_is_parked_with_a_reason(pipeline, settings):
+    z = _zip_in_inbox(settings, {"readme.txt": b"hello"})
+    r = pipeline.process(z)
+    assert not r.ok and r.reason == "No music in this zip file"
+    assert (settings.needs_attention / "songs.zip").exists()
+    assert _sidecar(settings, "songs.zip") == "No music in this zip file"
+    assert list(settings.inbox.iterdir()) == []
+
+
+def test_a_damaged_zip_is_parked_untouched(pipeline, settings):
+    settings.ensure_folders()
+    z = settings.inbox / "broken.zip"
+    z.write_bytes(b"not a zip")
+    r = pipeline.process(z)
+    assert not r.ok and r.reason == "Could not open this zip file"
+    assert (settings.needs_attention / "broken.zip").read_bytes() == b"not a zip"

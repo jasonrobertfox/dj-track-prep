@@ -7,7 +7,9 @@ pipeline processes is guessed with it. Tracks are addressed by id only.
 from __future__ import annotations
 
 import ipaddress
-from typing import Literal
+import logging
+from datetime import datetime
+from typing import Callable, Literal
 from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, FastAPI, Query, Request
@@ -18,6 +20,7 @@ from jinja2 import Environment, PackageLoader
 from mutagen import MutagenError
 from pydantic import BaseModel
 
+from trackprep import playlist, status
 from trackprep.artwork import embedded_art
 from trackprep.config import Settings
 from trackprep.moods import MoodModel
@@ -27,7 +30,10 @@ from trackprep.web.corrections import (
     display_name,
 )
 
+log = logging.getLogger(__name__)
+
 TRACKS_PER_PAGE = 50
+NO_PLAYLIST = "No playlist is set in the config file."
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 _templates = Environment(loader=PackageLoader("trackprep.web", "templates"), autoescape=True)
@@ -52,8 +58,21 @@ class Rename(BaseModel):
     to: str
 
 
-def create_app(settings: Settings, store: Store, mood_model: MoodModel) -> FastAPI:
-    """The review page on `store`. Corrections refit `mood_model`, the pipeline's own model."""
+def refresh_playlist(settings: Settings, store: Store,
+                     read: Callable[[str], list] = playlist.fetch) -> int:
+    """Read the playlist and add what it holds to the store's record. Returns how many
+    entries it has now. Raises PlaylistError; the saved record is then left as it was."""
+    if not settings.playlist:
+        raise playlist.PlaylistError(NO_PLAYLIST)
+    entries = read(settings.playlist)
+    store.save_playlist(entries, datetime.now().isoformat(timespec="seconds"))
+    return len(entries)
+
+
+def create_app(settings: Settings, store: Store, mood_model: MoodModel,
+               read_playlist: Callable[[str], list] = playlist.fetch) -> FastAPI:
+    """The review page on `store`. Corrections refit `mood_model`, the pipeline's own model.
+    `read_playlist` reads the playlist for the status page."""
     app = FastAPI(title="trackprep", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.store = store
@@ -89,6 +108,19 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel) -> FastA
         rows = [_row(store, t) for t in tracks[:TRACKS_PER_PAGE]]
         return _render(rows=rows, vocabulary=store.vocabulary(), page=page,
                        has_next=len(tracks) > TRACKS_PER_PAGE)
+
+    @app.get("/status", response_class=HTMLResponse)
+    def status_page() -> str:
+        return _templates.get_template("status.html").render(v=status.build(settings, store))
+
+    @app.post("/status/refresh")
+    def status_refresh() -> JSONResponse:
+        try:
+            count = refresh_playlist(settings, store, read_playlist)
+        except playlist.PlaylistError as e:
+            log.warning("playlist not read: %s", e)
+            return JSONResponse({"detail": str(e)}, status_code=502 if settings.playlist else 400)
+        return JSONResponse({"entries": count})
 
     @app.post("/tracks/{track_id}/words/{word:path}", response_class=HTMLResponse)
     def toggle_word(track_id: int, word: str, background: BackgroundTasks) -> str:

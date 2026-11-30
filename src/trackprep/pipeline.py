@@ -1,4 +1,7 @@
-"""Take one mp3 from `Inbox` to `Set Bucket`, or to `Needs attention` with a reason.
+"""Take one mp3 from the intake folder to `Set Bucket`, or to `Needs attention` with a reason.
+
+A zip is opened first: its music is put in the intake folder (see `unzip`) and the zip is
+removed, so each track then comes through here on its own.
 
 No file is lost on the way: the untouched original is copied to `Originals` first, all work
 happens on a temporary copy, and the inbox file is removed only once the finished file is
@@ -32,6 +35,7 @@ from trackprep.store import Store
 from trackprep.structure import StructureModel
 from trackprep.tags import copy_into, move_into, place_in, read_basic_tags, write_tags
 from trackprep.titles import clean_name
+from trackprep.unzip import UnzipRefused, unpack
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +56,7 @@ class ProcessResult:
     track_id: int | None
     final_path: Path | None
     reason: str | None
+    unpacked: list[Path] | None = None  # for a zip: the files it put in the intake folder
 
 
 class _Park(Exception):
@@ -82,6 +87,8 @@ class Pipeline:
     def process(self, inbox_file: Path) -> ProcessResult:
         inbox_file = Path(inbox_file)
         self.settings.ensure_folders()
+        if inbox_file.suffix.lower() == ".zip":
+            return self._unzip(inbox_file)
         if inbox_file.suffix.lower() != ".mp3":
             return self._park(inbox_file, NOT_AN_MP3)
 
@@ -151,6 +158,19 @@ class Pipeline:
         return ProcessResult(True, track_id, final, None)
 
     # -- steps -------------------------------------------------------------------
+
+    def _unzip(self, zip_file: Path) -> ProcessResult:
+        """Put the zip's music in the intake folder and remove the zip. A zip that cannot be
+        used is parked untouched."""
+        try:
+            files = unpack(zip_file, self.settings.inbox)
+        except UnzipRefused as e:
+            return self._park(zip_file, e.reason)
+        except Exception:
+            log.exception("%s: unpacking the zip failed", zip_file.name)
+            return self._park(zip_file, FAILED.format(what="unpacking the zip"))
+        log.info("%s: unpacked %d files into the intake folder", zip_file.name, len(files))
+        return ProcessResult(True, None, None, None, unpacked=files)
 
     def _lookup(self, track: Path) -> Metadata | None:
         """The lookup's answer, or None when there is no lookup, no match or an error."""

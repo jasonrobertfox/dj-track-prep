@@ -1,0 +1,209 @@
+{%- macro steps_of(r) -%}
+<div class="steps">
+  {%- for name in v.steps %}
+  <span class="step{% if loop.index <= r.step %} done{% endif %}">{{ name }}</span>
+  {%- endfor %}
+</div>
+{%- endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>trackprep -- status</title>
+<style>
+  :root { color-scheme: dark; --bg: #121212; --card: #1e1e1e; --line: #3a3a3a; --text: #eee;
+          --muted: #9a9a9a; --on: #3dbe7a; --accent: #4a90a4; --warn: #f0a35e; --need: #e5534b; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 900px; padding: 12px 12px 60px; background: var(--bg);
+         color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size: 1.3em; margin: 4px 0; }
+  h2 { font-size: 1.1em; margin: 26px 0 8px; }
+  a { color: var(--accent); }
+  .hint { color: var(--muted); margin: 0 0 12px; }
+  .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .top .hint { flex: 1; margin: 0; }
+  button, a.btn { font: inherit; min-height: 44px; padding: 0 14px; border-radius: 22px;
+           border: 1px solid var(--line); background: #2a2a2a; color: var(--text); cursor: pointer;
+           touch-action: manipulation; text-decoration: none; display: inline-flex;
+           align-items: center; white-space: nowrap; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.copied { background: var(--on); border-color: var(--on); color: #000; }
+  .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+  .tile { background: var(--card); border-radius: 8px; padding: 8px 14px; min-width: 104px; }
+  .tile b { display: block; font-size: 1.5em; font-variant-numeric: tabular-nums; }
+  .tile.need b { color: var(--need); } .tile.ok b { color: var(--on); } .tile.warn b { color: var(--warn); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .row { background: var(--card); border-left: 5px solid transparent; border-radius: 8px;
+         padding: 10px; margin: 0 0 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row.need { border-left-color: var(--need); }
+  .row.unsure, .row.problem { border-left-color: var(--warn); }
+  .info { flex: 1 1 280px; min-width: 0; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: .85em; overflow-wrap: anywhere; }
+  .meta.warn { color: var(--warn); }
+  .steps { display: flex; gap: 4px; flex-wrap: wrap; }
+  .step { font-size: .7em; padding: 3px 8px; border-radius: 10px; background: #3a3a3a; color: #cfcfcf;
+          white-space: nowrap; }
+  .step.done { background: var(--on); color: #000; font-weight: 600; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .empty { color: var(--muted); }
+  #msg { color: var(--warn); margin: 8px 0 0; }
+  #msg:empty { display: none; }
+  input { font: inherit; min-height: 44px; padding: 0 12px; border-radius: 8px; width: 100%;
+          border: 1px solid var(--line); background: #1a1a1a; color: var(--text); margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<h1>Song status</h1>
+<div class="top">
+  <p class="hint"><a href="/">Review page</a> &middot;
+    {% if not v.configured %}No playlist is set.
+    {% elif v.read_at %}Playlist last read {{ v.read_at | replace("T", " ") }}.
+    {% else %}The playlist has not been read yet.{% endif %}</p>
+  <button type="button" id="refresh"{% if not v.configured %} disabled{% endif %}>Read playlist now</button>
+</div>
+<p id="msg" role="status"></p>
+{% if not v.configured %}
+<p class="hint">To check your library against a YouTube Music playlist, add this line to the
+  config file and restart: <code>playlist = "the playlist's link"</code>. The playlist must be public.</p>
+{% endif %}
+
+<div class="tiles">
+  <div class="tile"><b>{{ v.on_playlist }}</b>on the playlist</div>
+  <div class="tile ok"><b>{{ v.have | length }}</b>have a file</div>
+  <div class="tile need"><b>{{ v.need | length }}</b>still needed</div>
+  <div class="tile warn"><b>{{ v.unsure | length }}</b>not sure</div>
+  <div class="tile warn"><b>{{ v.problems | length }}</b>problems</div>
+  <div class="tile"><b>{{ v.extra | length }}</b>not on the playlist</div>
+</div>
+
+<h2>Still needed</h2>
+{% if v.need %}
+<ul>
+  {%- for r in v.need %}
+  <li class="row need">
+    <div class="info">
+      <div class="name">{{ r.title }}</div>
+      <div class="meta">{{ r.artist }}{% if r.duration %} &middot; {{ r.duration }}{% endif %}
+        {%- if not r.playable %} &middot; cannot be played on YouTube Music any more{% endif %}</div>
+    </div>
+    <div class="actions">
+      <button type="button" class="copy" data-link="{{ r.url }}">Copy YouTube Music link</button>
+      <a class="btn" href="{{ r.url }}" target="_blank" rel="noopener">{{ "Open song" if r.playable else "Search for it" }}</a>
+    </div>
+  </li>
+  {%- endfor %}
+</ul>
+{% else %}
+<p class="empty">Nothing. Every song on the playlist has a file.</p>
+{% endif %}
+
+{% if v.unsure %}
+<h2>Not sure these are the same song</h2>
+<p class="hint">The names are close but not the same, often a different version. Have a listen.</p>
+<ul>
+  {%- for r in v.unsure %}
+  <li class="row unsure">
+    <div class="info">
+      <div class="name">{{ r.title }}</div>
+      <div class="meta">{{ r.artist }}{% if r.duration %} &middot; {{ r.duration }}{% endif %}</div>
+      <div class="meta warn">Closest file: {{ r.file }} &middot; {{ r.where }}</div>
+    </div>
+    <div class="actions">
+      <button type="button" class="copy" data-link="{{ r.url }}">Copy YouTube Music link</button>
+      <a class="btn" href="{{ r.url }}" target="_blank" rel="noopener">Open song</a>
+    </div>
+  </li>
+  {%- endfor %}
+</ul>
+{% endif %}
+
+{% if v.problems %}
+<h2>Problems</h2>
+<ul>
+  {%- for r in v.problems %}
+  <li class="row problem">
+    <div class="info">
+      <div class="name">{{ r.title }}</div>
+      <div class="meta">{{ r.file }} &middot; {{ r.where }}</div>
+      <div class="meta warn">{{ r.problem }}</div>
+    </div>
+  </li>
+  {%- endfor %}
+</ul>
+{% endif %}
+
+<h2>Have a file</h2>
+{% if v.have %}
+<input type="search" id="filter" placeholder="Filter by title or artist" aria-label="Filter">
+<ul id="have">
+  {%- for r in v.have %}
+  <li class="row" data-text="{{ (r.title ~ ' ' ~ r.artist) | lower }}">
+    <div class="info">
+      <div class="name">{{ r.title }}</div>
+      <div class="meta">{{ r.artist }}{% if r.duration %} &middot; {{ r.duration }}{% endif %} &middot; {{ r.where }}</div>
+    </div>
+    {{ steps_of(r) }}
+  </li>
+  {%- endfor %}
+</ul>
+{% else %}
+<p class="empty">Nothing yet.</p>
+{% endif %}
+
+{% if v.extra %}
+<h2>In your library, not on the playlist</h2>
+<p class="hint">These stay. The playlist only ever adds to the library.</p>
+<ul>
+  {%- for r in v.extra %}
+  <li class="row{% if r.problem %} problem{% endif %}">
+    <div class="info">
+      <div class="name">{{ r.file }}</div>
+      <div class="meta">{{ r.where }}</div>
+      {%- if r.problem %}<div class="meta warn">{{ r.problem }}</div>{% endif %}
+    </div>
+    {% if not r.problem %}{{ steps_of(r) }}{% endif %}
+  </li>
+  {%- endfor %}
+</ul>
+{% endif %}
+
+<script>
+(() => {
+  const msg = document.getElementById("msg");
+  function copy(text, button) {
+    const label = button.textContent;
+    const done = () => { button.classList.add("copied"); button.textContent = "Copied";
+      setTimeout(() => { button.classList.remove("copied"); button.textContent = label; }, 1500); };
+    const fallback = () => { const t = document.createElement("textarea"); t.value = text;
+      document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); done(); };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  }
+  document.addEventListener("click", (e) => {
+    const button = e.target.closest("button.copy");
+    if (button) copy(button.dataset.link, button);
+  });
+  const filter = document.getElementById("filter");
+  if (filter) filter.addEventListener("input", () => {
+    const q = filter.value.trim().toLowerCase();
+    document.querySelectorAll("#have .row").forEach((r) => { r.hidden = !r.dataset.text.includes(q); });
+  });
+  const refresh = document.getElementById("refresh");
+  refresh.addEventListener("click", async () => {
+    refresh.disabled = true;
+    msg.textContent = "Reading the playlist...";
+    try {
+      const response = await fetch("/status/refresh", { method: "POST" });
+      if (response.ok) { location.reload(); return; }
+      msg.textContent = (await response.json()).detail || "Could not read the playlist.";
+    } catch (err) {
+      msg.textContent = "Could not reach trackprep.";
+    }
+    refresh.disabled = false;
+  });
+})();
+</script>
+</body>
+</html>

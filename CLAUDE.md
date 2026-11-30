@@ -17,6 +17,13 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
 ## Where things stand
 
 - `main` is the finished first build. 912 tests pass, 2 are skipped (they need the real models).
+- Branch `drive-intake-and-playlist` adds: an intake folder that can live on Google Drive and
+  be named (`inbox_name`), unzipping in the intake folder, a playlist check against YouTube
+  Music, and a song status page at `/status`. See R46-R52 in `docs/decisions.md`.
+- Jason's music lives in `My Drive/DJ Music` under his Windows home (`intake`, `Set Bucket`,
+  `Originals`, `Needs attention`). All music starts in `intake`.
+- His development machine has no WSL and no `uv`. Tests there ran on Windows Python 3.12 with a
+  shim for `atomic.fsync_file`, which fails on a read-only handle on Windows.
 - **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
   scripts on Windows, not the two models. `docs/laptop-checklist.md` is the first-run test and
   has not been worked through. Expect it to find things.
@@ -46,7 +53,10 @@ Jason before building; do not assume the Serato path stays the primary one.
 ## Layout
 
 - `src/trackprep/` -- the package.
-  - `pipeline.py` runs one file through everything; `watcher.py` feeds it from `Inbox`.
+  - `pipeline.py` runs one file through everything; `watcher.py` feeds it from the intake folder.
+  - `unzip.py` -- opens a zip dropped in the intake folder.
+  - `playlist.py` -- reads a public YouTube Music playlist (names only). `status.py` -- pairs
+    playlist entries with files and says which step each song is at.
   - `titles.py`, `tags.py` -- names and ID3 tags. `atomic.py` -- the one safe save.
   - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
   - `serato.py` -- Serato cue tags and crate.
@@ -71,6 +81,8 @@ Settings and the database live in `~/.trackprep/`.
     uv run pytest -q              # full suite, about 5 minutes
     uv run pytest tests/test_tags.py -q
     uv run trackprep run          # watcher plus review page
+    uv run trackprep page         # review and status pages only, no models needed
+    uv run trackprep playlist     # read the playlist, list songs with no file yet
     uv run trackprep process <file.mp3>
     uv run trackprep rewrite-cues --all
 
@@ -93,6 +105,10 @@ Each of these was a bug or a near miss during the build.
   own cover.
 - **Works offline.** Models load from the local cache only. The online lookup is optional and
   off without a key.
+- **The playlist only adds.** Nothing in the library is ever removed or changed because of the
+  playlist, and the library may hold songs the playlist does not. The playlist check is
+  optional; a failed read keeps the last list.
+- **A zip is deleted only after everything in it is safely out.**
 - **No lock-in, no subscriptions, no service that needs the internet to play music.**
 
 ## Working with Jason

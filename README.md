@@ -39,7 +39,7 @@ They live in your Windows Music folder, under `TrackPrep`:
 
 | Folder | What it is for |
 | --- | --- |
-| `Inbox` | Drop mp3s here. The tool checks it every few seconds and waits until a file has finished copying. |
+| `Inbox` | Drop mp3s or zips here. The tool checks it every few seconds and waits until a file has finished copying. A zip is opened, its music is put here, and the zip is removed. The folder's name is the `inbox_name` setting. |
 | `Set Bucket` | Finished tracks. Point Serato at this folder. |
 | `Originals` | The untouched file you dropped in, kept in case you ever want it back. |
 | `Needs attention` | Files the tool could not finish, each with a `.txt` file beside it saying why. |
