@@ -164,6 +164,21 @@ Made with Jason in Claude Code, after the first build.
 - **R52.** `trackprep page` serves the review and status pages with no watcher and no models.
   *If wrong:* nothing; it is one more command.
 
+- **R53.** `atomic.fsync_file` falls back to an update handle when a read-only one is
+  refused, which is what Windows does. Nothing is written through either. This let the core
+  tool (unzip, pages, playlist) run on plain Windows without WSL. *If wrong:* on Linux a
+  flush that fails for a real reason is tried a second time before the error is raised.
+- **R54.** Jason settles a "not sure" pair himself on the status page: "Same song" or
+  "Different song". The answer is stored against the playlist entry with the file's name and
+  a fingerprint of its contents, so it still holds after the file is unpacked, renamed and
+  filed. *If wrong:* a track whose bytes change before processing (a zip cover written into
+  it) is found by name only, and may be asked about again after it is renamed.
+- **R55.** `trackprep unzip` opens every zip in the intake folder without the models. A zip
+  it cannot use is left in place with the reason printed, not parked. *If wrong:* nothing.
+- **R56.** On Jason's Windows PC the core install lives in `.venv` (made by `uv sync`,
+  Python 3.11) and the config in his Windows home. The models extra is not installed there.
+  *If wrong:* nothing lost; the WSL install path is unchanged.
+
 Not done yet, agreed or proposed in the same session:
 
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).
@@ -171,8 +186,12 @@ Not done yet, agreed or proposed in the same session:
 - Reading Serato cues back out of the files into a rekordbox XML at upgrade time. Until then
   Serato cue tags stay the only cue format, so the file remains the source of truth.
 - The install script still writes `Music/TrackPrep` as the root.
-- The new code has only been run on plain Windows with Python 3.12, through a test shim for
-  one file-flush call. It has not run under WSL.
+- The new code has only been run on plain Windows (Python 3.11 through `uv`). It has not run
+  under WSL. Six older tests fail on plain Windows and did before this work: four for the
+  install script (it needs Linux), one TOML test that writes a Windows path with
+  backslashes, and one loudness test with a file name Windows does not allow.
+- Processing itself (tags, moods, cues, leveling) has still never run on real tracks. It
+  needs the two models, which are not installed on this PC.
 
 ## Reviewed and left alone
 

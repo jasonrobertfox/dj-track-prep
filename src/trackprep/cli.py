@@ -23,6 +23,7 @@ from trackprep.models import Cue
 from trackprep.moods import ModelsUnavailable, MoodModel
 from trackprep.pipeline import Pipeline, ProcessResult, configure_logging
 from trackprep.playlist import PlaylistError
+from trackprep.unzip import UnzipRefused, unpack
 from trackprep.store import Store
 from trackprep.structure import get_structure_model
 from trackprep.watcher import Watcher
@@ -75,6 +76,10 @@ def _parser() -> argparse.ArgumentParser:
                                   help="process one file that is already in the intake folder")
     process.add_argument("file", help="an mp3 or zip in the intake folder")
     process.set_defaults(handler=_process)
+
+    unzip = commands.add_parser(
+        "unzip", help="open every zip in the intake folder now; needs no models")
+    unzip.set_defaults(handler=_unzip)
 
     playlist = commands.add_parser(
         "playlist", help="read the playlist and list the songs that still have no file")
@@ -241,6 +246,34 @@ def _page(settings: Settings, args: argparse.Namespace) -> int:
             stop.set()
     print("Stopped.")
     return 0
+
+
+def _unzip(settings: Settings, args: argparse.Namespace) -> int:
+    """Open every zip in the intake folder. A zip that cannot be used is left where it is
+    with the reason printed; `trackprep run` would park it in Needs attention."""
+    try:
+        zips = sorted(p for p in settings.inbox.iterdir()
+                      if p.is_file() and p.suffix.lower() == ".zip" and not p.name.startswith("."))
+    except OSError as e:
+        print(f"Cannot read the intake folder {settings.inbox}: {e}")
+        return 1
+    if not zips:
+        print(f"No zip files in {settings.inbox}.")
+        return 0
+    failed = 0
+    for path in zips:
+        try:
+            files = unpack(path, settings.inbox)
+        except UnzipRefused as e:
+            failed += 1
+            print(f"{path.name}: left alone -- {e.reason}.", flush=True)
+        except Exception as e:
+            failed += 1
+            log.exception("%s: unpacking failed", path.name)
+            print(f"{path.name}: left alone -- could not unpack it ({e}).", flush=True)
+        else:
+            print(f"{path.name}: unpacked {len(files)} files into the intake folder", flush=True)
+    return 1 if failed else 0
 
 
 def _playlist(settings: Settings, args: argparse.Namespace) -> int:

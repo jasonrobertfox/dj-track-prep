@@ -57,9 +57,17 @@ def save_atomically(path: Path, save: Callable[[Path], None]) -> None:
 
 
 def fsync_file(path: Path) -> None:
-    """Flush the file's contents to disk."""
-    with open(path, "rb") as f:
-        os.fsync(f.fileno())
+    """Flush the file's contents to disk.
+
+    Linux flushes through a read-only handle. Windows refuses that (EBADF), so there the
+    file is opened for update instead; nothing is written through either handle.
+    """
+    try:
+        with open(path, "rb") as f:
+            os.fsync(f.fileno())
+    except OSError:
+        with open(path, "rb+") as f:
+            os.fsync(f.fileno())
 
 
 def fsync_dir(folder: Path) -> None:

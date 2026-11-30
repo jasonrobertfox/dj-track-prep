@@ -646,3 +646,31 @@ def test_importing_the_command_turns_hugging_face_offline():
 def test_an_offline_setting_already_made_is_kept():
     assert _offline_vars_after_import(HF_HUB_OFFLINE="0") == ["0", "1"]
     assert _offline_vars_after_import(TRANSFORMERS_OFFLINE="0") == ["1", "0"]
+
+
+# --- unzip -------------------------------------------------------------------------
+
+def test_unzip_opens_every_zip_in_the_intake_folder(settings, capsys):
+    import zipfile
+    settings.ensure_folders()
+    for name, song in (("one.zip", "a.mp3"), ("two.zip", "b.mp3")):
+        with zipfile.ZipFile(settings.inbox / name, "w") as z:
+            z.writestr(song, b"audio")
+    assert cli.main(["unzip"]) == 0
+    assert sorted(p.name for p in settings.inbox.iterdir()) == ["a.mp3", "b.mp3"]
+    out = capsys.readouterr().out
+    assert "one.zip: unpacked 1 files" in out and "two.zip: unpacked 1 files" in out
+
+
+def test_unzip_leaves_a_bad_zip_alone_and_says_why(settings, capsys):
+    settings.ensure_folders()
+    (settings.inbox / "broken.zip").write_bytes(b"not a zip")
+    assert cli.main(["unzip"]) == 1
+    assert (settings.inbox / "broken.zip").read_bytes() == b"not a zip"
+    assert "broken.zip: left alone -- Could not open this zip file." in capsys.readouterr().out
+
+
+def test_unzip_with_nothing_to_do(settings, capsys):
+    settings.ensure_folders()
+    assert cli.main(["unzip"]) == 0
+    assert "No zip files" in capsys.readouterr().out

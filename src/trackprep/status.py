@@ -17,6 +17,7 @@ shown as "not sure" for the owner to judge. A pair whose version words differ (o
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ from pathlib import Path
 from trackprep.config import Settings
 from trackprep.playlist import song_url
 from trackprep.store import Store
-from trackprep.unzip import AUDIO_SUFFIXES, audio_names
+from trackprep.unzip import AUDIO_SUFFIXES, audio_entries, entry_sha256
 from trackprep.watcher import is_ignored
 
 STEPS = ("In intake", "Unpacked", "Processed", "Checked by you")
@@ -60,6 +61,9 @@ class File:
     step: int  # 1-4, or 0 for a problem
     problem: str | None = None
     track_id: int | None = None
+    path: Path | None = None  # the file itself, or the zip it is inside
+    arcname: str | None = None  # its name inside that zip
+    file_hash: str | None = None  # known already for a processed track
     words: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
@@ -107,12 +111,14 @@ def library_files(settings: Settings, store: Store) -> list[File]:
     for path in _listing(settings.inbox):
         suffix = path.suffix.lower()
         if suffix == ".zip":
-            files += [File(name, f"Inside {path.name}", IN_ZIP) for name in audio_names(path)]
+            files += [File(name, f"Inside {path.name}", IN_ZIP, path=path, arcname=arcname)
+                      for name, arcname in audio_entries(path)]
         elif suffix in AUDIO_SUFFIXES:
-            files.append(File(path.name, "Loose file in the intake folder", UNPACKED))
+            files.append(File(path.name, "Loose file in the intake folder", UNPACKED, path=path))
     for path in _listing(settings.needs_attention):
         if path.suffix.lower() in AUDIO_SUFFIXES:
-            files.append(File(path.name, "In Needs attention", 0, problem=_reason(path)))
+            files.append(File(path.name, "In Needs attention", 0, problem=_reason(path),
+                              path=path))
     for track in store.recent_tracks(limit=EVERY_TRACK):
         name = track["name"]
         label = " ".join(p for p in (name.artist, name.title, name.version) if p)
@@ -121,20 +127,52 @@ def library_files(settings: Settings, store: Store) -> list[File]:
         except KeyError:
             confirmed = False
         files.append(File(label, f"In Set Bucket as {track['path'].name}",
-                          CHECKED if confirmed else PROCESSED, track_id=track["id"]))
+                          CHECKED if confirmed else PROCESSED, track_id=track["id"],
+                          file_hash=track["file_hash"]))
     return files
+
+
+def settle(settings: Settings, store: Store, key: str, label: str, same: bool) -> None:
+    """Record the owner's word that playlist entry `key` and the file shown as `label` are
+    the same song, or are not. The file's contents are fingerprinted, so the answer still
+    holds after the file is unpacked, renamed and filed. Raises KeyError when there is no
+    such entry or no such file any more."""
+    if not any(item["key"] == key for item in store.playlist_items()):
+        raise KeyError(key)
+    for file in library_files(settings, store):
+        if file.label == label:
+            store.set_pair(key, label, _fingerprint(file), same)
+            return
+    raise KeyError(label)
+
+
+def _fingerprint(file: File) -> str | None:
+    """The SHA-256 the pipeline will know this file by, or None if it cannot be read."""
+    if file.file_hash is not None:
+        return file.file_hash
+    try:
+        if file.arcname is not None:
+            return entry_sha256(file.path, file.arcname)
+        digest = hashlib.sha256()
+        with open(file.path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
+    except Exception:
+        return None
 
 
 def build(settings: Settings, store: Store) -> dict:
     """Everything the status page shows."""
     items = store.playlist_items()
     files = library_files(settings, store)
-    pairs = _pair(items, files)
+    pairs = _pair(items, files, store.pairs())
     used = {id(f) for f, _ in pairs.values()}
 
     need, unsure, problems, have, left = [], [], [], [], []
     for item in items:
-        row = {"title": item["title"], "artist": item["artist"], "duration": item["duration"],
+        row = {"key": item["key"], "title": item["title"], "artist": item["artist"],
+               "duration": item["duration"],
                "url": song_url(item["video_id"], item["title"]),
                "playable": item["video_id"] is not None, "file": None, "where": None,
                "step": 0, "problem": None}
@@ -159,17 +197,43 @@ def build(settings: Settings, store: Store) -> dict:
             "read_at": store.playlist_read_at(), "configured": bool(settings.playlist)}
 
 
-def _pair(items: list[dict], files: list[File]) -> dict[str, tuple[File, float]]:
-    """Playlist entry key -> (its file, how sure). Best pairs first, each file used once."""
+def _pair(items: list[dict], files: list[File],
+          verdicts: list[dict]) -> dict[str, tuple[File, float]]:
+    """Playlist entry key -> (its file, how sure). Best pairs first, each file used once.
+
+    The owner's own answers come first: a pair they called the same song is made outright,
+    and a pair they called different is never made. An answer finds its file by name, or by
+    fingerprint once the file has been processed under a new name.
+    """
+    def is_file(verdict: dict, file: File) -> bool:
+        return (file.label == verdict["label"]
+                or (verdict["file_hash"] is not None and file.file_hash == verdict["file_hash"]))
+
+    pairs: dict[str, tuple[File, float]] = {}
+    taken: set[int] = set()
+    keys = {item["key"] for item in items}
+    for verdict in verdicts:
+        if not verdict["same"] or verdict["key"] not in keys or verdict["key"] in pairs:
+            continue
+        for n, file in enumerate(files):
+            if n not in taken and is_file(verdict, file):
+                pairs[verdict["key"]] = (file, 1.0)
+                taken.add(n)
+                break
+    refused = [v for v in verdicts if not v["same"]]
+
     scored = []
     for item in items:
+        if item["key"] in pairs:
+            continue
+        no = [v for v in refused if v["key"] == item["key"]]
         for n, file in enumerate(files):
+            if n in taken or any(is_file(v, file) for v in no):
+                continue
             s = score(item["title"], item["artist"], file.words)
             if s >= MAYBE_SCORE:
                 scored.append((s, item["key"], n))
     scored.sort(key=lambda t: (-t[0], t[1], t[2]))
-    pairs: dict[str, tuple[File, float]] = {}
-    taken: set[int] = set()
     for s, key, n in scored:
         if key in pairs or n in taken:
             continue

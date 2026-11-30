@@ -29,6 +29,7 @@
            align-items: center; white-space: nowrap; }
   button:disabled { opacity: .4; cursor: default; }
   button.copied { background: var(--on); border-color: var(--on); color: #000; }
+  button.pair.yes { border-color: var(--on); }
   .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
   .tile { background: var(--card); border-radius: 8px; padding: 8px 14px; min-width: 104px; }
   .tile b { display: block; font-size: 1.5em; font-variant-numeric: tabular-nums; }
@@ -101,7 +102,7 @@
 
 {% if v.unsure %}
 <h2>Not sure these are the same song</h2>
-<p class="hint">The names are close but not the same, often a different version. Have a listen.</p>
+<p class="hint">The names are close but not the same, often a different version. Have a listen, then say which it is. "Different song" puts it back under Still needed.</p>
 <ul>
   {%- for r in v.unsure %}
   <li class="row unsure">
@@ -111,7 +112,8 @@
       <div class="meta warn">Closest file: {{ r.file }} &middot; {{ r.where }}</div>
     </div>
     <div class="actions">
-      <button type="button" class="copy" data-link="{{ r.url }}">Copy YouTube Music link</button>
+      <button type="button" class="pair yes" data-key="{{ r.key }}" data-file="{{ r.file }}" data-same="1">Same song</button>
+      <button type="button" class="pair" data-key="{{ r.key }}" data-file="{{ r.file }}" data-same="0">Different song</button>
       <a class="btn" href="{{ r.url }}" target="_blank" rel="noopener">Open song</a>
     </div>
   </li>
@@ -184,6 +186,23 @@
   document.addEventListener("click", (e) => {
     const button = e.target.closest("button.copy");
     if (button) copy(button.dataset.link, button);
+  });
+  document.addEventListener("click", async (e) => {
+    const button = e.target.closest("button.pair");
+    if (!button) return;
+    const row = button.closest(".row");
+    row.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    try {
+      const response = await fetch("/status/pair", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: button.dataset.key, file: button.dataset.file,
+                               same: button.dataset.same === "1" }) });
+      if (response.ok) { location.reload(); return; }
+      msg.textContent = (await response.json()).detail || "Could not save that.";
+    } catch (err) {
+      msg.textContent = "Could not reach trackprep.";
+    }
+    row.querySelectorAll("button").forEach((b) => { b.disabled = false; });
   });
   const filter = document.getElementById("filter");
   if (filter) filter.addEventListener("input", () => {

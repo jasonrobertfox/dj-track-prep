@@ -17,6 +17,7 @@ Extracted files use only the entry's file name, never its folder path, so an ent
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import shutil
@@ -104,16 +105,30 @@ def unpack(zip_path: Path, inbox: Path) -> list[Path]:
     return placed
 
 
-def audio_names(zip_path: Path) -> list[str]:
-    """The file names of the audio entries in a zip, without opening any of them. Empty when
-    the zip cannot be read."""
+def audio_entries(zip_path: Path) -> list[tuple[str, str]]:
+    """(file name it would get, its name inside the zip) for each audio entry, without
+    opening any of them. Empty when the zip cannot be read."""
     try:
         with zipfile.ZipFile(zip_path) as archive:
-            return [_safe_name(i.filename) for i in archive.infolist()
+            return [(_safe_name(i.filename), i.filename) for i in archive.infolist()
                     if not i.is_dir() and not _is_junk(i.filename)
                     and _suffix(i.filename) in AUDIO_SUFFIXES]
     except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile):
         return []
+
+
+def audio_names(zip_path: Path) -> list[str]:
+    """The file names the audio entries in a zip would get."""
+    return [name for name, _ in audio_entries(zip_path)]
+
+
+def entry_sha256(zip_path: Path, arcname: str) -> str:
+    """The SHA-256 of one entry's contents: what the file's hash will be once unpacked."""
+    digest = hashlib.sha256()
+    with zipfile.ZipFile(zip_path) as archive, archive.open(arcname) as src:
+        for block in iter(lambda: src.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _extract(archive: zipfile.ZipFile, info: zipfile.ZipInfo, dest: Path) -> None:

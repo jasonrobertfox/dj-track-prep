@@ -70,6 +70,13 @@ CREATE TABLE IF NOT EXISTS playlist_items (
     first_seen TEXT NOT NULL,
     last_seen TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS playlist_pairs (
+    key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    file_hash TEXT,
+    same INTEGER NOT NULL,
+    PRIMARY KEY (key, label)
+);
 """
 
 
@@ -242,6 +249,19 @@ class Store:
         rows = self._db.execute(
             "SELECT * FROM playlist_items ORDER BY on_playlist DESC, position, title")
         return [dict(r) | {"on_playlist": bool(r["on_playlist"])} for r in rows]
+
+    @_locked
+    def set_pair(self, key: str, label: str, file_hash: str | None, same: bool) -> None:
+        """Record the owner's word on one playlist entry and one file: the same song, or not."""
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO playlist_pairs (key, label, file_hash, same)"
+                " VALUES (?, ?, ?, ?)", (key, label, file_hash, int(same)))
+
+    @_locked
+    def pairs(self) -> list[dict]:
+        rows = self._db.execute("SELECT key, label, file_hash, same FROM playlist_pairs")
+        return [dict(r) | {"same": bool(r["same"])} for r in rows]
 
     @_locked
     def playlist_read_at(self) -> str | None:

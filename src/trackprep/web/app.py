@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 TRACKS_PER_PAGE = 50
 NO_PLAYLIST = "No playlist is set in the config file."
+NO_SUCH_PAIR = "That song or file is no longer there. Reload the page."
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 _templates = Environment(loader=PackageLoader("trackprep.web", "templates"), autoescape=True)
@@ -56,6 +57,12 @@ class NewWord(BaseModel):
 
 class Rename(BaseModel):
     to: str
+
+
+class PairAnswer(BaseModel):
+    key: str  # the playlist entry
+    file: str  # the file as the status page names it
+    same: bool
 
 
 def refresh_playlist(settings: Settings, store: Store,
@@ -121,6 +128,15 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             log.warning("playlist not read: %s", e)
             return JSONResponse({"detail": str(e)}, status_code=502 if settings.playlist else 400)
         return JSONResponse({"entries": count})
+
+    @app.post("/status/pair")
+    def status_pair(answer: PairAnswer) -> JSONResponse:
+        """The owner's word on a "not sure" pair: the same song, or a different one."""
+        try:
+            status.settle(settings, store, answer.key, answer.file, answer.same)
+        except KeyError:
+            return JSONResponse({"detail": NO_SUCH_PAIR}, status_code=404)
+        return JSONResponse({"ok": True})
 
     @app.post("/tracks/{track_id}/words/{word:path}", response_class=HTMLResponse)
     def toggle_word(track_id: int, word: str, background: BackgroundTasks) -> str:

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "trackprep-pages",
+      "runtimeExecutable": ".venv/Scripts/trackprep.exe",
+      "runtimeArgs": ["page"],
+      "port": 8765
+    }
+  ]
+}

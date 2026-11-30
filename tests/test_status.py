@@ -230,3 +230,77 @@ def test_a_failed_refresh_keeps_the_saved_list(settings, store):
 def test_the_review_page_links_to_the_status_page(settings, store):
     with _client(settings, store, lambda link: []) as c:
         assert 'href="/status"' in c.get("/").text
+
+
+# --- the owner settles a "not sure" pair ----------------------------------------
+
+@pytest.fixture
+def unsure_pair(view, settings):
+    """A playlist entry and a loose file whose names are close but not the same."""
+    _put(settings.inbox, "California Dreamin (Extended Mix).mp3", b"the audio bytes")
+    v = view([Entry("cd", "California Dreamin (Calvo Remix)", "Freischwimmer", "5:19")])
+    assert _titles(v["unsure"]) == ["California Dreamin (Calvo Remix)"]
+    return v["unsure"][0]
+
+
+def test_same_song_makes_it_a_have(unsure_pair, settings, store):
+    status.settle(settings, store, unsure_pair["key"], unsure_pair["file"], same=True)
+    v = status.build(settings, store)
+    assert _titles(v["have"]) == ["California Dreamin (Calvo Remix)"]
+    assert v["unsure"] == [] and v["need"] == [] and v["extra"] == []
+
+
+def test_different_song_makes_it_needed_and_frees_the_file(unsure_pair, settings, store):
+    status.settle(settings, store, unsure_pair["key"], unsure_pair["file"], same=False)
+    v = status.build(settings, store)
+    assert _titles(v["need"]) == ["California Dreamin (Calvo Remix)"]
+    assert v["unsure"] == [] and v["have"] == []
+    assert [r["file"] for r in v["extra"]] == ["California Dreamin (Extended Mix).mp3"]
+
+
+def test_the_answer_follows_the_file_once_it_is_processed_under_a_new_name(
+        unsure_pair, settings, store, sample_analysis):
+    import hashlib
+
+    from trackprep.models import TrackName
+    status.settle(settings, store, unsure_pair["key"], unsure_pair["file"], same=True)
+    loose = settings.inbox / "California Dreamin (Extended Mix).mp3"
+    file_hash = hashlib.sha256(loose.read_bytes()).hexdigest()
+    loose.unlink()  # the pipeline filed it under its cleaned name
+    store.add_track(file_hash, settings.set_bucket / "Freischwimmer - Dreamin.mp3",
+                    TrackName("Freischwimmer", "Dreamin", None), sample_analysis)
+    v = status.build(settings, store)
+    assert _titles(v["have"]) == ["California Dreamin (Calvo Remix)"]
+    assert v["have"][0]["step"] == status.PROCESSED
+
+
+def test_an_answer_about_a_song_inside_a_zip_uses_the_songs_own_bytes(view, settings, store):
+    import hashlib
+    settings.inbox.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(settings.inbox / "pack.zip", "w") as z:
+        z.writestr("California Dreamin (Extended Mix).mp3", b"zipped audio")
+    v = view([Entry("cd", "California Dreamin (Calvo Remix)", "Freischwimmer", "5:19")])
+    row = v["unsure"][0]
+    status.settle(settings, store, row["key"], row["file"], same=True)
+    (pair,) = store.pairs()
+    assert pair["file_hash"] == hashlib.sha256(b"zipped audio").hexdigest() and pair["same"]
+
+
+def test_settling_something_that_is_not_there_is_an_error(unsure_pair, settings, store):
+    with pytest.raises(KeyError):
+        status.settle(settings, store, "nope", unsure_pair["file"], same=True)
+    with pytest.raises(KeyError):
+        status.settle(settings, store, unsure_pair["key"], "no such file.mp3", same=True)
+    assert store.pairs() == []
+
+
+def test_the_page_offers_both_answers_and_saves_one(unsure_pair, settings, store):
+    with _client(settings, store, lambda link: []) as c:
+        html = c.get("/status").text
+        assert "Same song" in html and "Different song" in html
+        r = c.post("/status/pair", json={"key": unsure_pair["key"], "file": unsure_pair["file"],
+                                         "same": True})
+        assert r.status_code == 200
+        assert "Not sure these are the same song" not in c.get("/status").text
+        gone = c.post("/status/pair", json={"key": "nope", "file": "x.mp3", "same": True})
+        assert gone.status_code == 404

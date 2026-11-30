@@ -22,8 +22,11 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   Music, and a song status page at `/status`. See R46-R52 in `docs/decisions.md`.
 - Jason's music lives in `My Drive/DJ Music` under his Windows home (`intake`, `Set Bucket`,
   `Originals`, `Needs attention`). All music starts in `intake`.
-- His development machine has no WSL and no `uv`. Tests there ran on Windows Python 3.12 with a
-  shim for `atomic.fsync_file`, which fails on a read-only handle on Windows.
+- His PC has no WSL. The core install runs on plain Windows from `.venv` (`py -3.12 -m uv sync`;
+  `uv` is not on the PATH), with the config in his Windows home. Run things as
+  `.venv/Scripts/trackprep ...` and `.venv/Scripts/python -m pytest`. Six older tests fail
+  there because they need Linux; see the end of the 2026-11-30 section of `docs/decisions.md`.
+  The models extra is not installed, so `run` and `process` cannot start there yet.
 - **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
   scripts on Windows, not the two models. `docs/laptop-checklist.md` is the first-run test and
   has not been worked through. Expect it to find things.
@@ -83,6 +86,7 @@ Settings and the database live in `~/.trackprep/`.
     uv run trackprep run          # watcher plus review page
     uv run trackprep page         # review and status pages only, no models needed
     uv run trackprep playlist     # read the playlist, list songs with no file yet
+    uv run trackprep unzip        # open every zip in the intake folder, no models needed
     uv run trackprep process <file.mp3>
     uv run trackprep rewrite-cues --all
 
