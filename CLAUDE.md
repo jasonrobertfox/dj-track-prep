@@ -1,0 +1,103 @@
+# trackprep
+
+A personal tool for Jason Fox. It takes an mp3 dropped into a folder and makes it ready for DJ
+software: clean `Artist - Title (Version).mp3` name, mood words in the genre field, an energy
+score, a cover image, leveled volume, and cue points at section changes. It files the track in
+a `Set Bucket` folder and shows it on a local review page where he taps to correct it.
+
+It was built in one long session by a coordinator with Opus implementers and reviewers, task
+by task with a review after each. Development continues here in Claude Code.
+
+## Hard rule
+
+**The tool starts from an mp3 already on disk. No code downloads, converts, or fetches audio
+from any streaming service or converter site.** This was settled at the start and is not to be
+reopened by adding a downloader, a ripper, or a hook into a converter website.
+
+## Where things stand
+
+- `main` is the finished first build. 912 tests pass, 2 are skipped (they need the real models).
+- **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
+  scripts on Windows, not the two models. `docs/laptop-checklist.md` is the first-run test and
+  has not been worked through. Expect it to find things.
+- Read `docs/decisions.md` before changing behaviour. It lists every judgment call made during
+  the build, what each costs if wrong, what was reviewed and left alone, and what was never
+  tested.
+
+## Open design question: the upgrade target changed
+
+The build assumed the later upgrade was a Serato controller (written as "DDJ-SX3" in the
+design doc and plan), so cues are written as Serato tags, eight per track.
+
+Jason has since said the upgrade he means is the **XDJ-RX3**, a standalone unit, and that he
+wants to stop DJing from a laptop. That changes the picture:
+
+- Standalone, the XDJ-RX3 plays from a USB drive prepared by rekordbox (Export mode). It does
+  not read Serato's cue tags from the files.
+- Connected to a computer, it also works as a controller for rekordbox or Serato DJ Pro, so the
+  current Serato tags would still work in that mode only.
+- The tool writes nothing rekordbox can use for cues today. Titles, genre (mood words),
+  comment (energy), key, cover art and leveled audio are ordinary tags and carry over as they are.
+
+So the main piece of future work is getting cues and structure into rekordbox, most likely by
+writing a rekordbox XML file it can import. This has not been designed. Talk it through with
+Jason before building; do not assume the Serato path stays the primary one.
+
+## Layout
+
+- `src/trackprep/` -- the package.
+  - `pipeline.py` runs one file through everything; `watcher.py` feeds it from `Inbox`.
+  - `titles.py`, `tags.py` -- names and ID3 tags. `atomic.py` -- the one safe save.
+  - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
+  - `serato.py` -- Serato cue tags and crate.
+  - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
+  - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.
+  - `artwork.py`, `lookup.py` -- cover image; optional online lookup.
+  - `store.py`, `config.py`, `models.py`, `cli.py`.
+  - `web/` -- the review page (FastAPI, server-rendered, port 8765).
+- `tests/` -- one file per module.
+- `scripts/install_wsl.sh`, `scripts/register_startup.ps1` -- install on the Windows laptop.
+- `scripts/check/` -- helpers the laptop checklist uses.
+- `docs/superpowers/specs/` and `plans/` -- the original design and build plan. Historical;
+  where they disagree with the code or with `docs/decisions.md`, those win.
+
+## Running it
+
+It targets Python 3.11 under WSL2 Ubuntu 24.04 on a Windows laptop, and reads and writes the
+Windows Music folder (`TrackPrep/Inbox`, `Set Bucket`, `Originals`, `Needs attention`).
+Settings and the database live in `~/.trackprep/`.
+
+    uv sync                       # core install; add --extra models for the real models
+    uv run pytest -q              # full suite, about 5 minutes
+    uv run pytest tests/test_tags.py -q
+    uv run trackprep run          # watcher plus review page
+    uv run trackprep process <file.mp3>
+    uv run trackprep rewrite-cues --all
+
+`ffmpeg` must be on the PATH (leveling and several tests use it). Check a test run's exit
+status directly; do not pipe pytest through `tail` or `head`.
+
+## Things that must stay true
+
+Each of these was a bug or a near miss during the build.
+
+- **Never damage a music file.** Every write to an existing music file goes through
+  `atomic.save_atomically`. New files reach their folder under a hidden temporary name and take
+  the real name in one step.
+- **Leveling keeps a change only if every check passes**, and only ever touches the pipeline's
+  private working copy. A refusal leaves the track at its own level; it never fails the track.
+- **Never overwrite a cue that exists.** Auto cues fill empty pads only. `rewrite-cues` needs
+  `--replace` to do otherwise.
+- **Never replace artwork the tool did not make**, and never revert edits made in the DJ
+  software. Review-page corrections write only mood words, the energy comment and the tool's
+  own cover.
+- **Works offline.** Models load from the local cache only. The online lookup is optional and
+  off without a key.
+- **No lock-in, no subscriptions, no service that needs the internet to play music.**
+
+## Working with Jason
+
+- Plain, direct, short. No em dashes; use `--`.
+- Give options and a recommendation; he makes the call.
+- His mood words: dirty, filthy, chill, cool down, exotic, erotic, fresh. He thinks about music
+  by mood and energy, not genre names.
