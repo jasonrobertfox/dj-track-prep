@@ -674,3 +674,13 @@ def test_unzip_with_nothing_to_do(settings, capsys):
     settings.ensure_folders()
     assert cli.main(["unzip"]) == 0
     assert "No zip files" in capsys.readouterr().out
+
+
+def test_a_name_the_console_cannot_show_does_not_stop_the_tool(monkeypatch):
+    import io
+    import sys
+    narrow = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", narrow)
+    cli._print_anything()
+    print("THEN・❥・ Sweet Dreams", flush=True)  # would raise UnicodeEncodeError
+    assert narrow.buffer.getvalue().startswith(b"THEN???")

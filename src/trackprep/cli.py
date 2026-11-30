@@ -11,6 +11,7 @@ os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 import argparse  # noqa: E402 -- the two settings above must come first
 import logging
+import sys
 import threading
 from pathlib import Path
 
@@ -55,9 +56,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 1
+    _print_anything()
     settings = load_settings()
     configure_logging(settings)
     return args.handler(settings, args)
+
+
+def _print_anything() -> None:
+    """Never let a track name the console cannot show stop the tool. A Windows console (or
+    a log file it is redirected to) often cannot encode every character in a song title;
+    such characters are printed as `?` instead of raising."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
 
 
 def _parser() -> argparse.ArgumentParser:
