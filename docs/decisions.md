@@ -256,6 +256,28 @@ Made with Jason in Claude Code, after the first build.
   150) pulls a track down. It is a first guess, and Jason nudges it.
 - **R74.** `reguess` also re-scores energy for tracks Jason has not checked, at the level
   the track was mastered at (leveling's change is added back). *If wrong:* nothing lost.
+- **R75.** Cues run in time order and are named for what the section is. Jason loaded the
+  first batch in Serato and said the cues made no sense. The fixed jobs per pad (2 Drop,
+  3 Break, 4 Outro, 5 Build, 6 Drop 2, 7 Break 2, 8 End) put pad 5 before pad 2 on the
+  waveform, called the first chorus of a pop song a "Drop", called a final chorus "Outro",
+  put "Break" on verses by the energy fallback, and spent a pad on the last bar. Now: pad 1
+  is Start; consecutive sections with the same label are one cue; names are Verse, Chorus,
+  Break (break and bridge), Inst, Solo, Intro, Outro, numbered on repeat; one color per
+  kind. With more sections than pads, the last section (the way out) is kept first, then
+  the first of each kind, then the second of each, in the order chorus, break, verse, inst,
+  solo, intro, outro. No cue within four bars of another or of the end. The energy curve is
+  only used when the model gave no sections ("Energy up", "Energy down"). *If wrong:* cues
+  land on the wrong sections; `rewrite-cues --repick --replace` redoes them. *Costs:* on a
+  4-pad controller (the SB2) the pads reach only the first four cues in time, so the outro
+  is usually on screen only. The old layout kept the four most useful on pads 1 to 4. Jason
+  has been told; a "best four first, rest after" layout is the alternative. A number can
+  appear without its first (Chorus 2 with no Chorus) when the first one is where Start is.
+- **R76.** A track whose first beat is more than 4 seconds in gets Start at 0:00 and a
+  "Beat in" cue on the first bar. Before, Start sat on the first downbeat the model found,
+  which was 18 seconds in on one track and 54 on another. 18 of 130 tracks have one.
+- **R77.** `rewrite-cues --repick` chooses the cues again from the saved analysis and, with
+  `--yes`, saves them. It was run with `--replace` on all 130 tracks on 2026-11-30, after
+  checking that every file still held exactly the cues the tool had saved (none set by hand).
 
 Not done yet, agreed or proposed in the same session:
 

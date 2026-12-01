@@ -58,6 +58,21 @@ def test_rewrite_cues_restores_all_eight(settings, processed_track, capsys):
     _no_em_dash(out)
 
 
+def test_rewrite_cues_repick_chooses_again_and_replaces(settings, processed_track, store,
+                                                        monkeypatch, capsys):
+    from trackprep.models import Cue
+    track_id, path = processed_track
+    before = read_cues(path)
+    fresh = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Chorus", "#CC0000")]
+    monkeypatch.setattr(cli, "pick_cues", lambda analysis: fresh)
+
+    assert cli.main(["rewrite-cues", str(path), "--repick", "--replace"]) == 1  # no --yes
+    assert read_cues(path) == before and store.get_cues(track_id) == before
+
+    assert cli.main(["rewrite-cues", str(path), "--repick", "--replace", "--yes"]) == 0
+    assert read_cues(path) == fresh and store.get_cues(track_id) == fresh
+
+
 def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed_track, capsys):
     track_id, path = processed_track
     cues = read_cues(path)

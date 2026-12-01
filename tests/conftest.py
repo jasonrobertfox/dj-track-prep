@@ -366,7 +366,10 @@ def processed_track(make_pipeline, settings, make_mp3, fake_structure, labelled_
     settings.level_audio = False
     fake_structure.beats = list(labelled_analysis.beats)
     fake_structure.downbeats = list(labelled_analysis.downbeats)
-    fake_structure.sections = list(labelled_analysis.sections)
+    # Eight sections of 28 s (14 bars), each a different cue: one for every pad.
+    labels = ["intro", "verse", "chorus", "break", "chorus", "bridge", "verse", "outro"]
+    fake_structure.sections = [Section(i * 28.0, (i + 1) * 28.0, label)
+                               for i, label in enumerate(labels)]
     src = make_mp3(seconds=labelled_analysis.duration, name="a - b.mp3")
     inbox_file = Path(shutil.move(src, settings.inbox / src.name))
     result = make_pipeline().process(inbox_file)

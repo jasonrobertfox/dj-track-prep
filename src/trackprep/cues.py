@@ -1,107 +1,138 @@
 """Pick up to eight cue points from a track analysis.
 
-Pads 1 to 4 are what a 4-pad controller shows. Pads 5 to 8 are only seen on a bigger
-controller, so they are decided after pads 1 to 4 and can never move or remove them.
+The cues run in time order: pad 1 is the earliest and each later pad is further into the
+track. Each is named for what the section is (Verse, Chorus, Break, ...), and a repeat is
+numbered (Chorus 2). The first version gave each pad a fixed job (2 Drop, 3 Break, 4 Outro,
+5 Build, ...), which put the pads out of time order and named sections for things they
+were not; see R75 in docs/decisions.md.
 """
 from __future__ import annotations
 
-import math
-
 from trackprep.models import Analysis, Cue, Section
 
-MIN_DURATION = 30.0  # seconds; shorter tracks get pads 1 and 8 only
-MAX_DURATION = 15 * 60.0  # seconds; longer tracks get pads 1 and 8 only
+MIN_DURATION = 30.0  # seconds; shorter tracks get the start cue only
+MAX_DURATION = 15 * 60.0  # seconds; longer tracks get the start cue only
 MIN_SECTIONS = 2
 MIN_ENERGY_CHANGE_DB = 3.0
 SNAP_TO_DOWNBEAT_BEATS = 2
 MIN_GAP_BARS = 4
 BEATS_PER_BAR = 4
+MAX_CUES = 8
+# A first beat later than this means the track opens without one: the start cue goes to the
+# top of the file and the first bar gets a cue of its own.
+LATE_FIRST_BEAT = 4.0  # seconds
 
-PADS: dict[int, tuple[str, str]] = {
-    1: ("Start", "#CCCCCC"),
-    2: ("Drop", "#CC0000"),
-    3: ("Break", "#0000CC"),
-    4: ("Outro", "#00CC00"),
-    5: ("Build", "#CCCC00"),
-    6: ("Drop 2", "#CC8800"),
-    7: ("Break 2", "#00CCCC"),
-    8: ("End", "#8800CC"),
+START, BEAT_IN = "Start", "Beat in"
+ENERGY_UP, ENERGY_DOWN = "Energy up", "Energy down"
+
+# Section label from the structure model -> the kind of cue it becomes.
+KINDS: dict[str, str] = {
+    "intro": "Intro", "verse": "Verse", "chorus": "Chorus", "break": "Break",
+    "bridge": "Break", "inst": "Inst", "solo": "Solo", "outro": "Outro",
 }
-
-_DROP_LABELS = ("chorus",)
-_BREAK_LABELS = ("break", "bridge")
+COLORS: dict[str, str] = {
+    START: "#CCCCCC", BEAT_IN: "#8800CC", "Intro": "#CCCCCC", "Verse": "#0000CC",
+    "Chorus": "#CC0000", "Break": "#00CCCC", "Inst": "#CC8800", "Solo": "#CCCC00",
+    "Outro": "#00CC00", ENERGY_UP: "#CC0000", ENERGY_DOWN: "#00CCCC",
+}
+# When a track has more sections than pads, the first of each kind is kept before the
+# second of any, and within a round the kinds are taken in this order.
+_PRIORITY = ("Chorus", "Break", "Verse", "Inst", "Solo", "Intro", "Outro")
 
 
 def pick_cues(a: Analysis) -> list[Cue]:
-    """Choose cue points for `a`, sorted by pad, at most one per pad."""
-    grid = a.downbeats or a.beats
-    kept: dict[int, float] = {1: grid[0] if grid else 0.0}
-    if grid:
-        kept[8] = grid[-1]
+    """Choose cue points for `a`: in time order, pad 1 first, at most eight."""
+    start, beat_in = _start(a)
+    kept: list[tuple[float, str, str]] = [(start, START, START)]  # (seconds, name, kind)
 
     if a.bpm <= 0:  # no tempo: no bar lengths to space or snap cues with
         return _to_cues(kept)
-    if a.duration < MIN_DURATION or a.duration > MAX_DURATION or len(a.sections) < MIN_SECTIONS:
+    if a.duration < MIN_DURATION or a.duration > MAX_DURATION:
         return _to_cues(kept)
 
-    sections = sorted(a.sections, key=lambda s: s.start)
-    curve = sorted(a.energy_curve)
     min_gap = MIN_GAP_BARS * BEATS_PER_BAR * 60.0 / a.bpm
-    spots: dict[int, float] = {}  # unsnapped spot each kept pad was chosen from
 
-    def keep(pad: int, spot: float | None) -> None:
-        if spot is None:
+    def keep(spot: float, name: str, kind: str) -> None:
+        if len(kept) >= MAX_CUES:
             return
         seconds = _snap(spot, a)
-        if any(abs(seconds - other) < min_gap for other in kept.values()):
+        if seconds > a.duration - min_gap:  # too near the end to mix from
             return
-        kept[pad] = seconds
-        spots[pad] = spot
+        if any(abs(seconds - other) < min_gap for other, _, _ in kept):
+            return
+        kept.append((seconds, name, kind))
 
-    # Pad 2: first chorus, else the biggest energy rise.
-    chorus = _first(sections, _DROP_LABELS, after=-math.inf)
-    rise_block = None
-    if chorus is not None:
-        keep(2, chorus.start)
-    else:
-        rise_block = _biggest_change(curve, rising=True, after=-math.inf)
-        keep(2, curve[rise_block][0] if rise_block is not None else None)
+    if beat_in is not None:
+        keep(beat_in, BEAT_IN, BEAT_IN)
 
-    # Pad 3: first break or bridge after pad 2, else the biggest energy fall after it.
-    if 2 in kept:
-        brk = _first(sections, _BREAK_LABELS, after=spots[2])
-        if brk is not None:
-            keep(3, brk.start)
-        else:
-            fall_block = _biggest_change(curve, rising=False, after=spots[2])
-            keep(3, curve[fall_block][0] if fall_block is not None else None)
+    if len(a.sections) < MIN_SECTIONS:
+        _keep_energy_changes(a, keep)
+        return _to_cues(kept)
 
-    # Pad 4: outro, else the start of the last section.
-    outro = _first(sections, ("outro",), after=-math.inf)
-    keep(4, outro.start if outro is not None else sections[-1].start)
-
-    # Pad 5: the section just before pad 2, or the energy block before the rise.
-    if 2 in kept:
-        if chorus is not None:
-            before = next((s for s in sections if math.isclose(s.end, chorus.start, abs_tol=1e-6)), None)
-            keep(5, before.start if before is not None else None)
-        else:
-            keep(5, curve[rise_block - 1][0])
-
-    # Pad 6: next chorus after pad 3. Pad 7: next break or bridge after pad 6.
-    if 3 in kept:
-        drop2 = _first(sections, _DROP_LABELS, after=spots[3])
-        keep(6, drop2.start if drop2 is not None else None)
-    if 6 in kept:
-        break2 = _first(sections, _BREAK_LABELS, after=spots[6])
-        keep(7, break2.start if break2 is not None else None)
-
+    groups = _groups(a.sections)[1:]  # the first group is where the start cue already is
+    if groups:
+        keep(*groups[-1])  # the place to mix out from: the outro, or whatever comes last
+    rounds: dict[str, list[tuple[float, str, str]]] = {}
+    for group in groups[:-1]:
+        rounds.setdefault(group[2], []).append(group)
+    for n in range(max((len(g) for g in rounds.values()), default=0)):
+        for kind in _PRIORITY:
+            if n < len(rounds.get(kind, ())):
+                keep(*rounds[kind][n])
     return _to_cues(kept)
 
 
-def _first(sections: list[Section], labels: tuple[str, ...], after: float) -> Section | None:
-    """The first section with one of `labels` that starts after `after` seconds."""
-    return next((s for s in sections if s.label in labels and s.start > after), None)
+def _start(a: Analysis) -> tuple[float, float | None]:
+    """Where the start cue goes, and where the beat comes in if that is later.
+
+    Normally the start cue is the first bar. When the first beat is more than a few seconds
+    in (a beatless opening), the start cue goes to the top of the file instead and the
+    first bar is returned as the second value.
+    """
+    firsts = a.beats[:1] + a.downbeats[:1]
+    if not firsts:
+        return 0.0, None
+    first_beat = min(firsts)
+    first_bar = first_beat
+    if a.downbeats and a.bpm > 0 and a.downbeats[0] - first_beat <= BEATS_PER_BAR * 60.0 / a.bpm:
+        first_bar = a.downbeats[0]
+    if first_beat > LATE_FIRST_BEAT:
+        return 0.0, first_bar
+    return first_bar, None
+
+
+def _groups(sections: list[Section]) -> list[tuple[float, str, str]]:
+    """(start, name, kind) for each run of same-kind sections, in time order.
+
+    The model splits a long chorus into several "chorus" sections; a run is one cue. A
+    repeat of a kind is numbered: Chorus, Chorus 2, Chorus 3.
+    """
+    groups: list[tuple[float, str, str]] = []
+    seen: dict[str, int] = {}
+    last_kind = None
+    for section in sorted(sections, key=lambda s: s.start):
+        kind = KINDS.get(section.label)
+        if kind is None or kind == last_kind:
+            last_kind = kind if kind is not None else last_kind
+            continue
+        seen[kind] = seen.get(kind, 0) + 1
+        name = kind if seen[kind] == 1 else f"{kind} {seen[kind]}"
+        groups.append((section.start, name, kind))
+        last_kind = kind
+    return groups
+
+
+def _keep_energy_changes(a: Analysis, keep) -> None:
+    """With no sections to go on: a cue at the biggest rise in level, and one at the
+    biggest fall after it."""
+    curve = sorted(a.energy_curve)
+    rise = _biggest_change(curve, rising=True, after=float("-inf"))
+    if rise is None:
+        return
+    keep(curve[rise][0], ENERGY_UP, ENERGY_UP)
+    fall = _biggest_change(curve, rising=False, after=curve[rise][0])
+    if fall is not None:
+        keep(curve[fall][0], ENERGY_DOWN, ENERGY_DOWN)
 
 
 def _biggest_change(curve: list[tuple[float, float]], rising: bool, after: float) -> int | None:
@@ -133,5 +164,6 @@ def _snap(spot: float, a: Analysis) -> float:
     return min(grid, key=lambda b: abs(b - spot))
 
 
-def _to_cues(kept: dict[int, float]) -> list[Cue]:
-    return [Cue(pad, kept[pad], *PADS[pad]) for pad in sorted(kept)]
+def _to_cues(kept: list[tuple[float, str, str]]) -> list[Cue]:
+    return [Cue(pad, seconds, name, COLORS[kind])
+            for pad, (seconds, name, kind) in enumerate(sorted(kept), start=1)]

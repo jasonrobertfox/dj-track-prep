@@ -23,6 +23,7 @@ from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
+from trackprep.cues import pick_cues
 from trackprep.energy import energy_score
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS
 from trackprep.loudness import STEP_DB
@@ -123,6 +124,9 @@ def _parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--replace", action="store_true",
                          help="replace every cue in the file with trackprep's saved ones, "
                               "including cues you set by hand (they are lost)")
+    rewrite.add_argument("--repick", action="store_true",
+                         help="choose the cues again from each track's saved analysis first "
+                              "(for after the way cues are chosen has changed)")
     rewrite.add_argument("--yes", action="store_true",
                          help="really do it; without this, only say what would be done")
     rewrite.set_defaults(handler=_rewrite_cues)
@@ -469,7 +473,8 @@ def _report(path: Path, result: ProcessResult) -> None:
 
 def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
     """Put the saved cues back. By default only pads with no cue now are filled; a pad that
-    has a cue, whoever set it, keeps it. --replace swaps every cue for the saved ones."""
+    has a cue, whoever set it, keeps it. --replace swaps every cue for the saved ones.
+    --repick chooses the cues again from the saved analysis and, with --yes, saves them."""
     with Store(settings.db_path, settings.mood_prompts) as store:
         tracks = list(reversed(store.recent_tracks(limit=EVERY_TRACK)))  # oldest first
         if not args.all:
@@ -480,13 +485,16 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 return 1
         plan: list[tuple[Path, list[Cue]]] = []
         for track in tracks:
-            path, cues = track["path"], store.get_cues(track["id"])
+            path = track["path"]
+            cues = pick_cues(track["analysis"]) if args.repick else store.get_cues(track["id"])
             if not cues:
                 print(f"{path.name}: no saved cues, skipped")
             elif not path.is_file():
                 print(f"{path.name}: file no longer exists at {path}, skipped")
             elif _plan_one(path, cues, args.replace):
                 plan.append((path, cues))
+                if args.repick and args.yes:
+                    store.save_cues(track["id"], cues)
 
     if not args.yes:
         if not plan:

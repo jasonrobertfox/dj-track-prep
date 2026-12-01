@@ -39,8 +39,12 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
-- **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
-  scripts on Windows, not the two models. `docs/laptop-checklist.md` is the first-run test and
+- Cues run in time order, pad 1 first, named for the section (Verse, Chorus 2, Outro), up to
+  eight. See R75-R77. Jason's controller is a 4-pad DDJ-SB2. On the laptop, Google Drive
+  showed the library as read only in Serato (likely streamed files, not confirmed).
+- **Almost nothing has run on real hardware.** Jason loaded the first batch in Serato on
+  his laptop once (2026-11-30) and found the cues confusing (since reworked, not re-checked).
+  Not on the controller, not the install scripts on Windows. `docs/laptop-checklist.md` is the first-run test and
   has not been worked through. Expect it to find things.
 - Read `docs/decisions.md` before changing behaviour. It lists every judgment call made during
   the build, what each costs if wrong, what was reviewed and left alone, and what was never
