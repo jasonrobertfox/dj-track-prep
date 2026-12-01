@@ -715,12 +715,48 @@ Made with Jason in Claude Code, after the first build.
   *Left as it is:* until the worker reaches a track, its row can show two chips with the
   same word (a stored "Breakdown" and a stored "Bridge" both read Breakdown). It clears
   itself as the tracks are re-picked.
-  Rolled out by the background worker with the page up (R97).
+  Rolled out by the background worker with the page up (R97): 129 of 129 tracks, every
+  file's hot cues equal to its record, 22 of 22 hand-placed cues at his exact time.
+- **R107.** The start marker is also kept in the file, as a plain text tag. Jason,
+  2026-12-01: "Start should definitely be a setable cue stored somewhere", then "yeah save
+  start with the file so we can always add it back". The frame is `TXXX:TRACKPREP_START`,
+  seconds from the top of the file as text ("12.345"). No DJ software reads it; it is
+  there so the start travels with the file and can be put back on a pad or written out as
+  a rekordbox memory cue later (`tags.read_start`). It is written by the pipeline with the
+  other tags, by `serato.write_cues` in the same save as the hot cues, by the worker on
+  every track it visits, and when Jason drags the Start on the page. Every one of these is
+  an atomic save that changes that frame only; writing a value the file already holds
+  writes nothing. Moving the Start is allowed even on a file whose hot cues were changed
+  in the DJ software: the tag is the tool's own and those cues are not touched. A file
+  the worker leaves alone for that reason does not get the tag from the worker.
+  Checked before rollout on copies of 22 real tracks: audio bytes, hot cues and every
+  other frame identical before and after. To reach the tracks already processed,
+  `MODEL_VERSION` went to 3 with the picks unchanged, so the worker visits each once.
+  A file that comes in already carrying the tag keeps that start, marked as placed by
+  hand, the way a file that comes in with hot cues keeps them: so a track taken out and
+  dropped in again, or brought to another computer, gets his start back.
+  Reviewed before rollout by two reviewers with a skeptic on each finding: five findings,
+  all low, all fixed. (1) The pipeline overwrote a start the incoming file carried; see
+  above. (2) A file open elsewhere when the worker reached it (Windows will not swap it)
+  was passed over until the next restart; it is now tried again after five minutes.
+  (3) `rewrite-cues` without `--replace` put hot cues back but not the start tag; it does
+  both now. (4) A Start move whose record could not be saved left the tag ahead of the
+  record; the tag is put back. (5) `atomic.save_atomically`, on a failed save beside a
+  read-only file, left its whole working copy behind, because Windows will not delete a
+  read-only file; the cleanup clears the flag first. That one was there before and only
+  became easier to reach.
+  *Known and left:* while a track is open elsewhere, dragging its Start is refused with
+  the same "may be open in your DJ software" message a hot cue gets. A file the worker
+  leaves alone, because its hot cues were changed in the DJ software, gets the tag only
+  when Jason moves its Start.
+  *If wrong:* a tag nothing reads costs a few bytes; the record stays the working copy.
 
 Not done yet, agreed or proposed in the same session:
 
-- Synced lyrics in the deck, and saved loops written for Serato (asked 2026-12-01; options
-  put to Jason, not answered). Notes for whoever builds them: `serato_tools` already has
+- Synced lyrics in the deck, and saved loops written for Serato (asked 2026-12-01). Jason
+  runs Serato DJ Lite, which cannot use saved loops, and wants them saved anyway for when
+  hardware unlocks Pro ("we can still save them cause future hardware unlock gets us
+  pro"). Which loops, and where, is not decided; lyrics not answered. Notes for whoever builds them: `serato_tools` already has
   `TrackCuesV2.LoopEntry` (index, start, end, color, locked, name) and `serato.py` already
   keeps existing loops, so writing loops needs no new dependency; saved loops are a Serato
   DJ Pro feature (eight a track) and Pro's sampler can play a slot from a track's cue or

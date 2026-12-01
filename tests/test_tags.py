@@ -861,3 +861,96 @@ def test_write_moods_leaves_replaygain_unchanged(make_mp3):
     p = _with_replaygain(make_mp3)
     write_moods(p, ["fresh"], 8)
     assert _rg(p) == _RG
+
+
+# --- the start marker, kept with the file (R107) -------------------------------------------
+
+def _audio(path):
+    """The file's bytes after its ID3 tag: the music itself."""
+    data = Path(path).read_bytes()
+    try:
+        return data[ID3(path).size:]
+    except mutagen.id3.ID3NoHeaderError:
+        return data
+
+
+def test_the_start_marker_round_trips_and_only_its_frame_changes(make_mp3):
+    p = make_mp3(seconds=20)
+    tags = ID3(p)
+    tags.add(TIT2(encoding=3, text=["Keep me"]))
+    tags.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers2", data=b"\x01\x01abc"))
+    tags.save(p)
+    audio = _audio(p)
+    assert tags_module.read_start(p) is None
+    assert tags_module.write_start(p, 12.3456) is True
+    assert tags_module.read_start(p) == 12.346
+    after = ID3(p)
+    assert str(after["TIT2"]) == "Keep me" and after["GEOB:Serato Markers2"].data == b"\x01\x01abc"
+    assert after["TXXX:TRACKPREP_START"].text == ["12.346"]
+    assert _audio(p) == audio  # never the music
+
+
+def test_writing_the_same_start_again_does_not_touch_the_file(make_mp3):
+    p = make_mp3(seconds=20)
+    assert tags_module.write_start(p, 4.0) is True
+    before = p.read_bytes(), p.stat().st_mtime_ns
+    assert tags_module.write_start(p, 4.0) is False and tags_module.write_start(p, 4.0004) is False
+    assert (p.read_bytes(), p.stat().st_mtime_ns) == before
+    assert tags_module.write_start(p, 4.5) is True and tags_module.read_start(p) == 4.5
+
+
+def test_the_start_marker_keeps_an_older_tag_at_its_own_version(make_mp3):
+    p = make_mp3(seconds=20)
+    tags = ID3(p)
+    tags.add(TIT2(encoding=3, text=["Old tag"]))
+    tags.save(p, v2_version=3)
+    tags_module.write_start(p, 2.0)
+    assert ID3(p, translate=False).version[:2] == (2, 3)
+    assert tags_module.read_start(p) == 2.0 and str(ID3(p)["TIT2"]) == "Old tag"
+
+
+def test_a_file_with_no_tag_can_take_the_start_marker(make_mp3):
+    p = make_mp3(seconds=20)
+    ID3(p).delete(p)
+    assert tags_module.read_start(p) is None
+    assert tags_module.write_start(p, 0.0) is True and tags_module.read_start(p) == 0.0
+
+
+@pytest.mark.parametrize("text", ["", "soon", "-3.0", "nan", "inf"])
+def test_a_start_marker_that_makes_no_sense_reads_as_none(make_mp3, text):
+    p = make_mp3(seconds=20)
+    tags = ID3(p)
+    tags.add(TXXX(encoding=3, desc="TRACKPREP_START", text=[text]))
+    tags.save(p)
+    assert tags_module.read_start(p) is None
+
+
+@pytest.mark.parametrize("seconds", [-1.0, float("nan"), float("inf")])
+def test_a_start_that_makes_no_sense_is_not_written(make_mp3, seconds):
+    p = make_mp3(seconds=20)
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        tags_module.write_start(p, seconds)
+    assert p.read_bytes() == before
+
+
+def test_a_failed_save_beside_a_read_only_file_leaves_no_copy_behind(tmp_path):
+    """copy2 carries the read-only flag onto the working copy, and Windows will not delete
+    a read-only file: the cleanup has to clear the flag first."""
+    import os
+    import stat
+    from trackprep.atomic import save_atomically
+    target = tmp_path / "track.mp3"
+    target.write_bytes(b"music")
+    os.chmod(target, stat.S_IREAD)
+
+    def save(copy):
+        raise OSError("cannot write here")
+
+    try:
+        with pytest.raises(OSError):
+            save_atomically(target, save)
+        assert [p.name for p in tmp_path.iterdir()] == ["track.mp3"]
+        assert target.read_bytes() == b"music"
+    finally:
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)

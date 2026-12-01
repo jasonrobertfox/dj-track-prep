@@ -16,20 +16,23 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import deque
 
 from trackprep import serato
 from trackprep.agreement import checked_cues, unsure_names
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import MODEL_VERSION, marks, with_edited
+from trackprep.cues import MODEL_VERSION, START_PAD, marks, with_edited
 from trackprep.energy import bar_bands, bar_levels
 from trackprep.flags import FLAG_UNSURE_CUES, UNSURE_CUES_START
 from trackprep.store import Store
+from trackprep.tags import write_start
 
 log = logging.getLogger(__name__)
 
 PAUSE_SECONDS = 1.0  # between tracks, so the page and the pipeline always get a turn
 IDLE_SECONDS = 15.0  # how often to look for work when there is none
+RETRY_SECONDS = 300.0  # a file that was in use when reached is tried again after this long
 RECENT = 40  # how many just-updated tracks the page can ask about
 
 
@@ -45,6 +48,7 @@ class Recuer:
         self.busy = busy
         self.doing: str | None = None
         self._skip: set[int] = set()  # failed this run; not tried again until the next start
+        self._in_use: dict[int, float] = {}  # in use when reached: when to try it again
         self._updated: deque[tuple[int, int]] = deque(maxlen=RECENT)  # (sequence, track id)
         self._sequence = 0
 
@@ -72,7 +76,9 @@ class Recuer:
 
     def step(self) -> bool:
         """Bring one track up to date. False when no track is behind."""
-        track = self.store.next_behind(MODEL_VERSION, skip=self._skip)
+        now = time.monotonic()
+        waiting = {i for i, again in self._in_use.items() if again > now}
+        track = self.store.next_behind(MODEL_VERSION, skip=self._skip | waiting)
         if track is None:
             return False
         track_id, path = track["id"], track["path"]
@@ -92,7 +98,8 @@ class Recuer:
                 # A record with no hot cues over a file whose only cues are in Serato's
                 # older cue block, which is not read here: those are not the tool's.
                 foreign = not marks(saved) and not in_file and serato.has_cues(path)
-                if foreign or (in_file != marks(saved) and in_file != marks(cues)):
+                left_alone = foreign or (in_file != marks(saved) and in_file != marks(cues))
+                if left_alone:
                     log.info("%s: its cues were changed in other software; left alone", path.name)
                 elif marks(cues) != marks(saved):
                     # A file that already holds exactly these cues is this worker's own
@@ -106,11 +113,23 @@ class Recuer:
                     if unsure:
                         flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
                     self.store.set_flags(track_id, flags)
-                elif cues != saved:  # nothing in the file changes: only what the store notes
+                elif cues != saved:  # no hot cue changes: only what the store notes
                     self.store.save_cues(track_id, cues)
+                if not left_alone:
+                    # The start marker goes with the file too (R107). Nothing is written
+                    # when the file already holds it, as it does after `write_cues` above.
+                    start = next((c.seconds for c in cues if c.pad == START_PAD), None)
+                    if start is not None:
+                        write_start(path, start)
                 self.store.set_cue_version(track_id, MODEL_VERSION)
             self._sequence += 1
             self._updated.append((self._sequence, track_id))
+            return True
+        except PermissionError:
+            # Windows: something has the file open (the page is playing it, Drive is
+            # syncing it). The save swapped nothing in, so it is simply tried again later.
+            log.info("%s: in use just now; its cues will be brought up to date later", path.name)
+            self._in_use[track_id] = time.monotonic() + RETRY_SECONDS
             return True
         except Exception:
             log.exception("%s: could not bring its cues up to date", path.name)

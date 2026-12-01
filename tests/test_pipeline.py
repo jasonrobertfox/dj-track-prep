@@ -65,7 +65,9 @@ def test_store_gets_the_whole_record(pipeline, settings, store, make_mp3):
     assert (track["name"].artist, track["name"].title) == ("A", "B")
     assert track["analysis"].bpm == 120.0
     saved = store.get_cues(r.track_id)
-    assert (saved[0].pad, saved[0].name) == (0, "Start")  # the start marker: in the record only
+    assert (saved[0].pad, saved[0].name) == (0, "Start")  # the start marker: on no pad
+    from trackprep.tags import read_start
+    assert read_start(r.final_path) == round(saved[0].seconds, 3)  # and kept in the file's own tag
     assert [c.pad for c in saved[1:]] == [c.pad for c in read_cues(r.final_path)]
     assert store.get_embedding(r.track_id).shape[0] > 0
     words, energy, confirmed = store.get_tags(r.track_id)
@@ -753,3 +755,25 @@ def test_a_file_the_playlist_does_not_know_is_named_from_itself_and_flagged(
 def test_a_short_track_is_flagged(pipeline, settings, store, make_mp3):
     r = pipeline.process(_to_inbox(settings, make_mp3(seconds=30, name="a - b.mp3")))
     assert "Very short (30 seconds). Is it a whole song?" in store.get_track(r.track_id)["flags"]
+
+
+def test_a_file_that_comes_back_keeps_the_start_it_carries(pipeline, settings, store, make_mp3):
+    """Taken out and dropped in again, or brought from another computer: the start saved
+    in the file's own tag is kept, as its hot cues are, and marked as placed by hand."""
+    from trackprep.tags import read_start, write_start
+    src = make_mp3(seconds=60, name="a - b.mp3")
+    write_start(src, 2.5)
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok
+    start = store.get_cues(r.track_id)[0]
+    assert (start.pad, start.name, start.seconds, start.edited) == (0, "Start", 2.5, True)
+    assert read_start(r.final_path) == 2.5
+
+
+def test_a_start_tag_past_the_end_of_the_file_is_not_believed(pipeline, settings, store, make_mp3):
+    from trackprep.tags import read_start, write_start
+    src = make_mp3(seconds=60, name="a - b.mp3")
+    write_start(src, 4000.0)
+    r = pipeline.process(_to_inbox(settings, src))
+    start = store.get_cues(r.track_id)[0]
+    assert start.seconds < 60 and not start.edited and read_start(r.final_path) == round(start.seconds, 3)

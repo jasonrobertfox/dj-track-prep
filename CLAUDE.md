@@ -48,7 +48,8 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   belongs to the file; each track carries review flags. See R57-R61.
 - Cues, up to eight hot cues: the best four on pads 1 to 4 in time order (Jason's
   controller is a 4-pad DDJ-SB2), the rest on 5 to 8. The Start is a marker of its own
-  (pad 0 in the record, never written to the file, R106). Names come from one set of
+  (pad 0 in the record, never a hot cue, R106); it is also kept in the file as the text
+  tag `TXXX:TRACKPREP_START` (R107). Names come from one set of
   eight (`cues.NAMES`): Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro, Cue. Do not
   add a name without asking Jason: he cut the list down ("It's too many things"). A
   section with the kick and bass out is a Breakdown and the return is a Drop, measured
@@ -147,7 +148,8 @@ Each of these was a bug or a near miss during the build.
   (R93): that is saved, marked `edited`, and never moved again by the tool.
 - **Never replace artwork the tool did not make**, and never revert edits made in the DJ
   software. Review-page corrections write only mood words, the energy comment and the tool's
-  own cover, plus the artist, title or key when Jason types a new one there (R63).
+  own cover, plus the artist, title or key when Jason types a new one there (R63), and
+  the start marker's own tag when he moves the Start (R107).
 - **Works offline.** Models load from the local cache only. The online lookup is optional and
   off without a key.
 - **The playlist only adds.** Nothing in the library is ever removed or changed because of the

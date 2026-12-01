@@ -115,12 +115,34 @@ def test_a_write_that_stopped_before_the_record_was_saved_is_finished(worker, st
     assert os.stat(path).st_mtime_ns == stamp  # nothing to write again
 
 
+def test_a_track_with_no_start_tag_gets_one_and_nothing_else_changes(store, processed_track,
+                                                                     monkeypatch):
+    """How the tag reaches tracks processed before it existed (R107): the worker visits
+    every track once. Same picks, so only the tag is written."""
+    from mutagen.id3 import ID3
+    from trackprep.tags import read_start
+    track_id, path = processed_track
+    tags = ID3(path)
+    tags.delall("TXXX:TRACKPREP_START")
+    tags.save(path)
+    saved, hot = store.get_cues(track_id), serato.read_cues(path)
+    assert read_start(path) is None
+    store.set_cue_version(track_id, MODEL_VERSION - 1)
+    monkeypatch.setattr(recue, "checked_cues", lambda path, analysis, embedder: list(saved))
+    assert Recuer(store, threading.Lock(), embedder=object()).step() is True
+    assert read_start(path) == saved[0].seconds
+    assert serato.read_cues(path) == hot and store.get_cues(track_id) == saved
+    assert store.get_track(track_id)["cue_version"] == MODEL_VERSION
+
+
 def test_a_file_changed_in_other_software_is_left_alone(worker, store, processed_track):
     track_id, path = processed_track
     theirs = [Cue(1, 5.0, "Mine", "#CC0000")]
     serato.write_cues(path, theirs, replace=True)
     before = store.get_cues(track_id)
+    untouched = path.read_bytes()
     assert worker.step() is True
+    assert path.read_bytes() == untouched  # not even the start tag
     assert marks(serato.read_cues(path)) == marks(theirs)
     assert store.get_cues(track_id) == before
     assert store.get_track(track_id)["cue_version"] == MODEL_VERSION  # not tried for ever
@@ -133,6 +155,28 @@ def test_a_track_that_fails_is_skipped_not_retried_for_ever(worker, store, proce
     assert worker.step() is True
     assert worker.step() is False
     assert store.get_track(processed_track[0])["cue_version"] == 0
+
+
+def test_a_file_in_use_is_tried_again_later_not_passed_over(worker, store, processed_track,
+                                                            monkeypatch):
+    """On Windows a file that is open elsewhere cannot be swapped. Nothing was written, so
+    the track is left for a few minutes and then done, without waiting for a restart."""
+    track_id, path = processed_track
+    real = serato.write_cues
+
+    def busy(*args, **kwargs):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(recue.serato, "write_cues", busy)
+    before = path.read_bytes()
+    assert worker.step() is True
+    assert path.read_bytes() == before and store.get_track(track_id)["cue_version"] == 0
+    assert worker.step() is False  # nothing else to do while it waits
+    monkeypatch.setattr(recue.serato, "write_cues", real)
+    clock = recue.time.monotonic()
+    monkeypatch.setattr(recue.time, "monotonic", lambda: clock + recue.RETRY_SECONDS + 1)
+    assert worker.step() is True
+    assert store.get_track(track_id)["cue_version"] == MODEL_VERSION
+    assert marks(serato.read_cues(path)) == marks(NEW)
 
 
 def test_a_missing_file_does_not_stop_the_others(worker, store, processed_track):

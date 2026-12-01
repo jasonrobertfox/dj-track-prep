@@ -65,17 +65,49 @@ def test_moving_an_unsure_cue_confirms_it(client, processed_track, store):
     assert not any(f.startswith(UNSURE_CUES_START) for f in store.get_track(track_id)["flags"])
 
 
-def test_moving_the_start_saves_it_without_touching_the_file(client, processed_track, store):
-    """The start is a marker of its own, not a hot cue (R106): it is not in the file, so
-    moving it writes the record only. The hot cues stay exactly as they were."""
+def test_moving_the_start_saves_it_in_the_record_and_in_the_files_own_tag(client, processed_track,
+                                                                        store):
+    """The start is a marker of its own, not a hot cue (R106). Moving it saves the record
+    and the file's TRACKPREP_START tag (R107). The hot cues stay exactly as they were."""
+    from trackprep.tags import read_start
     track_id, path = processed_track
-    before, bytes_before = store.get_cues(track_id), path.read_bytes()
+    before, hot_before = store.get_cues(track_id), serato.read_cues(path)
     assert before[0].pad == 0 and before[0].name == "Start"
-    assert all(c.pad >= 1 for c in serato.read_cues(path))  # the file never held it
+    assert all(c.pad >= 1 for c in hot_before)  # it is on no pad
+    assert read_start(path) == before[0].seconds  # the pipeline wrote it
     assert move(client, store, track_id, 0, 1.5).status_code == 200
     after = store.get_cues(track_id)
     assert (after[0].pad, after[0].seconds, after[0].edited) == (0, 1.5, True)
-    assert after[1:] == before[1:] and path.read_bytes() == bytes_before
+    assert after[1:] == before[1:] and serato.read_cues(path) == hot_before
+    assert read_start(path) == 1.5
+
+
+def test_a_start_move_that_cannot_be_saved_puts_the_files_tag_back(client, processed_track, store,
+                                                                   monkeypatch):
+    """File first, then record. If the record cannot be saved, the file's tag goes back to
+    what the record holds, so the two never sit apart."""
+    from trackprep.tags import read_start
+    track_id, path = processed_track
+    was = store.get_cues(track_id)[0].seconds
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(store, "save_cues", broken)
+    with pytest.raises(RuntimeError):
+        move(client, store, track_id, 0, 3.0)
+    assert read_start(path) == was and store.get_cues(track_id)[0].seconds == was
+
+
+def test_the_start_can_be_moved_on_a_file_whose_hot_cues_were_changed_elsewhere(client, processed_track,
+                                                                               store):
+    """Cues set in the DJ software stop a hot cue being moved from the page. The start is
+    the tool's own tag, so moving it is still allowed and those cues are not touched."""
+    from trackprep.tags import read_start
+    track_id, path = processed_track
+    theirs = [Cue(1, 5.0, "Mine", "#CC0000")]
+    serato.write_cues(path, theirs, replace=True)
+    assert move(client, store, track_id, 0, 2.5).status_code == 200
+    assert marks(serato.read_cues(path)) == marks(theirs) and read_start(path) == 2.5
 
 
 def test_a_save_meant_for_another_cue_moves_nothing(client, processed_track, store):

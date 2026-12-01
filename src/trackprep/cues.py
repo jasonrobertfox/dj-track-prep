@@ -28,7 +28,9 @@ from trackprep.models import Analysis, Cue, Section
 #      are no longer shifted to a nearby band change, and band changes no longer get cues
 #      of their own: of the 7 shifted cues Jason corrected, he put 5 back on the section
 #      model's own bar and kept none.
-MODEL_VERSION = 2
+#   3  R107: the picks are the same as 2. The start marker is also written into the file
+#      as a tag, and raising the version is how every track gets visited once to get it.
+MODEL_VERSION = 3
 
 MIN_DURATION = 30.0  # seconds; shorter tracks get the start cue only
 MAX_DURATION = 15 * 60.0  # seconds; longer tracks get the start cue only

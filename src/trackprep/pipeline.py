@@ -17,7 +17,7 @@ import re
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -28,7 +28,7 @@ from trackprep.analysis import SURE_KEY_CORRELATION, analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.agreement import checked_cues, unsure_names
-from trackprep.cues import MODEL_VERSION
+from trackprep.cues import MODEL_VERSION, START_PAD
 from trackprep.structure import stems_folder
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
@@ -41,7 +41,8 @@ from trackprep.progress import UNPACKING, Progress
 from trackprep.serato import add_to_set_bucket_crate, write_cues
 from trackprep.store import Store
 from trackprep.structure import StructureModel
-from trackprep.tags import copy_into, move_into, place_in, read_basic_tags, write_tags
+from trackprep.tags import (copy_into, move_into, place_in, read_basic_tags, read_start,
+                            write_tags)
 from trackprep.camelot import to_camelot
 from trackprep.status import playlist_name
 from trackprep.titles import UNKNOWN_ARTIST, UNKNOWN_TITLE, clean_name
@@ -158,7 +159,8 @@ class Pipeline:
                 self.structure.keep_stems_in = stems_folder(self.settings, file_hash)
             analysis = analyze(track, self.structure)
             step = self._at("cue picking")
-            cues = checked_cues(track, analysis, self.embedder)
+            cues = _with_the_files_own_start(checked_cues(track, analysis, self.embedder),
+                                             read_start(track), analysis.duration)
             step = self._at("mood tagging")
             vec = self.embedder.audio(track)
             prompts = self.store.prompts()
@@ -180,7 +182,8 @@ class Pipeline:
                        to_camelot(analysis.key),
                        year=meta.year if meta else None,
                        artwork=art if art_source != "file" else None,
-                       gain_steps=leveling.steps if leveling and leveling.applied else None)
+                       gain_steps=leveling.steps if leveling and leveling.applied else None,
+                       start=next((c.seconds for c in cues if c.pad == START_PAD), None))
             step = self._at("filing into Set Bucket")
             final = self._place(track, name)
             self._add_to_crate(final)
@@ -378,6 +381,17 @@ def _flags(name: TrackName, name_source: str, analysis: Analysis,
     if leveling is not None and not leveling.applied and leveling.note:
         flags.append(FLAG_NOT_LEVELED.format(note=leveling.note.rstrip(".")))
     return flags
+
+
+def _with_the_files_own_start(cues: list[Cue], kept: float | None, duration: float) -> list[Cue]:
+    """`cues`, with the start marker where the file's own TRACKPREP_START tag says, when it
+    has one (R107). A track that was taken out and dropped in again, or moved to another
+    computer, comes back with the start Jason gave it; it is marked as placed by hand, so
+    no later cue model moves it."""
+    if kept is None or not 0 <= kept < duration:
+        return cues
+    return [replace(c, seconds=kept, edited=True, origin=c.seconds)
+            if c.pad == START_PAD and round(c.seconds, 3) != kept else c for c in cues]
 
 
 def cue_flags(cues: list[Cue]) -> list[str]:

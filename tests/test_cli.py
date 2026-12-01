@@ -124,6 +124,24 @@ def test_rewrite_cues_repick_writes_nothing_without_replace(settings, processed_
     assert "--replace" in capsys.readouterr().out
 
 
+def test_rewrite_cues_puts_the_start_marker_back_too(settings, processed_track, store, capsys):
+    """The file lost the tool's start tag but still has every hot cue."""
+    from mutagen.id3 import ID3
+    from trackprep.tags import read_start
+    track_id, path = processed_track
+    tags = ID3(path)
+    tags.delall("TXXX:TRACKPREP_START")
+    tags.save(path)
+    hot = read_cues(path)
+    assert cli.main(["rewrite-cues", str(path)]) == 1  # the dry run names it
+    assert "would save the start marker" in capsys.readouterr().out and read_start(path) is None
+    assert cli.main(["rewrite-cues", str(path), "--yes"]) == 0
+    assert "saved the start marker" in capsys.readouterr().out
+    assert read_start(path) == store.get_cues(track_id)[0].seconds and read_cues(path) == hot
+    assert cli.main(["rewrite-cues", str(path), "--yes"]) == 0
+    assert "already complete" in capsys.readouterr().out
+
+
 def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed_track, capsys):
     track_id, path = processed_track
     cues = read_cues(path)

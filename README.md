@@ -108,8 +108,8 @@ or second drop, and the way out. Pads 5 to 8 hold the rest, also in time order. 
 numbered, as in Drop 2.
 
 The **Start** is not a hot cue and takes no pad. It is a marker the tool keeps and the
-review page shows (S); it is not written into the file, so in Serato a track loads at the
-top. Leave Serato's "play from first cue point" off, or it will load at hot cue 1, which is
+review page shows (S). It is saved in the file as a plain text tag (`TRACKPREP_START`) so
+it is never lost, but Serato does not read that, so in Serato a track loads at the top. Leave Serato's "play from first cue point" off, or it will load at hot cue 1, which is
 now the first real cue. A track that opens without a beat gets a "Beat in" cue on the first
 bar.
 

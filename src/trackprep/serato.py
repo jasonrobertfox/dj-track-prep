@@ -23,8 +23,9 @@ from serato_tools.track_cues_v2 import TrackCuesV2
 
 from trackprep.atomic import save_atomically
 from trackprep.config import Settings
-from trackprep.cues import hot_cues
+from trackprep.cues import START_PAD, hot_cues
 from trackprep.models import Cue
+from trackprep.tags import set_start
 
 CRATE_NAME = "Set Bucket"
 PADS = range(1, 9)  # controller pad n is Serato hot cue index n - 1
@@ -98,9 +99,11 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
 
     With replace=False, a file that already has any hot cue is left untouched and False is
     returned. With replace=True, existing hot cues (in both marker frames) are removed first.
-    Saved loops, the track color, BPM lock and every other frame are kept.
+    Saved loops, the track color, BPM lock and every other frame are kept. A start marker
+    among `cues` (pad 0) takes no pad: it goes into the file's TRACKPREP_START tag.
     """
-    cues = hot_cues(cues)  # the start marker is not a hot cue and is not written (R106)
+    start = next((c.seconds for c in cues if c.pad == START_PAD), None)
+    cues = hot_cues(cues)  # the start marker is not a hot cue (R106)
     _validate(cues)
     mp3 = _load_for_writing(path)
     v2 = TrackCuesV2(mp3)
@@ -112,6 +115,8 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     _put_cue_entries(mp3, v2, [_to_entry(c) for c in cues])
     if old_v1_cues:
         _put_geob(mp3, TrackCuesV1.GEOB_KEY, _blank_v1_cues(v1.raw_data, old_v1_cues))
+    if start is not None:
+        set_start(mp3.tags, start)  # kept beside the cues as a plain tag (R107), in the same save
     _save(mp3, path)
     return True
 

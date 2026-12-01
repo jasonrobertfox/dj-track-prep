@@ -13,6 +13,7 @@ removal across many tracks therefore copies each of those files once.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import math
@@ -33,7 +34,8 @@ from trackprep.flags import (
 from trackprep.models import TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
-from trackprep.tags import move_into, rename_in_place, write_key, write_moods, write_name
+from trackprep.tags import (move_into, rename_in_place, write_key, write_moods, write_name,
+                            write_start)
 
 log = logging.getLogger(__name__)
 
@@ -266,8 +268,12 @@ class Corrections:
                              origin=c.origin if c.origin is not None else c.seconds)
                      if c.pad == pad else c for c in saved]
             try:
-                # The start marker is not in the file (R106): moving it writes the store only.
-                if pad != START_PAD:
+                if pad == START_PAD:
+                    # The start marker is no hot cue (R106): it goes into the file as a tag
+                    # of the tool's own (R107) and the hot cues are not touched, whoever
+                    # set them.
+                    write_start(path, round(seconds, 3))
+                else:
                     if marks(serato.read_cues(path)) != marks(saved):
                         raise Conflict(CUES_CHANGED_ELSEWHERE)
                     serato.write_cues(path, moved, replace=True)
@@ -276,7 +282,14 @@ class Corrections:
             except (OSError, MutagenError, ValueError) as e:
                 log.warning("%s: could not write the moved cue: %s", path.name, e)
                 raise Conflict(FILE_LOCKED) from e
-            self.store.save_cues(track_id, moved)
+            try:
+                self.store.save_cues(track_id, moved)
+            except Exception:
+                if pad == START_PAD:
+                    # The record kept the old start: put the file's tag back beside it.
+                    with contextlib.suppress(OSError, MutagenError, ValueError):
+                        write_start(path, shown.seconds)
+                raise
             unsure = [c.name[: -len(UNSURE)] for c in moved if c.name.endswith(UNSURE)]
             flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
             if unsure:

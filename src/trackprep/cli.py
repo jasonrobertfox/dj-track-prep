@@ -26,7 +26,7 @@ from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
-from trackprep.cues import MODEL_VERSION, hot_cues, pick_cues, with_edited
+from trackprep.cues import MODEL_VERSION, START_PAD, hot_cues, pick_cues, with_edited
 from trackprep.energy import bar_bands, bar_levels, energy_score
 from trackprep.agreement import checked_cues
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
@@ -38,7 +38,7 @@ from trackprep.playlist import PlaylistError
 from trackprep.progress import Progress
 from trackprep.unzip import UnzipRefused, unpack
 from trackprep.store import Store
-from trackprep.tags import write_cover, write_key
+from trackprep.tags import read_start, write_cover, write_key, write_start
 from trackprep.structure import STEM_NAMES, get_structure_model, kept_stems, stems_folder
 from trackprep.watcher import Watcher
 
@@ -649,7 +649,11 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                     print(f"{path.name}: wrote {_cue_count(hot_cues(cues))}")
                 else:
                     filled = serato.fill_empty_pads(path, cues)
-                    print(f"{path.name}: filled {_pads(filled)}" if filled
+                    start = _start_of(cues)
+                    tagged = start is not None and write_start(path, start)
+                    done = ([f"filled {_pads(filled)}"] if filled else []) + (
+                        ["saved the start marker"] if tagged else [])
+                    print(f"{path.name}: {' and '.join(done)}" if done
                           else f"{path.name}: already complete, nothing to do")
                 if args.repick and args.replace:
                     store.save_cues(track["id"], cues)
@@ -700,11 +704,23 @@ def _plan_one(path: Path, cues: list[Cue], replace: bool) -> bool:
         log.exception("%s: could not read its cues", path.name)
         print(f"{path.name}: could not read its cues ({e}), skipped")
         return False
-    if not missing:
+    start = _start_of(cues)
+    try:
+        needs_start = start is not None and read_start(path) != round(start, 3)
+    except Exception:
+        needs_start = False  # a tag that cannot be read is reported when the write is tried
+    if not missing and not needs_start:
         print(f"{path.name}: already complete, every pad trackprep saved has a cue")
         return False
-    print(f"{path.name}: would fill {_pads([c.pad for c in missing])} with trackprep's saved cues")
+    would = ([f"fill {_pads([c.pad for c in missing])} with trackprep's saved cues"] if missing
+             else []) + (["save the start marker"] if needs_start else [])
+    print(f"{path.name}: would {' and '.join(would)}")
     return True
+
+
+def _start_of(cues: list[Cue]) -> float | None:
+    """Where the start marker among `cues` is, or None when there is none."""
+    return next((c.seconds for c in cues if c.pad == START_PAD), None)
 
 
 def _pads(pads: list[int]) -> str:
