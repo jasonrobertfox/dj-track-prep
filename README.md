@@ -4,11 +4,13 @@ trackprep takes an mp3 you drop into a folder and makes it ready for Serato: a c
 `Artist - Title (Version).mp3` name, mood words in the genre field, an energy score `E1` to
 `E10` in the comment field, a cover image, and cue points at the section changes. It files the
 finished track in a `Set Bucket` folder and lists it on a review page where you tap to fix
-anything it got wrong. It runs on the laptop inside WSL (Ubuntu) and learns your mood words
-from your corrections.
+anything it got wrong, and learns your mood words from your corrections.
 
 It does not get music for you: it starts from mp3 files already on disk and never downloads
-or converts audio from anywhere.
+or converts audio from anywhere. Working on the code? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+<p><img src="docs/images/review-list.png" width="300" alt="The review page on a phone: each track with its cover, key, tempo, cue codes and a small waveform">
+<img src="docs/images/deck.png" width="300" alt="A track's deck: the zoomed waveform with a saved loop, stem switches and the loop controls"></p>
 
 ## Install
 
@@ -124,6 +126,13 @@ ends in "?" (as in `Verse 2?`), it is chosen after the others, and the track is 
 the review page. Treat a "?" cue as a guess and check it by ear.
 
 A drop cue sits on the first beat the kick and bass are in.
+
+**Loops** are yours to set; the tool never picks one. On a track's deck, tap a bar count
+(1, 2, 4, 8 or 16) to hear that many bars go round from the cue you are on, or from the
+line, and **beat** back or forward to slide it. **Save loop** writes it into the file as a
+Serato saved loop; a saved loop slid and saved again keeps its slot. Saved loops are a
+Serato DJ Pro feature: DJ Lite does not show them, and they wait in the file until Pro
+does. This has not been checked in Pro yet.
 
 To check them, tap **Preview cues and phrases** on a track's row. The cue page plays a small preview of the
 track, lists each cue with a "Lead-in" button (from 2 bars before it), shows whether each
