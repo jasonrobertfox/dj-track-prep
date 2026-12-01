@@ -9,6 +9,13 @@
         {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}</div>
     </div>
   </div>
+  {%- if t.cues %}
+  <div class="cuerow">
+    {%- for c in t.cues %}
+    <button type="button" class="cue" data-seconds="{{ c.seconds }}" title="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}><b style="background: {{ c.color }}; color: {{ c.ink }}">{{ c.letter }}</b>{{ c.name }} <span>{{ c.clock }}</span></button>
+    {%- endfor %}
+  </div>
+  {%- endif %}
   <div class="tools">
     <button type="button" class="small edit-name">Edit name</button>
     <button type="button" class="small edit-key" data-key="{{ t.camelot or '' }}">{{ "Change key" if t.camelot else "Set key" }}</button>
@@ -78,6 +85,12 @@
   .play.on { background: var(--accent); border-color: var(--accent); }
   .name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
   .tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+  .cuerow { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+  button.cue { min-height: 34px; min-width: 0; padding: 0 10px 0 0; font-size: .85em; border-radius: 6px;
+               display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
+  button.cue b { align-self: stretch; display: inline-flex; align-items: center; padding: 0 8px; }
+  button.cue span { color: var(--muted); }
+  button.cue.on { border-color: var(--on); }
   button.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted); }
   a.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted);
             border: 1px solid var(--line); border-radius: 22px; background: #2a2a2a;
@@ -178,6 +191,14 @@
 const audio = document.getElementById("audio");
 const NO_SERVER = "Could not reach trackprep -- is it still running?";
 let playing = null;  // id of the track in the player
+let source = null;   // "full" (the mp3) or "small" (the preview, whose timing matches the cues)
+const SMALL = !!audio.canPlayType('audio/ogg; codecs="vorbis"');
+function loadTrack(id, name, kind) {
+  playing = id; source = kind;
+  audio.src = (kind === "small" ? "/preview/" : "/audio/") + id;
+  document.getElementById("now").textContent = name;
+  document.getElementById("player").hidden = false;
+}
 
 function showPlaying() {
   for (const b of document.querySelectorAll(".play")) {
@@ -221,13 +242,20 @@ document.getElementById("tracks").addEventListener("click", (e) => {
   const id = b.closest(".track").dataset.id;
   if (b.classList.contains("play")) {
     if (playing === id && !audio.paused) { audio.pause(); return; }
-    if (playing !== id) {
-      playing = id;
-      audio.src = "/audio/" + id;
-      document.getElementById("now").textContent = b.dataset.name;
-      document.getElementById("player").hidden = false;
-    }
+    if (playing !== id) loadTrack(id, b.dataset.name, "full");
     audio.play();
+  } else if (b.classList.contains("cue")) {
+    // Play from this cue, here. The preview is used when the browser can play it: a time
+    // on it is exactly the time the cue was chosen at.
+    const seconds = Number(b.dataset.seconds), kind = SMALL ? "small" : "full";
+    const go = () => { audio.currentTime = seconds; audio.play(); };
+    for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
+    b.classList.add("on");
+    if (playing !== id || source !== kind) {
+      loadTrack(id, b.closest(".track").querySelector(".play").dataset.name, kind);
+      audio.addEventListener("loadedmetadata", go, {once: true});
+      audio.load();
+    } else go();
   } else if (b.classList.contains("chip")) {
     change(id, "/tracks/" + id + "/words/" + encodeURIComponent(b.dataset.word));
   } else if (b.classList.contains("nudge")) {

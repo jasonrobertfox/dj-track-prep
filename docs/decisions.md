@@ -385,6 +385,24 @@ Made with Jason in Claude Code, after the first build.
   those tracks' covers; a video still can be a channel logo or a cropped title card; it
   needs the internet and is run by hand, so a track processed later keeps its drawn cover
   until the command is run again.
+- **R86.** The review page lists each track's cues under its title: the pad letter (A to H,
+  as Pioneer players name hot cues), the name, the time and the cue's color, in pad order.
+  Tapping one plays from that cue in place, on the small preview so the time is exact.
+  Jason: "Put the cues right under the song title in the primary list with letter names
+  and color codes in order 8 max to quickly preview in place". The cue page uses the same
+  letters. *Open:* pad order is not time order (A to D are the best four); he may want
+  time order instead.
+- **R87.** Low, mid and high levels are kept bar by bar (`Analysis.bar_bands`: 30 to 250 Hz,
+  250 Hz to 4 kHz, above 4 kHz), and `energy.band_changes` finds the bars where one of them
+  comes in or drops out (6 dB or more between the four bars before and the four after).
+  Jason: "you might as well do a light wave form analysis with frequency ranges to estimate
+  changes in the song". So far this is shown, not acted on: the cue page colors each bar
+  by the three ranges, ticks the bars where one changes, and says under each cue what the
+  ranges do there ("lows in +17 dB"). It does not yet move, add or confirm a cue. An older
+  track is measured the first time its cue page is opened. *Next, not done:* use these
+  changes as a third listener in the agreement check and to propose cues the section model
+  missed. He stopped the last background runs and said to wait, so the library was not
+  re-cued after this.
 
 Not done yet, agreed or proposed in the same session:
 

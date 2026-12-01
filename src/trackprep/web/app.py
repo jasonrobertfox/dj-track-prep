@@ -21,7 +21,9 @@ from mutagen import MutagenError
 from pydantic import BaseModel
 
 from trackprep import playlist, preview, status
+from trackprep.analysis import ANALYSIS_SR, load_audio
 from trackprep.cues import COLORS, UNSURE, groups
+from trackprep.energy import band_changes, bar_bands
 from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
 from trackprep.config import Settings
@@ -251,8 +253,17 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
 
     @app.get("/tracks/{track_id}/cues", response_class=HTMLResponse)
     def cue_page(track_id: int) -> str:
-        return _templates.get_template("cues.html").render(
-            data=_cue_view(store, _track(store, track_id)))
+        track = _track(store, track_id)
+        if track["analysis"].bar_bands is None and track["path"].is_file():
+            # Analysed before the three ranges were kept: measure them now, once.
+            try:
+                store.set_bar_bands(track_id, bar_bands(
+                    load_audio(track["path"]), ANALYSIS_SR, track["analysis"].downbeats))
+                track = _track(store, track_id)
+            except Exception:
+                log.exception("%s: could not measure its low, mid and high levels",
+                              track["path"].name)
+        return _templates.get_template("cues.html").render(data=_cue_view(store, track))
 
     @app.get("/art/{track_id}")
     def art(track_id: int) -> Response:
@@ -318,7 +329,10 @@ def _row(store: Store, track: dict) -> dict:
             "energy": energy, "confirmed": confirmed, "missing": missing, "version": version,
             "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
-            "flags": track["flags"]}
+            "flags": track["flags"],
+            "cues": [{"letter": pad_letter(c.pad), "name": c.name, "seconds": round(c.seconds, 3),
+                      "clock": _clock(c.seconds), "color": c.color, "ink": _ink(c.color)}
+                     for c in store.get_cues(track["id"])]}
 
 
 def _cue_view(store: Store, track: dict) -> dict:
@@ -333,11 +347,45 @@ def _cue_view(store: Store, track: dict) -> dict:
         "missing": not track["path"].is_file(),
         "beats": [round(b, 3) for b in a.beats], "bars": [round(d, 3) for d in a.downbeats],
         "sections": sections,
-        "cues": [{"pad": c.pad, "seconds": round(c.seconds, 3), "name": c.name,
-                  "color": c.color, "unsure": c.name.endswith(UNSURE)}
+        "cues": [{"pad": c.pad, "letter": pad_letter(c.pad), "seconds": round(c.seconds, 3),
+                  "name": c.name, "color": c.color, "unsure": c.name.endswith(UNSURE)}
                  for c in store.get_cues(track["id"])],
+        "bands": _band_shades(a.bar_bands or []),
+        "band_changes": [{"bar": bar, "band": band, "db": db}
+                         for bar, band, db in band_changes(a.bar_bands or [])],
         "preview": f"/preview/{track['id']}", "full": f"/audio/{track['id']}",
     }
+
+
+PAD_LETTERS = "ABCDEFGH"  # how Pioneer players name the eight hot cues
+BAND_SHADE_DB = 24.0  # a range this far under its own loudest bars is drawn as dark
+
+
+def pad_letter(pad: int) -> str:
+    return PAD_LETTERS[pad - 1] if 1 <= pad <= len(PAD_LETTERS) else str(pad)
+
+
+def _ink(color: str) -> str:
+    """Black or white, whichever reads better on `color` ("#RRGGBB")."""
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#000" if 0.299 * r + 0.587 * g + 0.114 * b > 140 else "#fff"
+
+
+def _clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def _band_shades(bands: list[tuple[float, float, float, float]]) -> list[list[float]]:
+    """For each bar, how strong the low, mid and high ranges are, each from 0 to 1 against
+    that range's own loudest bars in this track."""
+    if not bands:
+        return []
+    shades = []
+    tops = [sorted(bar[i] for bar in bands)[int(0.95 * (len(bands) - 1))] for i in (1, 2, 3)]
+    for bar in bands:
+        shades.append([round(min(1.0, max(0.0, 1 + (bar[i + 1] - tops[i]) / BAND_SHADE_DB)), 2)
+                       for i in range(3)])
+    return shades
 
 
 def _row_html(store: Store, track_id: int) -> str:

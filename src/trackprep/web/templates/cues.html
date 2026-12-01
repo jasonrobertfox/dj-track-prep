@@ -31,6 +31,7 @@
   .what b { margin-right: 8px; } .what span { color: var(--muted); }
   .where { grid-column: 2; font-size: .9em; }
   .where.ok { color: var(--on); } .where.off { color: var(--warn); }
+  .moves { color: var(--muted); }
   .plays { grid-row: 1 / span 2; grid-column: 3; display: flex; gap: 6px; flex-wrap: wrap;
            justify-content: flex-end; }
   .plays button { min-height: 36px; font-size: .9em; }
@@ -44,7 +45,9 @@
   .bars { display: flex; gap: 2px; margin-top: 4px; }
   .bar { flex: 1; height: 26px; border-radius: 3px; background: #2c2c2c; font-size: .75em;
          display: flex; align-items: center; justify-content: center; position: relative; }
-  .bar.cue { background: var(--c); color: #000; font-weight: 700; }
+  .bar.cue { background: var(--c) !important; color: #000; font-weight: 700; }
+  .bar.chg::after { content: ""; position: absolute; left: 0; right: 0; top: -4px; height: 3px;
+                    border-radius: 2px; background: #fff; }
   .bar.change::before { content: ""; position: absolute; left: -1px; top: -3px; bottom: -3px;
                         width: 2px; background: var(--s); }
   .bar.now { outline: 2px solid var(--on); }
@@ -67,7 +70,7 @@
 <ul id="cues"></ul>
 
 <h2>Phrases</h2>
-<p class="hint">Phrases are counted from the start of each section, so a section of any length shows as it is: 32 bars, 16, or an odd 13. Each block is one phrase and each cell one bar. Tap a block or a bar to play from there. A coloured cell with a number is a cue on that pad.</p>
+<p class="hint">Phrases are counted from the start of each section, so a section of any length shows as it is: 32 bars, 16, or an odd 13. Each block is one phrase and each cell one bar. Tap a block or a bar to play from there. A cell with a letter is the cue on that pad. Every other cell is coloured by what is playing in that bar: red for lows (kick and bass), green for mids, blue for highs, dark when a range is out. A white tick above a cell marks a bar where one of them comes in or drops out.</p>
 <div class="controls">
   <label>Phrase length
     <select id="size"><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option></select></label>
@@ -115,6 +118,17 @@ function barAt(t) {  // index of the bar playing at t, or -1 before the first
 function playFrom(t) { audio.currentTime = Math.max(0, t); audio.play(); }
 
 const PHRASE = 8;  // bars; what a section's length is checked against
+// Where a range of the track comes in or drops out, by bar.
+const BAND_WORD = {low: "lows", mid: "mids", high: "highs"};
+const describe = c => BAND_WORD[c.band] + (c.db > 0 ? " in" : " out") + " (" + (c.db > 0 ? "+" : "") + Math.round(c.db) + " dB)";
+const changesAt = new Map();
+for (const c of D.band_changes) { if (!changesAt.has(c.bar)) changesAt.set(c.bar, []); changesAt.get(c.bar).push(c); }
+function bandMoves(seconds) {  // what the three ranges do at, or a bar either side of, a time
+  if (!bars.length || seconds < bars[0] - 0.05) return "";
+  const i = nearest(bars, seconds), found = [];
+  for (const b of [i, i - 1, i + 1]) for (const c of changesAt.get(b) || []) found.push(describe(c));
+  return found.length ? "Here: " + found.join(", ") : "";
+}
 // The track as stretches, one per section, each starting on its own bar line:
 // {from, to, name, kind, color}. Phrases are counted from the start of each stretch.
 function stretches() {
@@ -157,7 +171,7 @@ function drawCues() {
     const li = document.createElement("li");
     li.style.setProperty("--c", cue.color);
     li.dataset.seconds = cue.seconds;
-    const pad = document.createElement("div"); pad.className = "pad"; pad.textContent = cue.pad;
+    const pad = document.createElement("div"); pad.className = "pad"; pad.textContent = cue.letter;
     const what = document.createElement("div"); what.className = "what";
     const name = document.createElement("b"); name.textContent = cue.name;
     const at = document.createElement("span"); at.textContent = clock(cue.seconds);
@@ -165,6 +179,8 @@ function drawCues() {
     const pos = document.createElement("div");
     pos.className = "where" + (where.ok === true ? " ok" : where.ok === false ? " off" : "");
     pos.textContent = where.text + (cue.unsure ? " · nothing else heard a change here" : "");
+    const moves = bandMoves(cue.seconds);
+    if (moves) { const ev = document.createElement("div"); ev.className = "moves"; ev.textContent = moves; pos.append(ev); }
     const plays = document.createElement("div"); plays.className = "plays";
     const lead = document.createElement("button"); lead.type = "button"; lead.textContent = "Lead-in";
     lead.title = "Play from " + LEAD_BARS + " bars before the cue";
@@ -210,7 +226,11 @@ function addBlock(part, first, last, cueOnBar) {
   for (let b = Math.max(first, 0); b < last; b++) {
     const cell = document.createElement("div"); cell.className = "bar"; cell.dataset.bar = b;
     const cue = cueOnBar ? cueOnBar.get(b) : null;
-    if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.pad; cell.title = cue.name; }
+    const shade = D.bands[b];
+    if (shade) cell.style.background = "rgb(" + Math.round(30 + 225 * shade[0]) + "," + Math.round(30 + 190 * shade[1]) + "," + Math.round(30 + 225 * shade[2]) + ")";
+    const changed = changesAt.get(b);
+    if (changed) { cell.classList.add("chg"); cell.title = changed.map(describe).join(", "); }
+    if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.letter; cell.title = cue.name + (cell.title ? " · " + cell.title : ""); }
     cell.addEventListener("click", ev => { ev.stopPropagation(); playFrom(bars[b]); });
     row.append(cell);
   }

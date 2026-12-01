@@ -35,6 +35,10 @@ class Analysis:
     # loud its kick and bass are (30 to 150 Hz). What tells a breakdown from a drop. None
     # for a track analysed before this was kept.
     bar_levels: list[tuple[float, float, float]] | None = None
+    # (bar start seconds, low dB, mid dB, high dB) for every bar: the three ranges a DJ
+    # mixer's EQ splits a track into. What the cue page draws, and where a part of the
+    # track comes in or drops out. None for a track analysed before this was kept.
+    bar_bands: list[tuple[float, float, float, float]] | None = None
 
 
 @dataclass(frozen=True)

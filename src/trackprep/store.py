@@ -86,8 +86,9 @@ def _analysis_from_json(text: str) -> Analysis:
     d = json.loads(text)
     d["sections"] = [Section(**s) for s in d["sections"]]
     d["energy_curve"] = [tuple(point) for point in d["energy_curve"]]
-    if d.get("bar_levels") is not None:
-        d["bar_levels"] = [tuple(bar) for bar in d["bar_levels"]]
+    for per_bar in ("bar_levels", "bar_bands"):
+        if d.get(per_bar) is not None:
+            d[per_bar] = [tuple(bar) for bar in d[per_bar]]
     return Analysis(**d)
 
 
@@ -224,13 +225,22 @@ class Store:
                              (json.dumps(analysis), track_id))
 
     @_locked
+    def set_bar_bands(self, track_id: int, bands: list[tuple[float, float, float, float]]) -> None:
+        """Add the bar-by-bar low, mid and high levels to a track analysed before they were
+        kept."""
+        self._set_per_bar(track_id, "bar_bands", bands)
+
+    @_locked
     def set_bar_levels(self, track_id: int, levels: list[tuple[float, float, float]]) -> None:
         """Add the bar-by-bar levels to a track analysed before they were kept."""
+        self._set_per_bar(track_id, "bar_levels", levels)
+
+    def _set_per_bar(self, track_id: int, field: str, levels: list[tuple]) -> None:
         row = self._db.execute("SELECT analysis FROM tracks WHERE id = ?", (track_id,)).fetchone()
         if row is None:
             raise KeyError(track_id)
         analysis = json.loads(row["analysis"])
-        analysis["bar_levels"] = [list(bar) for bar in levels]
+        analysis[field] = [list(bar) for bar in levels]
         with self._db:
             self._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?",
                              (json.dumps(analysis), track_id))

@@ -11,7 +11,8 @@ import numpy as np
 import soundfile as sf
 
 from trackprep import cues
-from trackprep.energy import SILENCE_DB, bar_levels, energy_curve, energy_score, rms_dbfs
+from trackprep.energy import (SILENCE_DB, bar_bands, bar_levels, energy_curve, energy_score,
+                              rms_dbfs)
 from trackprep.models import Analysis
 
 if TYPE_CHECKING:
@@ -135,4 +136,5 @@ def analyze(path: Path, structure: StructureModel) -> Analysis:
         energy=energy_score(samples, ANALYSIS_SR, bpm=bpm),
         energy_curve=energy_curve(samples, ANALYSIS_SR, downbeats),
         bar_levels=bar_levels(samples, ANALYSIS_SR, downbeats),
+        bar_bands=bar_bands(samples, ANALYSIS_SR, downbeats),
     )
