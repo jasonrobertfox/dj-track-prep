@@ -67,7 +67,7 @@ START_STAYS = "The start marker cannot be deleted, renamed or put on a pad."
 NOT_A_COLOR = "Pick one of the colors shown: they are the ones Serato can show."
 CUE_OUTSIDE = "A cue has to sit inside the track."
 LOOP_BAD = "A loop has to sit inside the track and be between a beat and two minutes long."
-LOOP_BARS_BAD = "A loop is 1 to 64 bars long."
+LOOP_BARS_BAD = "A loop is half a bar to 64 bars long."
 LOOPS_FULL = "All eight loop slots in this file are in use. Delete one first."
 LOOP_ALREADY = "That loop is already saved."
 NO_SUCH_LOOP = "This track has no loop of the tool's in that slot."
@@ -345,14 +345,14 @@ class Corrections:
             if held:
                 self._lock.release()
 
-    def add_loop(self, track_id: int, start: float, end: float, bars: int) -> None:
+    def add_loop(self, track_id: int, start: float, end: float, bars: float | None) -> None:
         """Save a loop from `start` to `end` seconds into the first free slot of the file."""
         with self._lock:
             track, _, _ = self._load(track_id)
             path = track["path"]
             if not path.is_file():
                 raise Gone(FILE_GONE)
-            if not 1 <= bars <= MAX_LOOP_BARS:
+            if not _bars_ok(bars):
                 raise Invalid(LOOP_BARS_BAD)
             if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end
                     and end <= track["analysis"].duration + 0.05
@@ -368,8 +368,7 @@ class Corrections:
                 slot = next((n for n in serato.LOOP_SLOTS if n not in used), None)
                 if slot is None:
                     raise Conflict(LOOPS_FULL)
-                loop = Loop(slot, round(start, 3), round(end, 3),
-                            "1 bar" if bars == 1 else f"{bars} bars")
+                loop = Loop(slot, round(start, 3), round(end, 3), loop_name(bars))
                 if any(round(l.start * 1000) == round(loop.start * 1000)
                        and round(l.end * 1000) == round(loop.end * 1000) for l in in_file):
                     raise Conflict(LOOP_ALREADY)
@@ -397,8 +396,8 @@ class Corrections:
                     raise Conflict(LOOP_REFUSED) from e
                 raise
 
-    def _check_loop(self, track: dict, start: float, end: float, bars: int) -> None:
-        if not 1 <= bars <= MAX_LOOP_BARS:
+    def _check_loop(self, track: dict, start: float, end: float, bars: float | None) -> None:
+        if not _bars_ok(bars):
             raise Invalid(LOOP_BARS_BAD)
         if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end
                 and end <= track["analysis"].duration + 0.05
@@ -406,7 +405,7 @@ class Corrections:
             raise Invalid(LOOP_BAD)
 
     def move_loop(self, track_id: int, slot: int, was: float, start: float, end: float,
-                  bars: int) -> None:
+                  bars: float | None) -> None:
         """Move a loop the tool saved to `start`..`end`, keeping its slot. `was` is where the
         page showed it, so a tap on a stale row cannot move another loop."""
         with self._lock:
@@ -420,8 +419,7 @@ class Corrections:
                          and abs(r.start - was) <= SAME_CUE_SECONDS), None)
             if mine is None:
                 raise NotFound(NO_SUCH_LOOP)
-            moved = Loop(slot, round(start, 3), round(end, 3),
-                         "1 bar" if bars == 1 else f"{bars} bars")
+            moved = Loop(slot, round(start, 3), round(end, 3), loop_name(bars))
             others = [r for r in record if r is not mine]
             try:
                 in_file = serato.read_loops(path)
@@ -759,3 +757,20 @@ class Refitter:
                 self.mood_model.fit(self.store.confirmed_examples(), self.store.vocabulary())
             except Exception:
                 log.exception("Could not refit the mood model; keeping the previous one")
+
+
+def _bars_ok(bars: float | None) -> bool:
+    """A loop is set by a bar count (half a bar up to 64), or by In and Out (None)."""
+    return bars is None or (math.isfinite(bars) and 0.5 <= bars <= MAX_LOOP_BARS)
+
+
+def loop_name(bars: float | None) -> str:
+    """What a saved loop is called in the DJ software: its length in bars, or Loop for one
+    set by In and Out that is not a whole number of half bars."""
+    if bars is None:
+        return "Loop"
+    if bars == 0.5:
+        return "1/2 bar"
+    if bars == int(bars):
+        return "1 bar" if bars == 1 else f"{int(bars)} bars"
+    return f"{bars:g} bars"

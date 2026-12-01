@@ -130,12 +130,10 @@ A drop cue sits on the first beat the kick and bass are in.
 **Editing cues:** drag a code onto another pad to swap them; tap one to move, rename or delete
 it; tap an empty pad (+) to add one. Your changes stay. Colors per name are on Settings.
 
-**Loops** are yours to set; the tool never picks one. On a track's deck, tap a bar count
-(1, 2, 4, 8 or 16) to hear that many bars go round from the cue you are on, or from the
-line, and **beat** back or forward to slide it. **Save loop** writes it into the file as a
-Serato saved loop; a saved loop slid and saved again keeps its slot. Saved loops are a
-Serato DJ Pro feature: DJ Lite does not show them, and they wait in the file until Pro
-does. This has not been checked in Pro yet.
+**Loops** are yours; the tool never picks one. On the deck tap a bar count (1/2 to 16), or
+In and Out, then change the count or slide it a **beat** while it plays. **Save loop**
+writes a Serato saved loop (DJ Pro only; not yet checked there). **Lyrics** show under the
+close-up, word by word; the strip on top is green where there is no voice to loop over.
 
 To check them, tap **Preview cues and phrases** on a track's row. The cue page plays a small preview of the
 track, lists each cue with a "Lead-in" button (from 2 bars before it), shows whether each

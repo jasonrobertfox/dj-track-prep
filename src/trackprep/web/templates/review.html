@@ -127,6 +127,8 @@
   .deck .stemnote { color: var(--muted); font-size: .85em; }
   .deck .loopnote { color: var(--muted); font-size: .85em; flex-basis: 100%; }
   .deck .looprow .unit { color: var(--muted); font-size: .9em; }
+  .deck .loopin.set { border-color: #f0c850; color: #f0c850; }
+  .deck .lyric span.on { color: #fff; background: rgba(224,112,216,.45); border-radius: 3px; }
   .deck .loopsave { background: var(--on); border-color: var(--on); color: #000; }
   .deck .loopplay.on { border-color: var(--accent); color: var(--accent); }
   .deck .looplist .theirs { color: var(--muted); font-size: .85em; }
@@ -139,6 +141,17 @@
   .deck select { font: inherit; min-height: 40px; border-radius: 8px; border: 1px solid var(--line);
                  background: #1a1a1a; color: var(--text); padding: 0 8px; }
   .deck .delcue { color: var(--warn); }
+  .deck .lyric { min-height: 1.4em; margin-top: 6px; font-size: .95em; color: #f3c6f0; text-align: center; }
+  .deck .lyric:empty::before { content: "\00a0"; }
+  .deck details.lyrics { margin-top: 8px; }
+  .deck details.lyrics summary { cursor: pointer; color: var(--muted); font-size: .9em; min-height: 32px; }
+  .deck .lyriclist { max-height: 220px; overflow-y: auto; display: grid; gap: 2px; margin-top: 4px; }
+  .deck button.lyricline { min-height: 32px; border-radius: 6px; text-align: left; font-size: .85em;
+                           padding: 2px 8px; display: flex; gap: 8px; }
+  .deck button.lyricline small { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .deck button.lyricline.now { border-color: #f3c6f0; }
+  .deck .voicekey { color: var(--muted); font-size: .8em; margin-top: 4px; }
+  .deck .voicekey i { display: inline-block; width: 10px; height: 6px; margin: 0 3px 0 8px; vertical-align: middle; }
   .deck .addcue { background: var(--on); border-color: var(--on); color: #000; }
   .deck label { color: var(--muted); font-size: .9em; display: flex; align-items: center; gap: 6px; }
   button.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted); }
@@ -336,6 +349,7 @@ async function outlineOf(id) {
 const ZOOMS = [2, 4, 8, 16, 32];  // bars across the close-up
 const DECK_HTML =
   '<canvas class="zoom"></canvas>' +
+  '<div class="lyric" aria-live="off"></div>' +
   '<div class="moves"><button type="button" class="pp" aria-label="Play or pause">&#9654;</button><span class="at">0:00.00</span>' +
   '<button type="button" data-zoom="1" aria-label="Zoom out">&minus;</button><button type="button" data-zoom="-1" aria-label="Zoom in">+</button>' +
   '<label><input type="checkbox" class="snap" checked> Snap to beat</label>' +
@@ -348,8 +362,9 @@ const DECK_HTML =
   '<button type="button" class="stem" data-stem="bass">BASS</button><button type="button" class="stem" data-stem="drums">DRUMS</button>' +
   '<span class="stemnote"></span></div>' +
   '<div class="moves looprow"><b>Loop</b><span class="unit loopfrom"></span>' +
-  '<button type="button" data-loop="1">1</button><button type="button" data-loop="2">2</button><button type="button" data-loop="4">4</button>' +
+  '<button type="button" data-loop="0.5" aria-label="Half a bar">&frac12;</button><button type="button" data-loop="1">1</button><button type="button" data-loop="2">2</button><button type="button" data-loop="4">4</button>' +
   '<button type="button" data-loop="8">8</button><button type="button" data-loop="16">16</button><span class="unit">bars</span>' +
+  '<button type="button" class="loopin" title="Loop in: where the loop starts">In</button><button type="button" class="loopout" title="Loop out: where it ends, and it starts going round">Out</button>' +
   '<button type="button" class="loopshift" data-shift="-1" hidden aria-label="Move the loop one beat back">&#9664; beat</button>' +
   '<button type="button" class="loopshift" data-shift="1" hidden aria-label="Move the loop one beat forward">beat &#9654;</button>' +
   '<button type="button" class="loopsave" hidden>Save loop</button><button type="button" class="loopoff" hidden>Stop loop</button>' +
@@ -362,6 +377,8 @@ const DECK_HTML =
   '<div class="moves editrow" hidden><label>Name <select class="rename"></select></label><button type="button" class="delcue">Delete cue</button></div>' +
   '<div class="moves addrow" hidden><span class="what addwhat"></span><select class="newname"></select>' +
   '<button type="button" class="addcue">Add cue here</button><button type="button" class="canceladd">Cancel</button></div>' +
+  '<details class="lyrics" hidden><summary>Lyrics</summary><div class="lyriclist"></div></details>' +
+  '<p class="voicekey" hidden>Strip at the top: <i style="background:#e070d8"></i>voice <i style="background:#3dbe7a"></i>no voice, clean for a loop</p>' +
   '<p class="tip">Tap a cue code above to move, rename or delete it; tap an empty pad (+) to add one; drag a code onto another pad to swap them.</p>';
 const CUE_NAMES = {{ (cue_names or []) | tojson }};
 function deckPos() {
@@ -405,7 +422,9 @@ async function openDeck(id, src, button) {
     if (button.classList.contains("empty")) Object.assign(mine, {sel: null, adding: +button.dataset.pad, pending: null});
     else Object.assign(mine, {sel: +button.dataset.pad, adding: null, name: button.dataset.name, color: button.dataset.color, from: +button.dataset.seconds, pending: null});
   }
-  if (!grids.has(id) || (grids.get(id).stems || []).length < 4) {  // its stems may have arrived since
+  const cached = grids.get(id);
+  // Its stems, or its lyrics, may have arrived since it was last fetched.
+  if (!cached || (cached.stems || []).length < 4 || ((cached.stems || []).includes("vocals") && !cached.lyrics)) {
     try { grids.set(id, await (await fetch("/tracks/" + id + "/grid")).json()); } catch (e) {}
   }
   if (deck !== mine) return;
@@ -458,6 +477,7 @@ function showDeck() {
   box.querySelector(".loopsave").hidden = !d.loop || d.loop.slot !== null;
   box.querySelector(".loopoff").hidden = !d.loop;
   for (const b of box.querySelectorAll(".loopshift")) b.hidden = !d.loop;
+  box.querySelector(".loopin").classList.toggle("set", d.loopIn !== null && d.loopIn !== undefined);
   const saved = d.grid ? d.grid.loops || [] : [], going = d.loop ? d.loop.slot : null;
   const listed = JSON.stringify(saved) + going;
   if (listed !== d.listed) {  // drawn again only when it changes: these are buttons
@@ -482,6 +502,48 @@ function showDeck() {
         list.append(theirs);
       }
     }
+  }
+  const lyr = d.grid && d.grid.lyrics, lines = lyr ? lyr.lines : [];
+  box.querySelector(".voicekey").hidden = !(d.grid && (d.grid.voice || []).length);
+  const list = box.querySelector("details.lyrics");
+  list.hidden = !lines.length;
+  if (lines.length && list.dataset.for !== String(d.id)) {
+    list.dataset.for = String(d.id);
+    // How far to trust them: how many lines matched the song's published lyrics (R111).
+    const checked = lyr.checked, agreed = checked && checked.agreed;
+    list.querySelector("summary").textContent = "Lyrics" + (!checked ? "" :
+      agreed === null || agreed === undefined ? " (not found on " + checked.source + ", as heard)" :
+      agreed < 0.2 ? " (" + checked.source + " lyrics did not match, as heard)" :
+      " (" + Math.round(agreed * 100) + "% of lines matched " + checked.source + ")");
+    list.querySelector(".lyriclist").replaceChildren(...lines.map(([at, , text]) => {
+      const b = document.createElement("button"), t = document.createElement("small");
+      b.type = "button"; b.className = "lyricline"; b.dataset.at = at;
+      t.textContent = stamp(at).slice(0, -3);
+      b.append(t, document.createTextNode(text));
+      return b;
+    }));
+  }
+  const pos = deckPos();
+  let sung = -1;
+  for (let i = 0; i < lines.length && lines[i][0] <= pos + 0.05; i++) if (pos < lines[i][1] + 1.0) sung = i;
+  const lyricEl = box.querySelector(".lyric"), line = sung >= 0 ? lines[sung] : null;
+  if (lyricEl.dataset.line !== String(line ? line[0] : "")) {
+    lyricEl.dataset.line = line ? line[0] : "";
+    // Each word in its own span, so the one being sung can be lit; words are text, never HTML.
+    const words = line && line[3] && line[3].length ? line[3] : null;
+    lyricEl.replaceChildren(...(words ? words.flatMap(([ws, we, w], k) => {
+      const s = document.createElement("span");
+      s.textContent = w; s.dataset.at = ws; s.dataset.end = we;
+      return k ? [document.createTextNode(" "), s] : [s];
+    }) : line ? [document.createTextNode(line[2])] : []));
+  }
+  for (const s of lyricEl.querySelectorAll("span")) {
+    const on = pos >= +s.dataset.at - 0.05 && pos < Math.max(+s.dataset.end, +s.dataset.at + 0.25);
+    if (s.classList.contains("on") !== on) s.classList.toggle("on", on);
+  }
+  if (d.sung !== sung) {
+    d.sung = sung;
+    for (const b of list.querySelectorAll("button.lyricline")) b.classList.toggle("now", +b.dataset.at === (sung >= 0 ? lines[sung][0] : -1));
   }
   const note = box.querySelector(".stemnote");
   if (d.grid && !have.length) note.textContent = "Not separated for this track yet.";
@@ -542,9 +604,19 @@ function drawZoom() {
     c.fillStyle = bars.has(b.toFixed(3)) ? (heard ? "#777" : "#4d4d4d") : (heard ? "#383838" : "#2b2b2b");
     c.fillRect(x(b), 0, 1, h);
   } else for (const b of g.bars) { if (b >= t0 && b <= t0 + span) { c.fillStyle = "#555"; c.fillRect(x(b), 0, 1, h); } }
+  // How much voice each bar has, along the top: pink where there is a voice, green where
+  // there is none to speak of (clean for a loop).
+  for (const [a, b, level] of g.voice || []) {
+    if (b < t0 || a > t0 + span) continue;
+    c.fillStyle = level <= -15 ? "#3dbe7a" : level <= -6 ? "rgba(224,112,216,.45)" : "#e070d8";
+    c.fillRect(x(a), 0, Math.max(1, x(b) - x(a) - 1), 4);
+  }
   // The saved loops, and brighter the one going round now.
   const spans = (g.loops || []).map(l => [l.start, l.end, "L" + l.slot, d.loop && d.loop.slot === l.slot]);
   if (d.loop && d.loop.slot === null) spans.push([d.loop.a, d.loop.b, "", true]);
+  if (d.loopIn !== null && d.loopIn !== undefined && d.loopIn >= t0 && d.loopIn <= t0 + span) {
+    c.fillStyle = "#f0c850"; c.fillRect(x(d.loopIn) - 1, 0, 2, h);
+  }
   for (const [a, b, label, lit] of spans) {
     if (b < t0 || a > t0 + span) continue;
     c.fillStyle = lit ? "rgba(240,200,80,.30)" : "rgba(240,200,80,.12)";
@@ -636,19 +708,62 @@ function wireDeck(d) {
     if (b.dataset.loop && g) {
       // A loop of that many bars, from the cue being worked on or else from the line. Its
       // length is that many bars of this track's own beats, so it comes round on the beat.
-      const from = d.sel !== null ? (d.pending === null ? d.from : d.pending) : deckPos();
-      const beats = g.beats, count = 4 * +b.dataset.loop;  // four beats to the bar
+      const going = d.loop && Exact.loaded === d.id && Exact.loop ? d.loop : null;
+      // With a loop going round, the count changes that loop: same start, new length.
+      const from = going ? going.a : d.sel !== null ? (d.pending === null ? d.from : d.pending) : deckPos();
+      const beats = g.beats, count = Math.round(4 * +b.dataset.loop);  // four beats to the bar
       if (beats.length < 2) { loopNote(d, "No beats were found in this track, so a loop cannot be counted in bars."); return; }
       let i = 0;
       for (let k = 1; k < beats.length; k++) if (Math.abs(beats[k] - from) < Math.abs(beats[i] - from)) i = k;
-      const a = d.sel === null && snap ? beats[i] : from;
+      const a = going ? going.a : d.sel === null && snap ? beats[i] : from;
       // The grid's very first beat may be one pulled in to 0:00, so the gap after it can
       // be short: the length is measured from the second beat then.
       const j = i === 0 && count + 1 < beats.length ? 1 : i;
       const end = j + count < beats.length ? a + (beats[j + count] - beats[j]) : null;
-      if (end === null || end > g.duration) { loopNote(d, "Not enough of the track is left for " + b.dataset.loop + " bars from there."); return; }
+      if (end === null || end > g.duration) { loopNote(d, "Not enough of the track is left for " + (+b.dataset.loop === 0.5 ? "half a bar" : b.dataset.loop + " bars") + " from there."); return; }
       loopNote(d, "");
+      d.loopIn = null;  // a counted loop takes the place of any In he had tapped
+      if (going) {
+        // A saved loop of his made longer or shorter is moved in place when saved again.
+        const saved = going.slot !== null ? (g.loops || []).find(v => v.slot === going.slot) : null;
+        const replaces = going.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null);
+        d.loop = {a, b: +end.toFixed(3), bars: +b.dataset.loop, slot: null, replaces};
+        Exact.changeLoop(d.loop.a, d.loop.b);
+        showDeck();
+        return;
+      }
       startLoop(d, {a, b: end, bars: +b.dataset.loop, slot: null});
+      return;
+    }
+    if (b.classList.contains("loopin")) {  // where a loop of his own length starts
+      const t = deckPos();
+      d.loopIn = snap && g && g.beats.length ? nearestIn(g.beats, t) : t;
+      loopNote(d, "Loop in at " + stamp(d.loopIn) + ". Tap Out where it should end.");
+      showDeck();
+      return;
+    }
+    if (b.classList.contains("loopout")) {
+      const t = deckPos(), out = snap && g && g.beats.length ? nearestIn(g.beats, t) : t;
+      const a = d.loopIn !== null && d.loopIn !== undefined ? d.loopIn : (d.loop ? d.loop.a : null);
+      if (a === null || out <= a + 0.2) { loopNote(d, a === null ? "Tap In first, where the loop starts." : "Out has to be after In."); return; }
+      const barLen = g && g.bpm > 0 ? 240 / g.bpm : 2, length = (out - a) / barLen;
+      const half = Math.round(length * 2) / 2;  // a count only names it; past 64 bars it is "Loop"
+      const whole = Math.abs(length * 2 - half * 2) < 0.06 && half >= 0.5 && half <= 64 ? half : null;
+      const going = d.loop && Exact.loaded === d.id && Exact.loop ? d.loop : null;
+      const saved = going && going.slot !== null ? (g.loops || []).find(v => v.slot === going.slot) : null;
+      const replaces = going && Math.abs(going.a - a) < 0.002 ? (going.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null)) : null;
+      d.loopIn = null;
+      loopNote(d, "");
+      if (going && Math.abs(going.a - a) < 0.002) {
+        d.loop = {a, b: +out.toFixed(3), bars: whole, slot: null, replaces};
+        Exact.changeLoop(a, d.loop.b);
+        showDeck();
+      } else startLoop(d, {a, b: +out.toFixed(3), bars: whole, slot: null});
+      return;
+    }
+    if (b.classList.contains("lyricline")) {  // the deck's line goes to where this is sung
+      go(+b.dataset.at, deckPlaying());
+      showDeck();
       return;
     }
     if (b.classList.contains("delcue") && d.sel) {
@@ -678,17 +793,20 @@ function wireDeck(d) {
       }
       loopNote(d, "");
       const saved = L.slot !== null ? (g.loops || []).find(v => v.slot === L.slot) : null;
-      const bars = L.bars || (saved && parseInt(saved.name, 10)) || Math.max(1, Math.round((L.b - L.a) / (g.bpm > 0 ? 240 / g.bpm : 2)));
+      // Its count read back the way the server names it: "1/2 bar", "1.5 bars", "Loop" (none).
+      const named = saved ? (saved.name === "1/2 bar" ? 0.5 : parseFloat(saved.name)) : NaN;
+      const bars = L.bars || (Number.isFinite(named) && named >= 0.5 && named <= 64 ? named : null);
       const replaces = L.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null);
-      startLoop(d, {a: +(L.a + by).toFixed(3), b: +(L.b + by).toFixed(3), bars: Math.min(64, bars), slot: null, replaces});
+      d.loopIn = null;
+      startLoop(d, {a: +(L.a + by).toFixed(3), b: +(L.b + by).toFixed(3), bars, slot: null, replaces});
       return;
     }
     if (b.classList.contains("loopplay")) {
       const l = (g ? g.loops || [] : []).find(v => v.slot === +b.dataset.slot);
-      if (l) startLoop(d, {a: l.start, b: l.end, bars: null, slot: l.slot});
+      if (l) { d.loopIn = null; startLoop(d, {a: l.start, b: l.end, bars: null, slot: l.slot}); }
       return;
     }
-    if (b.classList.contains("loopoff")) { d.loop = null; Exact.clearLoop(); showDeck(); return; }
+    if (b.classList.contains("loopoff")) { d.loop = null; d.loopIn = null; Exact.clearLoop(); showDeck(); return; }
     if (b.classList.contains("loopsave") && d.loop) {
       const L = d.loop, old = L.replaces;
       if (old) changeLoops(d, "/tracks/" + d.id + "/loops/" + old.slot + "/move", {was: old.start, start: L.a, end: L.b, bars: L.bars}, L);
@@ -1122,7 +1240,8 @@ async function working() {
     refreshUpdated(p.cues);
     const behind = p.cues && p.cues.current < p.cues.total;
     const drawing = p.waveforms && p.waveforms.ready < p.waveforms.total;
-    if (!(p.running && (p.current || p.waiting.length || behind)) && !drawing) { line.hidden = true; return; }
+    const writing = p.lyrics && !p.lyrics.off && p.lyrics.doing;
+    if (!(p.running && (p.current || p.waiting.length || behind)) && !drawing && !writing) { line.hidden = true; return; }
     line.replaceChildren();
     if (p.current || p.waiting.length) {
       line.append(p.current
@@ -1137,7 +1256,8 @@ async function working() {
       line.append("Cue model v" + p.cues.version + ": " + p.cues.current + " of " + p.cues.total +
                   " tracks updated" + (p.cues.doing ? ", now " + p.cues.doing : "") + ". ");
     }
-    if (drawing) line.append("Waveforms ready: " + p.waveforms.ready + " of " + p.waveforms.total + ".");
+    if (drawing) line.append("Waveforms ready: " + p.waveforms.ready + " of " + p.waveforms.total + ". ");
+    if (writing) line.append("Lyrics: " + p.lyrics.ready + " of " + p.lyrics.total + " tracks" + (p.lyrics.doing ? ", now " + p.lyrics.doing : "") + ".");
     line.hidden = false;
   } catch (e) { line.hidden = true; }
 }

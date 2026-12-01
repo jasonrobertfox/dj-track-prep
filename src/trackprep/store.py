@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS cues (
     edited INTEGER NOT NULL DEFAULT 0,
     origin REAL
 );
+CREATE TABLE IF NOT EXISTS lyrics (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    stretches TEXT NOT NULL,
+    lines TEXT NOT NULL,
+    checked TEXT
+);
 CREATE TABLE IF NOT EXISTS cue_colors (
     name TEXT PRIMARY KEY,
     color TEXT NOT NULL
@@ -169,6 +176,9 @@ class Store:
                 self._db.execute("ALTER TABLE cues ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
             if "origin" not in columns:  # made before a moved cue remembered where it came from
                 self._db.execute("ALTER TABLE cues ADD COLUMN origin REAL")
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(lyrics)")}
+            if columns and "checked" not in columns:  # made before lyrics were checked
+                self._db.execute("ALTER TABLE lyrics ADD COLUMN checked TEXT")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(playlist_items)")}
             if "thumbnail" not in columns:  # a database made before covers came from the playlist
                 self._db.execute("ALTER TABLE playlist_items ADD COLUMN thumbnail TEXT")
@@ -474,6 +484,52 @@ class Store:
         with self._db:
             self._db.execute("DELETE FROM cue_removals WHERE track_id = ? AND seconds = ?",
                              (track_id, seconds))
+
+    # -- lyrics (R111) ---------------------------------------------------------
+    # Kept in the record only, never in the music file.
+
+    @_locked
+    def save_lyrics(self, track_id: int, version: int, stretches, lines, checked: dict | None = None) -> None:
+        """Where the vocals are ((start, end) seconds) and the lines sung (each with
+        .start, .end, .text), made by lyrics version `version`."""
+        with self._db:
+            self._db.execute(
+                "INSERT INTO lyrics (track_id, version, stretches, lines, checked) VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(track_id) DO UPDATE SET version = excluded.version,"
+                " stretches = excluded.stretches, lines = excluded.lines, checked = excluded.checked",
+                (track_id, version, json.dumps([[a, b] for a, b in stretches]),
+                 json.dumps([[l.start, l.end, l.text, [list(w) for w in getattr(l, "words", ())]]
+                             for l in lines]),
+                 json.dumps(checked) if checked is not None else None))
+
+    @_locked
+    def get_lyrics(self, track_id: int) -> dict | None:
+        """{"vocals": [[start, end], ...], "lines": [[start, end, text, [[start, end, word],
+        ...]], ...]}, or None."""
+        r = self._db.execute("SELECT stretches, lines, checked FROM lyrics WHERE track_id = ?",
+                             (track_id,)).fetchone()
+        if r is None:
+            return None
+        return {"vocals": json.loads(r["stretches"]), "lines": json.loads(r["lines"]),
+                "checked": json.loads(r["checked"]) if r["checked"] else None}
+
+    @_locked
+    def unchecked_lyrics(self) -> list[int]:
+        """Tracks whose lines were kept without the published-lyrics check (site not reached)."""
+        return [r["track_id"] for r in self._db.execute(
+            "SELECT track_id FROM lyrics WHERE checked IS NULL AND lines != '[]' ORDER BY track_id DESC")]
+
+    @_locked
+    def lyrics_version(self, track_id: int) -> int:
+        r = self._db.execute("SELECT version FROM lyrics WHERE track_id = ?", (track_id,)).fetchone()
+        return 0 if r is None else r["version"]
+
+    @_locked
+    def lyrics_counts(self, version: int) -> tuple[int, int]:
+        """(tracks with lyrics made by `version` or later, all tracks)."""
+        done = self._db.execute("SELECT COUNT(*) FROM lyrics WHERE version >= ?", (version,)).fetchone()[0]
+        total = self._db.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        return done, total
 
     # -- loops ---------------------------------------------------------------
     # The saved loops the tool itself wrote into a track's file (R108). What a file holds

@@ -417,3 +417,23 @@ def test_moving_a_loop_changed_in_the_dj_software_leaves_theirs(client, processe
                     json={"was": 28.0, "start": 28.5, "end": 44.5, "bars": 8})
     assert r.status_code == 409 and "changed in your DJ software" in r.json()["detail"]
     assert read_loops(path) == [Loop(1, 28.0, 36.0, "Theirs")] and store.get_loops(track_id) == []
+
+
+# --- half a bar, and In and Out -----------------------------------------------------------------
+
+def test_half_a_bar_and_an_in_and_out_loop_are_saved_and_named(client, processed_track, store):
+    track_id, path = processed_track
+    assert _add(client, track_id, 28.0, 29.0, bars=0.5).json()["loops"][0]["name"] == "1/2 bar"
+    r = client.post(f"/tracks/{track_id}/loops", json={"start": 40.0, "end": 45.3})  # In and Out
+    assert r.status_code == 200 and r.json()["loops"][1]["name"] == "Loop"
+    assert [l.name for l in read_loops(path)] == ["1/2 bar", "Loop"]
+    r = client.post(f"/tracks/{track_id}/loops/1/move", json={"was": 28.0, "start": 28.0, "end": 32.0, "bars": 2})
+    assert r.status_code == 200 and read_loops(path)[0] == Loop(1, 28.0, 32.0, "2 bars")
+
+
+@pytest.mark.parametrize("bars", [0.25, 0, 65, -1])
+def test_a_bar_count_outside_half_a_bar_to_64_is_refused(client, processed_track, bars):
+    track_id, path = processed_track
+    before = path.read_bytes()
+    assert _add(client, track_id, 28.0, 30.0, bars=bars).status_code == 422
+    assert path.read_bytes() == before

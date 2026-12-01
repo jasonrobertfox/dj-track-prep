@@ -51,6 +51,7 @@ class Settings:
     level_audio: bool = True  # bring every track to `target_lufs`, losslessly
     target_lufs: float = -14.0
     playlist: str | None = None  # a YouTube Music playlist link or id to check the library against
+    lyrics_check: bool = True  # check Whisper's words against LRCLIB's published lyrics (R111)
     mood_prompts: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MOOD_PROMPTS))
 
     @property
@@ -91,7 +92,7 @@ def load_settings(path: Path | None = None) -> Settings:
         if key in data:
             setattr(settings, key, Path(data[key]).expanduser())
     for key in ("lookup_enabled", "acoustid_key", "setbucket_mode", "structure_package",
-                "level_audio", "inbox_name", "playlist"):
+                "level_audio", "inbox_name", "playlist", "lyrics_check"):
         if key in data:
             setattr(settings, key, data[key])
     if "target_lufs" in data:

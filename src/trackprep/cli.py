@@ -243,6 +243,8 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
         watcher.start()
         app.state.recuer.start(stop)  # cues follow the cue model in the background (R97)
         app.state.preparer.start(stop)  # previews and waveforms made ahead of time (R101)
+        if app.state.lyricist is not None:
+            app.state.lyricist.start(stop)  # lyrics from each vocals stem (R111)
         _start_playlist_reader(settings, stop)
         try:
             _run_web_server(app)

@@ -104,6 +104,8 @@ Jason before building; do not assume the Serato path stays the primary one.
   - `serato.py` -- Serato cue tags, saved loops and crate. Use its `_Markers2`, never
     serato-tools' `TrackCuesV2` directly: the library cannot read back a long frame (R108).
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
+  - `lyrics.py`, `lyrics_check.py` -- lyrics from each vocals stem with Whisper, checked
+    against LRCLIB; kept in the record only (R111).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.
   - `artwork.py`, `lookup.py` -- cover image; optional online lookup.
   - `store.py`, `config.py`, `models.py`, `cli.py`.

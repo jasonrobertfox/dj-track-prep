@@ -872,17 +872,62 @@ Made with Jason in Claude Code, after the first build.
   rule letting in port 8765 from Tailscale's addresses only (100.64.0.0/10); it is added
   only on Jason's word. *Cost:* the PC must be on and awake. Playing music never depends on
   it. *Not checked:* from the phone over mobile data.
+- **R111.** Lyrics, timed word by word, to help pick cues and loops. Jason said yes to the
+  download (OpenAI's Whisper "small", 927 MB from huggingface.co, kept in the local model
+  cache like the others, run on this computer's processor): "yeah download and the goal is
+  to use it to help select loop and cue points". Then "lets highlight the word as it is
+  said", and yes to checking against published lyrics ("yeah we can do both").
+  - **Where the voice is** comes from the stem levels already measured for every track
+    (`Analysis.bar_stems`, R95), not from the vocals stem's loudness alone: on the dense
+    remixes synths bleed into the stem, which then reads as voice nearly everywhere. Each
+    bar is judged against the track's usual vocal level, taken from the bars over an
+    absolute floor of -40 dB; a bar 15 dB or more under it, or under the floor, is clean.
+    On the library, the two tracks with no singing never reach -40 dB, and every track
+    with singing peaks between -33 and -15 dB. Vocal-heavy remixes have a voice in 80 to
+    97% of their bars; Kerala Dust - Kylie has one in a third.
+  - **Whisper** hears only the bars with a voice, 28 s at a time, with a time for each word.
+    It makes things up over music without a voice ("Thank you for watching" again and
+    again) and gets stuck on a word ("hey, hey, hey, ..." for a whole line), so: lines
+    that are only filler, that start in a clean bar, or that are one letter held are
+    dropped; a word said more than four times running, or a short phrase more than three,
+    is cut there; a line said a fourth time in a row is dropped.
+  - **Checked against published lyrics** from LRCLIB (lrclib.net), free, no account; it is
+    sent the artist and the title without "(feat. ...)", nothing else, and up to five
+    published versions come back. A remix chops and reorders the vocal, so each heard line
+    is matched on its own against the published line (or two run together) closest to it;
+    in a line that matches, published spellings are used and a word heard where one
+    published word stands is put right. Whisper's timing is always kept: it is timed to
+    this file. The share of lines that matched is kept and shown on the deck; the published
+    lyrics are not stored. Offline, or not found, the lines stay as heard. Off with
+    `lyrics_check = false` in the config file.
+  - **On the deck:** the line being sung under the close-up with the word being sung lit;
+    every line listed, tap one to put the deck's line there (then Set here, Add cue here
+    or a bar count); a strip along the top of the close-up, pink where there is a voice and
+    green where there is none (clean for a loop). The tool places no cue or loop from it.
+  - **In the record only** (`lyrics` table), never in the music file. A background worker
+    (`lyrics.Lyricist`) does every track whose stems are kept, newest first, one at a time,
+    when nothing is being processed. On this computer a track takes about 2 to 8 minutes,
+    so the library takes the best part of a day the first time, with the page up.
+  - **Quality,** from trial runs on four tracks: clear vocals come out mostly right
+    ("Now you're just somebody that I used to know", "I walked into the room dripping in
+    gold"); a rough vocal over a dense remix comes out partly wrong, with the timing right.
+  Reviewed before rollout (two reviewers, a skeptic on each finding): the voice was judged
+  against the track alone, so an instrumental or a short vocal hook read as voice in every
+  bar (fixed with the floor above); a held letter lost its case and numbers lost digits; a
+  deck opened before a track's lyrics were ready never showed them until a reload. Fixed.
+  *Left:* the progress count's total includes tracks that will never have stems.
+- **R112.** Loops: change one while it plays, In and Out, half a bar. Jason: "when i change a
+  number of bars for a loop, it should jsut continue to play and extand the loop or cut it
+  back if it hasn't gone that far so i can experiment, you can also just put an in, out and
+  1/2 bar button". A bar count while a loop goes round keeps its start and changes its
+  length without stopping; past the new end, it carries on from the start. In marks where a
+  loop starts and Out where it ends (both on a beat with Snap on), and it starts going
+  round; Out again moves the end. Half a bar joins the counts. A loop set by In and Out is
+  named by its length in bars when that is a whole number of half bars, else "Loop". A
+  saved loop made longer or shorter is moved in place when saved again (R108).
 
 Not done yet, agreed or proposed in the same session:
 
-- Synced lyrics in the deck (asked 2026-12-01; whether to download a speech model for it
-  was put to Jason twice and not answered). Notes for whoever builds them: `serato_tools` already has
-  `TrackCuesV2.LoopEntry` (index, start, end, color, locked, name) and `serato.py` already
-  keeps existing loops, so writing loops needs no new dependency; saved loops are a Serato
-  DJ Pro feature (eight a track) and Pro's sampler can play a slot from a track's cue or
-  loop; none of the 130 files carries lyrics tags; a lyrics site's timing is for the
-  original recording and will not fit a remix, so timing would have to come from the
-  vocals stem.
 - Using the stems for cues (R95).
 - Running `trackprep covers` by itself when a new track is filed.
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file

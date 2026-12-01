@@ -123,6 +123,15 @@ const Exact = (() => {
       loop = {a: Math.max(0, a), b: Math.min(buffer.duration, b)};
       start(loop.a);
     },
+    // Make the loop going round longer or shorter (or move it) and carry on playing: from
+    // where it is when that is inside the new loop, else from the new loop's start.
+    changeLoop(a, b) {
+      if (!buffer || !(b > a)) return;
+      const t = time();
+      loop = {a: Math.max(0, a), b: Math.min(buffer.duration, b)};
+      const at = t >= loop.a && t < loop.b ? t : loop.a;
+      if (running) start(at); else { offset = at; looped = true; changed(); }
+    },
     // Let go of the loop: the track plays on from where it is.
     clearLoop() {
       if (!loop) return;

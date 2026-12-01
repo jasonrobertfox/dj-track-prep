@@ -34,6 +34,7 @@ from trackprep.camelot import mixes_with, to_camelot
 from trackprep.config import Settings
 from trackprep.moods import MoodModel
 from trackprep.progress import Progress
+from trackprep.lyrics import Lyricist, vocal_bars
 from trackprep.store import Store
 from trackprep.tailnet import TailnetName
 from trackprep.web.corrections import (
@@ -106,7 +107,7 @@ class CueColor(BaseModel):
 class NewLoop(BaseModel):
     start: float  # seconds
     end: float  # seconds
-    bars: int  # how long he asked for, for its name
+    bars: float | None = None  # how long he asked for, for its name; None when set by In and Out
 
 
 class ShownLoop(BaseModel):
@@ -117,7 +118,7 @@ class MovedLoop(BaseModel):
     was: float  # where the page showed the loop it means
     start: float
     end: float
-    bars: int
+    bars: float | None = None
 
 
 class PairAnswer(BaseModel):
@@ -163,6 +164,13 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
     preparer = preview.Preparer(store, settings.db_path.parent / preview.FOLDER,
                                 busy=lambda: bool(progress and progress.snapshot()["current"]))
     app.state.preparer = preparer
+    # Lyrics, timed from each track's vocals stem, in the background (R111). Only with the
+    # models at hand (`trackprep run`). The caller starts it: `app.state.lyricist`.
+    lyricist = None
+    if embedder is not None:
+        lyricist = Lyricist(store, settings,
+                            busy=lambda: bool(progress and progress.snapshot()["current"]))
+    app.state.lyricist = lyricist
 
     @app.middleware("http")
     async def same_site_only(request: Request, call_next):
@@ -231,6 +239,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
                              if per_track else None),
             "cues": recuer.snapshot() if recuer is not None else None,
             "waveforms": preparer.snapshot(),
+            "lyrics": lyricist.snapshot() if lyricist is not None else None,
         })
 
     @app.get("/tracks/{track_id}/row", response_class=HTMLResponse)
@@ -264,7 +273,10 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
                              "stems": kept_stems(settings, track["file_hash"]),
                              # A short wait only: a long write elsewhere must not hold
                              # up a deck that is opening.
-                             "loops": fixes.loops(track_id, wait=0.25)})
+                             "loops": fixes.loops(track_id, wait=0.25),
+                             # How much voice each bar has, and the lines sung (R111).
+                             "voice": [[s, e, lv] for s, e, lv in vocal_bars(a)],
+                             "lyrics": store.get_lyrics(track_id)})
 
     @app.post("/tracks/{track_id}/loops")
     def add_loop(track_id: int, loop: NewLoop) -> JSONResponse:
