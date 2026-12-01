@@ -26,7 +26,7 @@ from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
-from trackprep.cues import pick_cues
+from trackprep.cues import pick_cues, with_edited
 from trackprep.energy import bar_bands, bar_levels, energy_score
 from trackprep.agreement import checked_cues
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
@@ -569,6 +569,10 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 cues = checked_cues(path, track["analysis"], embedder)
             else:
                 cues = pick_cues(track["analysis"])
+            if args.repick:  # a cue Jason placed by hand stays exactly where he put it
+                bpm = track["analysis"].bpm
+                cues = with_edited(store.get_cues(track["id"]), cues,
+                                   16 * 60.0 / bpm if bpm > 0 else 4.0)
             if not cues:
                 print(f"{path.name}: no saved cues, skipped")
             elif not path.is_file():

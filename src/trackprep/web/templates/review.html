@@ -12,9 +12,12 @@
   {%- if t.cues %}
   <div class="cuerow">
     {%- for c in t.cues %}
-    <button type="button" class="cue" data-seconds="{{ c.seconds }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, pad {{ c.pad }}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}>{{ c.short }}</button>
+    <button type="button" class="cue{% if c.edited %} mine{% endif %}" data-seconds="{{ c.seconds }}" data-pad="{{ c.pad }}" data-name="{{ c.name }}" data-color="{{ c.color }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, pad {{ c.pad }}{% if c.edited %}, placed by you{% endif %}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}>{{ c.short }}</button>
     {%- endfor %}
   </div>
+  {%- endif %}
+  {%- if t.wave %}
+  <canvas class="wave" data-bars="{{ t.wave.bars }}" data-first="{{ t.wave.first }}" data-step="{{ t.wave.step }}" data-duration="{{ t.duration }}" aria-label="The track from start to end. Tap to play from there."></canvas>
   {%- endif %}
   <div class="tools">
     <button type="button" class="small edit-name">Edit name</button>
@@ -95,6 +98,18 @@
                font-size: .85em; font-weight: 700; border-radius: 6px; border-color: transparent;
                white-space: nowrap; overflow: hidden; }
   button.cue.on { outline: 2px solid var(--on); outline-offset: 1px; }
+  button.cue.mine { box-shadow: inset 0 -3px 0 #fff; }
+  canvas.wave { display: block; width: 100%; height: 40px; margin-top: 6px; border-radius: 4px;
+                background: #161616; cursor: pointer; }
+  .cue-edit { margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+  .cue-edit .what { font-size: .9em; margin-bottom: 6px; }
+  .cue-edit .what span { color: var(--muted); }
+  canvas.zoom { display: block; width: 100%; height: 96px; border-radius: 4px; background: #161616;
+                touch-action: pan-y; cursor: grab; }
+  .cue-edit .moves { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+  .cue-edit .moves button { min-height: 40px; min-width: 0; padding: 0 12px; font-size: .9em; }
+  .cue-edit .save { margin-left: auto; background: var(--on); border-color: var(--on); color: #000; }
+  .cue-edit label { color: var(--muted); font-size: .9em; display: flex; align-items: center; gap: 6px; }
   button.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted); }
   a.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted);
             border: 1px solid var(--line); border-radius: 22px; background: #2a2a2a;
@@ -228,6 +243,170 @@ stopCue.addEventListener("click", () => Exact.pause());
 Exact.onchange = () => {
   if (!Exact.playing) for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
 };
+function playAt(id, row, seconds, what) {  // from any spot in a track, through the exact player
+  const name = row.querySelector(".play").dataset.name;
+  audio.pause();
+  audio.hidden = true; stopCue.hidden = false;
+  document.getElementById("player").hidden = false;
+  const now = document.getElementById("now");
+  now.textContent = Exact.loaded === id ? name + " \u00b7 " + what : "Loading " + name + "\u2026";
+  return Exact.playFrom(id, seconds)
+    .then(() => { if (Exact.loaded === id) now.textContent = name + " \u00b7 " + what; })
+    .catch(() => { now.textContent = "Could not load the preview of " + name + "."; });
+}
+const stamp = t => Math.floor(t / 60) + ":" + (t % 60).toFixed(2).padStart(5, "0");
+
+// ---- The small waveform under each track: one bar per bar of music, as tall as it is loud,
+// colored by its lows (red), mids (green) and highs (blue), with a line at each cue.
+function drawWave(canvas) {
+  const hex = canvas.dataset.bars, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!hex || !w) return;
+  const ratio = window.devicePixelRatio || 1, row = canvas.closest(".track");
+  canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  const length = +canvas.dataset.duration, first = +canvas.dataset.first, step = +canvas.dataset.step;
+  const wide = Math.max(1, step / length * w - 0.5);
+  for (let k = 0; k < hex.length / 4; k++) {
+    const v = i => parseInt(hex[4 * k + i], 16) / 15, tall = Math.max(1, v(0) * h);
+    g.fillStyle = "rgb(" + Math.round(40 + 215 * v(1)) + "," + Math.round(40 + 180 * v(2)) + "," + Math.round(40 + 215 * v(3)) + ")";
+    g.fillRect((first + k * step) / length * w, (h - tall) / 2, wide, tall);
+  }
+  for (const c of row.querySelectorAll("button.cue")) {
+    const at = edit && edit.id === row.dataset.id && edit.pad === +c.dataset.pad ? edit.at : +c.dataset.seconds;
+    g.fillStyle = "#000"; g.fillRect(at / length * w - 2, 0, 4, h);
+    g.fillStyle = c.dataset.color; g.fillRect(at / length * w - 1, 0, 2, h);
+  }
+  if (Exact.loaded === row.dataset.id) { g.fillStyle = "#fff"; g.fillRect(Exact.time() / length * w, 0, 1, h); }
+  canvas.dataset.drawn = "1";
+}
+const seen = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting && !e.target.dataset.drawn) drawWave(e.target);
+}, {rootMargin: "300px"});
+function watchWaves(root) { for (const c of root.querySelectorAll("canvas.wave")) seen.observe(c); }
+watchWaves(document);
+addEventListener("resize", () => { for (const c of document.querySelectorAll("canvas.wave[data-drawn]")) drawWave(c); });
+setInterval(() => {  // the playhead on the track that is playing
+  if (!Exact.loaded) return;
+  const row = document.getElementById("track-" + Exact.loaded), canvas = row && row.querySelector("canvas.wave");
+  if (canvas && canvas.dataset.drawn) drawWave(canvas);
+  if (edit && Exact.playing) drawZoom();
+}, 150);
+
+// ---- Moving a cue. Tapping a cue code plays it and opens this under the track: the real
+// waveform around the cue, with a line on every beat. Drag it, or step by beat or bar, hear
+// it, then Save writes the cue into the file.
+let edit = null;  // {id, pad, name, color, from, at, box, grid}
+const ZOOM_BARS = 8;
+function closeEditor() {
+  if (!edit) return;
+  const row = edit.box.closest(".track");
+  edit.box.remove(); edit = null;
+  const canvas = row && row.querySelector("canvas.wave");
+  if (canvas) drawWave(canvas);
+}
+async function openEditor(id, button) {
+  if (edit && edit.id === id && edit.pad === +button.dataset.pad) return;
+  closeEditor();
+  const row = button.closest(".track"), box = document.createElement("div");
+  box.className = "cue-edit";
+  box.innerHTML = '<div class="what"></div><canvas class="zoom"></canvas><div class="moves">' +
+    '<button type="button" data-step="-bar">&#9664;&#9664; bar</button><button type="button" data-step="-beat">&#9664; beat</button>' +
+    '<button type="button" data-step="beat">beat &#9654;</button><button type="button" data-step="bar">bar &#9654;&#9654;</button>' +
+    '<button type="button" class="hear">Play</button><label><input type="checkbox" class="snap" checked> Snap to beat</label>' +
+    '<button type="button" class="cancel">Cancel</button><button type="button" class="save" disabled>Save</button></div>';
+  (row.querySelector("canvas.wave") || row.querySelector(".cuerow")).after(box);
+  const mine = edit = {id, pad: +button.dataset.pad, name: button.dataset.name, color: button.dataset.color,
+                       from: +button.dataset.seconds, at: +button.dataset.seconds, box, grid: null};
+  showEdit();
+  try {
+    mine.grid = await (await fetch("/tracks/" + id + "/grid")).json();
+    await Exact.load(id);
+  } catch (e) { box.querySelector(".what").textContent = "Could not load this track to edit its cues."; return; }
+  if (edit !== mine) return;
+  wireEditor();
+  showEdit();
+}
+function nearestIn(list, t) { let best = t, gap = Infinity; for (const v of list) { const d = Math.abs(v - t); if (d < gap) { gap = d; best = v; } } return best; }
+function setCue(t, hear) {
+  const g = edit.grid;
+  if (edit.box.querySelector(".snap").checked && g.beats.length) t = nearestIn(g.beats, t);
+  edit.at = Math.min(Math.max(0, t), g.duration - 0.05);
+  showEdit();
+  if (hear) playAt(edit.id, edit.box.closest(".track"), edit.at, edit.name + " at " + stamp(edit.at));
+}
+function showEdit() {
+  const moved = Math.abs(edit.at - edit.from) > 0.004, what = edit.box.querySelector(".what");
+  what.textContent = edit.name + " \u00b7 " + stamp(edit.at) + " ";
+  if (moved) { const was = document.createElement("span"); was.textContent = "(was " + stamp(edit.from) + ", " + (edit.at > edit.from ? "+" : "") + (edit.at - edit.from).toFixed(2) + " s)"; what.append(was); }
+  edit.box.querySelector(".save").disabled = !moved;
+  drawZoom();
+  const overview = edit.box.closest(".track").querySelector("canvas.wave");
+  if (overview) drawWave(overview);
+}
+function drawZoom() {
+  const canvas = edit.box.querySelector("canvas.zoom"), src = Exact.loaded === edit.id ? Exact.samples : null;
+  const w = canvas.clientWidth, h = canvas.clientHeight, g = edit.grid;
+  if (!w || !g || !src) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  const c = canvas.getContext("2d");
+  c.scale(ratio, ratio);
+  const span = ZOOM_BARS * (g.bpm > 0 ? 240 / g.bpm : 2), t0 = edit.at - span / 2, per = span / w;
+  edit.per = per;
+  const x = t => (t - t0) / per;
+  const bars = new Set(g.bars.map(b => b.toFixed(3)));
+  for (const b of g.beats) {
+    if (b < t0 || b > t0 + span) continue;
+    const bar = bars.has(b.toFixed(3));
+    c.fillStyle = bar ? "#777" : "#3a3a3a";
+    c.fillRect(x(b), 0, 1, h);
+  }
+  c.fillStyle = "#6fb3c9";
+  for (let px = 0; px < w; px++) {
+    const a = Math.floor((t0 + px * per) * src.rate), b = Math.floor((t0 + (px + 1) * per) * src.rate);
+    if (b <= 0 || a >= src.data.length) continue;
+    let lo = 0, hi = 0;
+    for (let i = Math.max(0, a); i < Math.min(src.data.length, b); i++) { const v = src.data[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    c.fillRect(px, h / 2 - hi * h / 2, 1, Math.max(1, (hi - lo) * h / 2));
+  }
+  if (Math.abs(edit.from - edit.at) > 0.004) { c.fillStyle = "#888"; c.fillRect(x(edit.from), 0, 1, h); }
+  if (Exact.playing && Exact.loaded === edit.id) { c.fillStyle = "#fff"; c.fillRect(x(Exact.time()), 0, 1, h); }
+  c.fillStyle = "#000"; c.fillRect(w / 2 - 2, 0, 5, h);
+  c.fillStyle = edit.color; c.fillRect(w / 2 - 1, 0, 3, h);
+}
+function wireEditor() {
+  const box = edit.box, canvas = box.querySelector("canvas.zoom");
+  let drag = null;
+  canvas.addEventListener("pointerdown", ev => { drag = {x: ev.clientX, at: edit.at}; canvas.setPointerCapture(ev.pointerId); });
+  canvas.addEventListener("pointermove", ev => {
+    if (!drag) return;
+    // The waveform moves with the finger and the cue line stays in the middle.
+    edit.at = Math.min(Math.max(0, drag.at - (ev.clientX - drag.x) * edit.per), edit.grid.duration - 0.05);
+    showEdit();
+  });
+  const drop = () => { if (drag) { drag = null; setCue(edit.at, true); } };
+  canvas.addEventListener("pointerup", drop);
+  canvas.addEventListener("pointercancel", drop);
+  box.querySelector(".moves").addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    ev.stopPropagation();
+    const g = edit.grid, list = b.dataset.step && b.dataset.step.endsWith("bar") ? g.bars : g.beats;
+    if (b.dataset.step) {
+      const next = b.dataset.step[0] === "-" ? [...list].reverse().find(v => v < edit.at - 0.01) : list.find(v => v > edit.at + 0.01);
+      if (next !== undefined) { const snap = box.querySelector(".snap"), was = snap.checked; snap.checked = false; setCue(next, true); snap.checked = was; }
+    } else if (b.classList.contains("hear")) {
+      playAt(edit.id, box.closest(".track"), edit.at, edit.name + " at " + stamp(edit.at));
+    } else if (b.classList.contains("cancel")) {
+      closeEditor();
+    } else if (b.classList.contains("save")) {
+      const id = edit.id, url = "/tracks/" + id + "/cues/" + edit.pad, at = edit.at;
+      edit = null;  // the row is replaced, and this box with it
+      change(id, url, {seconds: at});
+    }
+  });
+}
 
 // The mood tags sit in a drop-down. On a phone it starts closed to keep each song short;
 // on a wide screen it is always open.
@@ -267,6 +446,7 @@ async function change(id, url, body) {
     const fresh = t.content.firstElementChild, tags = rowNow().querySelector("details.tags");
     if (tags && tags.open) fresh.querySelector("details.tags").open = true;  // stay as it was
     rowNow().replaceWith(fresh);
+    watchWaves(fresh);
     showPlaying();
   } catch (e) {
     rowNow().querySelector(".msg").textContent = NO_SERVER;
@@ -276,8 +456,14 @@ async function change(id, url, body) {
 }
 
 document.getElementById("tracks").addEventListener("click", (e) => {
+  const wave = e.target.closest("canvas.wave");
+  if (wave) {  // tap the small waveform to play from there
+    const row = wave.closest(".track"), at = e.offsetX / wave.clientWidth * +wave.dataset.duration;
+    playAt(row.dataset.id, row, at, "from " + stamp(at).slice(0, -3));
+    return;
+  }
   const b = e.target.closest("button");
-  if (!b) return;
+  if (!b || b.closest(".cue-edit")) return;
   const id = b.closest(".track").dataset.id;
   if (b.classList.contains("play")) {
     if (playing === id && !audio.paused) { audio.pause(); return; }
@@ -285,6 +471,7 @@ document.getElementById("tracks").addEventListener("click", (e) => {
     audio.play();
   } else if (b.classList.contains("cue")) {
     playCue(id, b);
+    openEditor(id, b);
   } else if (b.classList.contains("chip")) {
     change(id, "/tracks/" + id + "/words/" + encodeURIComponent(b.dataset.word));
   } else if (b.classList.contains("nudge")) {
@@ -363,6 +550,9 @@ async function vocabulary(method, url, body) {
     for (const sel of ["#tracks", "#word-list"]) {
       document.querySelector(sel).replaceChildren(...fresh.querySelector(sel).childNodes);
     }
+    edit = null;  // every row was replaced
+    watchWaves(document);
+    openTags(document);
     showPlaying();
     if (skipped.length) {
       msg.textContent = "These files could not be updated and still show the old word: " +

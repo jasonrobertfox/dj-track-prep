@@ -47,6 +47,7 @@ class Cue:
     seconds: float
     name: str
     color: str  # "#RRGGBB"
+    edited: bool = False  # the owner placed it by hand: choosing cues again leaves it alone
 
 
 @dataclass(frozen=True)

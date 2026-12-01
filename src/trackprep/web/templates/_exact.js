@@ -71,6 +71,8 @@ const Exact = (() => {
     get playing() { return running; },
     get loaded() { return loaded; },
     get duration() { return buffer ? buffer.duration : 0; },
+    // The decoded samples of the loaded track, for drawing its waveform.
+    get samples() { return buffer ? {data: buffer.getChannelData(0), rate: buffer.sampleRate} : null; },
     set onchange(f) { changed = f; },
   };
 })();

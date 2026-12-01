@@ -446,9 +446,35 @@ Made with Jason in Claude Code, after the first build.
   a track waits for the preview to be made and decoded. *Worth knowing:* Jason's earlier
   report that drop cues sat before the change (R83) may have been this player, not the
   cues. The measurements in R83 said most were already on the beat.
+- **R92.** A drop is never moved earlier by a band change. Jason's example, Flight
+  Facilities - Crave You (Adventure Club Remix): "the real drop is just after the cue you
+  picked". The section model had the drop right at 68.63 s. R89 then moved it two bars
+  early, to 65.21 s, because a bass riser in the build-up reads as "the lows coming in"
+  and the model's own bar had no band change (a riser into a drop barely moves the 4-bar
+  averages). The beat before the real drop is a silent gap. So R89 was wrong for drops in
+  that direction: what precedes a drop is its build-up. Later moves are still allowed.
+  *Still weak:* frequency bands cannot tell a riser from a kick; the drum stem can (R95).
+- **R93.** Jason can move a cue on the review page, and it is saved into the file
+  (`Corrections.move_cue`, `POST /tracks/<id>/cues/<pad>`). He asked for "the wave form in
+  the track list with a way to drag adjust the cue and have it save". This is the one way
+  the tool changes a cue that exists, and only on his say; the rule that it never
+  overwrites a cue otherwise stands. A moved cue is marked `edited`, loses its "?", and
+  `rewrite-cues --repick` leaves it exactly where it is, fitting new picks around it. The
+  save is refused when the cues in the file are no longer the ones the tool wrote: then
+  they were changed in the DJ software and those win. *If wrong:* a cue lands where he did
+  not mean; he moves it again.
+- **R94.** The review page draws each track as a small waveform under its cue codes: one
+  bar per bar of music, as tall as it is loud, colored by lows, mids and highs, with a
+  line at each cue and a playhead; tapping it plays from there. Tapping a cue code plays
+  it and opens an editor under the track: the real waveform for eight bars around the
+  cue (drawn in the browser from the decoded preview), a line on every beat, the cue line
+  fixed in the middle. Dragging the waveform moves the cue; it snaps to the nearest beat
+  unless "Snap to beat" is off; four buttons step by a beat or a bar; every move plays
+  from the new spot; Save writes it and Cancel drops it. Nothing is written until Save.
 
 Not done yet, agreed or proposed in the same session:
 
+- Adding a cue on an empty pad, deleting one, or renaming one from the page.
 - Running `trackprep covers` by itself when a new track is filed.
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file
   from the review page, which the "never overwrite a cue" rule does not allow today; ask

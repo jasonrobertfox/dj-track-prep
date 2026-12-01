@@ -74,6 +74,10 @@ class NewKey(BaseModel):
     key: str
 
 
+class CuePlace(BaseModel):
+    seconds: float
+
+
 class PairAnswer(BaseModel):
     key: str  # the playlist entry
     file: str  # the file as the status page names it
@@ -165,6 +169,19 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
     @app.post("/tracks/{track_id}/key", response_class=HTMLResponse)
     def set_key(track_id: int, new: NewKey) -> str:
         fixes.set_key(track_id, new.key)
+        return _row_html(store, track_id)
+
+    @app.get("/tracks/{track_id}/grid")
+    def grid(track_id: int) -> JSONResponse:
+        """The beats and bar lines of one track, for moving a cue against them."""
+        a = _track(store, track_id)["analysis"]
+        return JSONResponse({"bpm": a.bpm, "duration": round(a.duration, 3),
+                             "beats": [round(b, 3) for b in a.beats],
+                             "bars": [round(d, 3) for d in a.downbeats]})
+
+    @app.post("/tracks/{track_id}/cues/{pad}", response_class=HTMLResponse)
+    def move_cue(track_id: int, pad: int, place: CuePlace) -> str:
+        fixes.move_cue(track_id, pad, place.seconds)
         return _row_html(store, track_id)
 
     @app.delete("/tracks/{track_id}")
@@ -326,9 +343,11 @@ def _row(store: Store, track: dict) -> dict:
             "energy": energy, "confirmed": confirmed, "missing": missing, "version": version,
             "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
-            "flags": track["flags"],
+            "flags": track["flags"], "duration": round(track["analysis"].duration, 3),
+            "wave": _wave(track["analysis"]),
             # In time order, by short code: S, B, D, D2.
             "cues": [{"short": short_name(c.name), "name": c.name, "pad": c.pad,
+                      "edited": c.edited,
                       "seconds": round(c.seconds, 3), "clock": _clock(c.seconds),
                       "color": c.color, "ink": _ink(c.color)}
                      for c in sorted(store.get_cues(track["id"]), key=lambda c: c.seconds)]}
@@ -367,6 +386,26 @@ def _ink(color: str) -> str:
 
 def _clock(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+WAVE_LEVEL_DB = 30.0  # a bar this far under the track's loudest bars is drawn as a sliver
+
+
+def _wave(a) -> dict | None:
+    """The track as one small bar per bar of music, for the list: how tall (its level) and
+    what color (its lows, mids and highs), packed as four hex digits a bar. None for a
+    track with no bar levels to draw."""
+    levels, bands = a.bar_levels or [], a.bar_bands or []
+    if len(levels) < 2 or len(levels) != len(bands):
+        return None
+    top = sorted(level for _, level, _ in levels)[int(0.95 * (len(levels) - 1))]
+    digits = []
+    for (_, level, _), shade in zip(levels, _band_shades(bands)):
+        height = min(1.0, max(0.0, 1 + (level - top) / WAVE_LEVEL_DB))
+        digits.append("".join(format(round(15 * v), "x") for v in (height, *shade)))
+    steps = sorted(b[0] - a_[0] for a_, b in zip(levels, levels[1:]))
+    return {"bars": "".join(digits), "first": round(levels[0][0], 3),
+            "step": round(steps[len(steps) // 2], 4)}
 
 
 def _band_shades(bands: list[tuple[float, float, float, float]]) -> list[list[float]]:

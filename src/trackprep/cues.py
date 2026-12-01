@@ -241,6 +241,10 @@ def _refined(a: Analysis, found: list[tuple[float, str, str]]) -> list[tuple[flo
     change within `REFINE_BARS` bars is taken; for a drop that is the lows coming in, and
     for a breakdown or outro the lows going out, when there is one. A move never crosses
     the start before or the start after.
+
+    A drop is never moved earlier (R92). What comes just before a drop is the build-up, and
+    a bass riser in it reads as "the lows coming in" a bar or two before the drop itself:
+    on Crave You (Adventure Club Remix) that put the cue two bars early, on the riser.
     """
     bars = a.bar_bands or []
     changes = band_changes(bars)
@@ -251,7 +255,8 @@ def _refined(a: Analysis, found: list[tuple[float, str, str]]) -> list[tuple[flo
     moved = list(found[:1])
     for n, (start, name, kind) in enumerate(found[1:], start=1):
         i = min(range(len(times)), key=lambda k: abs(times[k] - start))
-        near = [c for c in changes if abs(c[0] - i) <= REFINE_BARS]
+        near = [c for c in changes if abs(c[0] - i) <= REFINE_BARS
+                and not (kind == DROP and c[0] < i)]
         if near and not any(c[0] == i for c in near):
             best = [c for c in near if (c[1], c[2] > 0) == wanted.get(kind)] or near
             new = times[max(best, key=lambda c: abs(c[2]))[0]]
@@ -368,6 +373,23 @@ def _snap(spot: float, a: Analysis) -> float:
     if not grid:
         return spot
     return min(grid, key=lambda b: abs(b - spot))
+
+
+def with_edited(old: list[Cue], new: list[Cue], min_gap: float) -> list[Cue]:
+    """`new` picks, but keeping every cue in `old` that the owner placed by hand.
+
+    A hand-placed cue keeps its pad, time and name. The new picks take the pads left over,
+    in their own pad order, and a new pick within `min_gap` seconds of a hand-placed cue is
+    dropped. With nothing hand-placed in `old`, `new` is returned as it is.
+    """
+    mine = [c for c in old if c.edited]
+    if not mine:
+        return new
+    free = [pad for pad in range(1, MAX_CUES + 1) if pad not in {c.pad for c in mine}]
+    rest = [c for c in sorted(new, key=lambda c: c.pad)
+            if all(abs(c.seconds - m.seconds) >= min_gap for m in mine)]
+    placed = [Cue(pad, c.seconds, c.name, c.color) for pad, c in zip(free, rest)]
+    return sorted(mine + placed, key=lambda c: c.pad)
 
 
 def _to_cues(kept: list[tuple[float, str, str]]) -> list[Cue]:

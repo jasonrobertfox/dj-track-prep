@@ -15,15 +15,20 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import threading
+from dataclasses import replace
 from typing import Callable
 
 from mutagen import MutagenError
 
 from trackprep.artwork import embedded_pictures, generate_cover
+from trackprep import serato
 from trackprep.camelot import from_camelot, to_camelot
+from trackprep.cues import UNSURE
 from trackprep.flags import (
-    FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, WEAK_KEY_START,
+    FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
+    UNSURE_CUES_START, WEAK_KEY_START,
 )
 from trackprep.models import TrackName
 from trackprep.moods import MoodModel
@@ -51,6 +56,10 @@ NAME_EMPTY = "A track needs both an artist and a title."
 NAME_BAD = "That name is too long or has hidden characters in it."
 KEY_UNKNOWN = "That is not a key. Use a Camelot code like 8A, or a key like Am or F#."
 REMOVED = "Removed from the set on the review page"
+NO_SUCH_CUE = "This track has no cue on that pad."
+CUE_OUTSIDE = "A cue has to sit inside the track."
+CUES_CHANGED_ELSEWHERE = ("The cues in this file were changed in other software since trackprep "
+                          "wrote them, so it has left them alone.")
 NAME_FLAGS = (FLAG_NO_NAME, FLAG_NAME_GUESSED)
 
 
@@ -214,6 +223,43 @@ class Corrections:
             self.store.set_flags(track_id, [f for f in track["flags"]
                                             if f != FLAG_NO_KEY and not f.startswith(WEAK_KEY_START)])
 
+    def move_cue(self, track_id: int, pad: int, seconds: float) -> None:
+        """The owner's own placing of one cue: it moves to `seconds`, in the file and in the
+        store, and is marked as placed by hand so choosing cues again never moves it back.
+
+        This is the one way the tool changes a cue that exists, and only on the owner's say
+        (R93). It refuses when the cues in the file are no longer the ones the tool wrote:
+        then they were changed in the DJ software, and those edits win.
+        """
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            saved = self.store.get_cues(track_id)
+            if not any(c.pad == pad for c in saved):
+                raise NotFound(NO_SUCH_CUE)
+            if not (math.isfinite(seconds) and 0 <= seconds < track["analysis"].duration):
+                raise Invalid(CUE_OUTSIDE)
+            try:
+                if _marks(serato.read_cues(path)) != _marks(saved):
+                    raise Conflict(CUES_CHANGED_ELSEWHERE)
+                moved = [replace(c, seconds=round(seconds, 3), edited=True,
+                                 name=c.name.removesuffix(UNSURE)) if c.pad == pad else c
+                         for c in saved]
+                serato.write_cues(path, moved, replace=True)
+            except CorrectionError:
+                raise
+            except (OSError, MutagenError, ValueError) as e:
+                log.warning("%s: could not write the moved cue: %s", path.name, e)
+                raise Conflict(FILE_LOCKED) from e
+            self.store.save_cues(track_id, moved)
+            unsure = [c.name[: -len(UNSURE)] for c in moved if c.name.endswith(UNSURE)]
+            flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
+            if unsure:
+                flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
+            self.store.set_flags(track_id, flags)
+
     def remove(self, track_id: int, folder) -> None:
         """Take a track out of the set: its file moves to `folder` (Needs attention) with a
         one-line reason beside it, and its record is dropped. Nothing is deleted; the
@@ -341,6 +387,11 @@ class Corrections:
             drawn = generate_cover(track["name"], track["analysis"].energy_curve, moods, energy)
             expected = hashlib.sha256(drawn).hexdigest()
         return hashlib.sha256(pictures[0]).hexdigest() == expected
+
+
+def _marks(cues) -> list[tuple[int, float, str]]:
+    """What identifies a set of cues, whoever wrote them: pad, time to the hundredth, name."""
+    return sorted((c.pad, round(c.seconds, 2), c.name) for c in cues)
 
 
 class Refitter:

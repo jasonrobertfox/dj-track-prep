@@ -58,7 +58,7 @@ def track(make_stored_track, store):
 
 def test_the_review_page_lists_each_tracks_cues_by_short_code_in_time_order(client, track):
     page = client.get("/").text
-    chips = re.findall(r'class="cue" data-seconds="([\d.]+)" style="background: (#\w+);[^"]*" title="([^"]+)"[^>]*>([^<]+)<',
+    chips = re.findall(r'class="cue[^"]*" data-seconds="([\d.]+)"[^>]*style="background: (#\w+);[^"]*" title="([^"]+)"[^>]*>([^<]+)<',
                        page)
     assert [(c[3], float(c[0]), c[1], c[2]) for c in chips] == [
         ("S", 0.5, "#CCCCCC", "Start at 0:00, pad 1"),
