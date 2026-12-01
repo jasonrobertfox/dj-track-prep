@@ -28,7 +28,7 @@ from trackprep.analysis import SURE_KEY_CORRELATION, analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.agreement import checked_cues, unsure_names
-from trackprep.cues import MODEL_VERSION, START_PAD
+from trackprep.cues import MODEL_VERSION, START_PAD, paint, palette
 from trackprep.structure import stems_folder
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
@@ -159,8 +159,9 @@ class Pipeline:
                 self.structure.keep_stems_in = stems_folder(self.settings, file_hash)
             analysis = analyze(track, self.structure)
             step = self._at("cue picking")
-            cues = _with_the_files_own_start(checked_cues(track, analysis, self.embedder),
-                                             read_start(track), analysis.duration)
+            cues = paint(_with_the_files_own_start(checked_cues(track, analysis, self.embedder),
+                                                   read_start(track), analysis.duration),
+                         palette(self.store.cue_colors()))
             step = self._at("mood tagging")
             vec = self.embedder.audio(track)
             prompts = self.store.prompts()

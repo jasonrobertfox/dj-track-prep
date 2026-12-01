@@ -26,12 +26,14 @@ from mutagen import MutagenError
 from trackprep.artwork import embedded_pictures, generate_cover
 from trackprep import serato
 from trackprep.camelot import from_camelot, to_camelot
-from trackprep.cues import START_PAD, UNSURE, marks, standard_name
+from trackprep.cues import (ADDED, CUE, HOT_NAMES, MAX_CUES, SERATO_COLORS, START_PAD, UNSURE,
+                            _parts, as_in_file, color_of, marks, next_name, paint, palette,
+                            standard_name, stands_in)
 from trackprep.flags import (
     FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
     UNSURE_CUES_START, WEAK_KEY_START,
 )
-from trackprep.models import Loop, TrackName
+from trackprep.models import Cue, Loop, TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
 from trackprep.tags import (move_into, rename_in_place, write_key, write_moods, write_name,
@@ -59,6 +61,10 @@ NAME_BAD = "That name is too long or has hidden characters in it."
 KEY_UNKNOWN = "That is not a key. Use a Camelot code like 8A, or a key like Am or F#."
 REMOVED = "Removed from the set on the review page"
 NO_SUCH_CUE = "This track has no cue on that pad."
+PAD_TAKEN = "That pad already has a cue. Drag it to another pad first, or pick an empty one."
+NOT_A_CUE_NAME = "A cue is named one of: " + ", ".join(HOT_NAMES) + "."
+START_STAYS = "The start marker cannot be deleted, renamed or put on a pad."
+NOT_A_COLOR = "Pick one of the colors shown: they are the ones Serato can show."
 CUE_OUTSIDE = "A cue has to sit inside the track."
 LOOP_BAD = "A loop has to sit inside the track and be between a beat and two minutes long."
 LOOP_BARS_BAD = "A loop is 1 to 64 bars long."
@@ -286,7 +292,7 @@ class Corrections:
                     # set them.
                     write_start(path, round(seconds, 3))
                 else:
-                    if marks(serato.read_cues(path)) != marks(saved):
+                    if as_in_file(serato.read_cues(path)) != as_in_file(saved):
                         raise Conflict(CUES_CHANGED_ELSEWHERE)
                     serato.write_cues(path, moved, replace=True)
             except CorrectionError:
@@ -468,6 +474,140 @@ class Corrections:
                 log.warning("%s: its Serato cue data cannot be rewritten: %s", path.name, e)
                 raise Conflict(LOOP_REFUSED) from e
             self.store.save_loops(track_id, [r for r in record if r is not mine])
+
+    # -- editing cues by hand (R109) -----------------------------------------------------
+    # Every one of these marks the cues it touches as his, so no later cue model moves,
+    # renames or re-pads them, and writes the file and the store together under the lock.
+    # Each refuses, writing nothing, when the file's cues are not the ones the tool saved
+    # (changed in the DJ software) or the cue on that pad is not the one the page showed.
+
+    def add_cue(self, track_id: int, pad: int, seconds: float, name: str) -> None:
+        """A new cue of his on an empty pad, named from the set (numbered when needed)."""
+        def change(track, saved):
+            if not 1 <= pad <= MAX_CUES:
+                raise Invalid(NO_SUCH_CUE)
+            if any(c.pad == pad for c in saved):
+                raise Conflict(PAD_TAKEN)
+            base = self._hot_name(name)
+            self._inside(track, seconds)
+            new = Cue(pad, round(seconds, 3), next_name(base, [c.name for c in saved]),
+                      color_of(base), True, ADDED)
+            return saved + [new]
+        self._edit(track_id, change)
+
+    def rename_cue(self, track_id: int, pad: int, was: float, shown: str, to: str) -> None:
+        """Give the cue on `pad` another name from the set. It is his from then on."""
+        def change(track, saved):
+            cue = self._shown(saved, pad, was, shown)
+            base = self._hot_name(to)
+            if _parts(standard_name(cue.name))[0] == base:
+                return saved  # the name it has already
+            name = next_name(base, [c.name for c in saved if c is not cue])
+            mine = self._his(cue, name=name)
+            if base == CUE or not stands_in(cue):
+                # Named Cue, it is a spot of his own and stands in for no pick: the pick it
+                # was is remembered as deleted, so it does not come back beside it. One that
+                # already stood in for nothing goes on standing in for nothing.
+                if stands_in(cue):
+                    gone.append(cue.origin if cue.origin is not None else cue.seconds)
+                mine = replace(mine, origin=ADDED)
+            return [mine if c is cue else c for c in saved]
+        gone: list[float] = []
+        self._edit(track_id, change, removed=gone)
+
+    def delete_cue(self, track_id: int, pad: int, was: float, shown: str) -> None:
+        """Take the cue on `pad` off. A pick of the tool's is remembered as deleted, so no
+        later cue model puts it back; a cue he added is just gone."""
+        gone: list[float] = []
+
+        def change(track, saved):
+            cue = self._shown(saved, pad, was, shown)
+            if stands_in(cue):  # only a pick of the tool's could come back
+                gone.append(cue.origin if cue.origin is not None else cue.seconds)
+            return [c for c in saved if c is not cue]
+        self._edit(track_id, change, removed=gone)
+
+    def swap_cue(self, track_id: int, pad: int, was: float, shown: str, to: int) -> None:
+        """Put the cue on `pad` on pad `to`. The cue there, if any, takes `pad`. Both are
+        his from then on, so the pads stay as he arranged them."""
+        def change(track, saved):
+            cue = self._shown(saved, pad, was, shown)
+            if not 1 <= to <= MAX_CUES:
+                raise Invalid(NO_SUCH_CUE)
+            if to == pad:
+                return saved
+            other = next((c for c in saved if c.pad == to), None)
+            return [self._his(cue, pad=to) if c is cue else
+                    self._his(other, pad=pad) if c is other else c for c in saved]
+        self._edit(track_id, change)
+
+    def set_cue_color(self, name: str, color: str) -> None:
+        """The color for every cue of this name, on every track. The background worker
+        recolors the files a few a second (R109)."""
+        if name not in HOT_NAMES:
+            raise Invalid(NOT_A_CUE_NAME)
+        if color.upper() not in SERATO_COLORS:
+            raise Invalid(NOT_A_COLOR)
+        self.store.set_cue_color(name, color.upper())
+
+    def _edit(self, track_id: int, change, removed: list[float] | None = None) -> None:
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            saved = self.store.get_cues(track_id)
+            new = paint(sorted(change(track, saved), key=lambda c: c.pad),
+                        palette(self.store.cue_colors()))
+            if new == saved:
+                return
+            try:
+                # Color included: a cue recolored in the DJ software is not undone.
+                if as_in_file(serato.read_cues(path)) != as_in_file(saved):
+                    raise Conflict(CUES_CHANGED_ELSEWHERE)
+                serato.write_cues(path, new, replace=True)
+            except CorrectionError:
+                raise
+            except (OSError, MutagenError, ValueError) as e:
+                log.warning("%s: could not write the cues: %s", path.name, e)
+                raise Conflict(FILE_LOCKED) from e
+            self.store.save_cues(track_id, new, removed=removed or [])
+            unsure = [c.name[: -len(UNSURE)] for c in new if c.name.endswith(UNSURE)]
+            flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
+            if unsure:
+                flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
+            self.store.set_flags(track_id, flags)
+
+    @staticmethod
+    def _shown(saved: list[Cue], pad: int, was: float, shown: str) -> Cue:
+        """The hot cue on `pad`, when it is the one the page showed there."""
+        if pad == START_PAD:
+            raise Invalid(START_STAYS)
+        cue = next((c for c in saved if c.pad == pad), None)
+        if cue is None:
+            raise NotFound(NO_SUCH_CUE)
+        if (standard_name(cue.name).removesuffix(UNSURE) != standard_name(shown).removesuffix(UNSURE)
+                or not math.isfinite(was) or abs(cue.seconds - was) > SAME_CUE_SECONDS):
+            raise Conflict(CUE_NOT_AS_SHOWN)
+        return cue
+
+    @staticmethod
+    def _hot_name(name: str) -> str:
+        base = _parts(standard_name(name.strip()))[0]
+        if base not in HOT_NAMES:
+            raise Invalid(NOT_A_CUE_NAME)
+        return base
+
+    @staticmethod
+    def _inside(track: dict, seconds: float) -> None:
+        if not (math.isfinite(seconds) and 0 <= seconds < track["analysis"].duration):
+            raise Invalid(CUE_OUTSIDE)
+
+    @staticmethod
+    def _his(cue: Cue, **changes) -> Cue:
+        """`cue` as his: marked placed by hand, its pick remembered, no "?"."""
+        return replace(cue, edited=True, name=changes.pop("name", cue.name).removesuffix(UNSURE),
+                       origin=cue.origin if cue.origin is not None else cue.seconds, **changes)
 
     def remove(self, track_id: int, folder) -> None:
         """Take a track out of the set: its file moves to `folder` (Needs attention) with a

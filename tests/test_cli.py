@@ -63,7 +63,7 @@ def test_rewrite_cues_repick_chooses_again_and_replaces(settings, processed_trac
     from trackprep.models import Cue
     track_id, path = processed_track
     before, record = read_cues(path), store.get_cues(track_id)
-    fresh = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 64.0, "Chorus", "#CC0000")]
+    fresh = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 64.0, "Chorus", "#CC00CC")]  # in its name's color
     monkeypatch.setattr(cli, "pick_cues", lambda analysis: fresh)
     monkeypatch.setattr(cli, "checked_cues", lambda path, analysis, embedder: fresh)
     monkeypatch.setattr(cli, "_mood_parts", lambda store: (object(), None))

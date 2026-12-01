@@ -56,14 +56,15 @@ def track(make_stored_track, store):
     return made
 
 
-def test_the_review_page_lists_each_tracks_cues_by_short_code_in_time_order(client, track):
+def test_the_review_page_lists_each_tracks_cues_by_short_code_in_pad_order_with_its_time(client, track):
+    """R109: in pad order, as the controller has them, each code with its time under it."""
     page = client.get("/").text
-    chips = re.findall(r'class="cue[^"]*" data-seconds="([\d.]+)"[^>]*style="background: (#\w+);[^"]*" title="([^"]+)"[^>]*>([^<]+)<',
-                       page)
-    assert [(c[3], float(c[0]), c[1], c[2]) for c in chips] == [
-        ("S", 0.5, "#CCCCCC", "Start at 0:00, pad 1"),
-        ("B?", 12.0, "#00CCCC", "Breakdown? at 0:12, pad 5"),
-        ("D", 30.0, "#CC0000", "Drop at 0:30, pad 2")]
+    chips = re.findall(r'class="cue[^"]*" data-seconds="([\d.]+)"[^>]*style="background: (#\w+);[^"]*" '
+                       r'title="([^"]+)"[^>]*><b>([^<]+)</b><small>([^<]+)</small>', page)
+    assert [(c[3], c[4], float(c[0]), c[1], c[2]) for c in chips] == [
+        ("S", "0:00", 0.5, "#CCCCCC", "Start at 0:00, pad 1"),
+        ("D", "0:30", 30.0, "#CC0000", "Drop at 0:30, pad 2"),
+        ("B?", "0:12", 12.0, "#00CCCC", "Breakdown? at 0:12, pad 5")]
 
 
 def test_the_cue_page_measures_the_ranges_once_for_an_older_track(client, track, store, monkeypatch):

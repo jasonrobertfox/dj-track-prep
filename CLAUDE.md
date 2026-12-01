@@ -145,8 +145,10 @@ Each of these was a bug or a near miss during the build.
 - **Leveling keeps a change only if every check passes**, and only ever touches the pipeline's
   private working copy. A refusal leaves the track at its own level; it never fails the track.
 - **Never overwrite a cue that exists.** Auto cues fill empty pads only. `rewrite-cues` needs
-  `--replace` to do otherwise. The one exception is a cue Jason moves himself on the review page
-  (R93): that is saved, marked `edited`, and never moved again by the tool.
+  `--replace` to do otherwise. The one exception is what Jason does himself on the review page:
+  move, add, rename, delete, or drag to another pad (R93, R109). That is saved and marked
+  `edited`, and no later cue model changes its time, pad or name; a deleted pick never comes
+  back. Colors follow names (settings page); a color set in Serato is never undone.
 - **Never replace artwork the tool did not make**, and never revert edits made in the DJ
   software. Review-page corrections write only mood words, the energy comment and the tool's
   own cover, plus the artist, title or key when Jason types a new one there (R63), the

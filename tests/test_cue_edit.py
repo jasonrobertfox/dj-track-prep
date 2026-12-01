@@ -168,10 +168,10 @@ def test_each_row_carries_a_small_waveform(client, processed_track, store):
 
 # --- a hand-placed cue through a re-pick ----------------------------------------------------
 
-PICKS = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 28.0, "Verse", "#0000CC"),
-         Cue(3, 56.0, "Chorus", "#CC00CC"), Cue(4, 196.0, "Outro", "#00CC00"),
-         Cue(5, 84.0, "Break", "#0088CC"), Cue(6, 112.0, "Chorus 2", "#CC00CC"),
-         Cue(7, 140.0, "Bridge", "#0088CC"), Cue(8, 168.0, "Verse 2", "#0000CC")]
+PICKS = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 28.0, "Verse", "#0000CC"),
+         Cue(2, 56.0, "Chorus", "#CC00CC"), Cue(3, 84.0, "Breakdown", "#00CCCC"),
+         Cue(4, 196.0, "Outro", "#00CC00"), Cue(5, 112.0, "Chorus 2", "#CC00CC"),
+         Cue(6, 140.0, "Breakdown 2", "#00CCCC"), Cue(7, 168.0, "Verse 2", "#0000CC")]
 
 
 def moved(picks, pad, seconds):
@@ -180,118 +180,128 @@ def moved(picks, pad, seconds):
             for c in picks]
 
 
-@pytest.mark.parametrize("pad, seconds", [(2, 30.0), (2, 29.0), (2, 44.0), (5, 2.0), (1, 12.0), (4, 150.0)])
+def at(cues, pad):
+    return next(c for c in cues if c.pad == pad)
+
+
+@pytest.mark.parametrize("pad, seconds", [(1, 30.0), (1, 29.0), (1, 44.0), (3, 2.0), (0, 12.0), (4, 150.0)])
 def test_with_the_same_picks_a_track_with_a_moved_cue_comes_back_exactly_as_saved(pad, seconds):
     saved = moved(PICKS, pad, seconds)
     assert with_edited(saved, list(PICKS), GAP) == saved
 
 
 def test_moving_two_cues_close_together_still_costs_nothing_else():
-    saved = moved(moved(PICKS, 2, 30.0), 3, 34.0)  # his Verse and Chorus now four seconds apart
+    saved = moved(moved(PICKS, 1, 30.0), 2, 34.0)  # his Verse and Chorus now four seconds apart
     assert with_edited(saved, list(PICKS), GAP) == saved
 
 
 def test_a_cue_moved_a_long_way_does_not_get_a_twin_at_the_old_spot():
-    saved = moved(PICKS, 5, 2.0)  # the Break, moved 82 seconds
+    saved = moved(PICKS, 3, 2.0)  # the Breakdown, moved 82 seconds
     again = with_edited(saved, list(PICKS), GAP)
-    assert [c.name for c in again].count("Break") == 1
-    assert next(c for c in again if c.name == "Break").seconds == 2.0
+    assert [c.name for c in again].count("Breakdown") == 1 and at(again, 3).seconds == 2.0
     assert len(again) == 8
 
 
 def test_cues_near_his_are_not_dropped_and_no_pad_moves():
-    saved = moved(PICKS, 2, 3.0)  # his Verse now sits 3 seconds from Start
+    saved = moved(PICKS, 1, 3.0)  # his Verse now sits 3 seconds from Start
     again = with_edited(saved, list(PICKS), GAP)
     assert [(c.pad, c.name) for c in again] == [(c.pad, c.name) for c in PICKS]
 
 
-def test_when_the_model_renumbers_his_cue_takes_the_new_name_and_pad():
-    saved = moved(PICKS, 6, 118.0)  # his Chorus 2
-    # A new model drops Start from the pads, calls that section "Drop", and re-deals the pads.
-    new = [Cue(1, 28.0, "Verse", "#0000CC"), Cue(2, 112.5, "Drop", "#CC0000"),
-           Cue(3, 196.0, "Outro", "#00CC00"), Cue(4, 56.0, "Chorus", "#CC00CC")]
+def test_when_the_model_renumbers_his_cue_keeps_its_pad_and_name():
+    """R109: a cue he touched comes back exactly as he left it, whatever a new model does.
+    The pick it stands in for does not appear again; a pick that wants its pad moves, and
+    a pick that wants its name takes the next number."""
+    saved = moved(PICKS, 5, 118.0)  # his Chorus 2, on pad 5
+    new = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 28.0, "Verse", "#0000CC"),
+           Cue(2, 60.0, "Chorus 2", "#CC00CC"), Cue(3, 196.0, "Outro", "#00CC00"),
+           Cue(4, 56.0, "Chorus", "#CC00CC"), Cue(5, 112.5, "Drop", "#CC0000")]
     again = with_edited(saved, new, GAP)
     his = next(c for c in again if c.edited)
-    assert (his.pad, his.name, his.color, his.seconds) == (2, "Drop", "#CC0000", 118.0)
-    assert his.origin == 112.5  # it follows the pick it stands in for
-    assert [c.name for c in again] == ["Verse", "Drop", "Outro", "Chorus"]  # no name twice
+    assert (his.pad, his.name, his.seconds) == (5, "Chorus 2", 118.0)
+    assert his.origin == 112.5  # it follows the pick it stands in for, the Drop: not shown twice
+    assert "Drop" not in [c.name for c in again]
+    assert at(again, 2).name == "Chorus 3"  # the pick that had his name takes the next number
+    names = [c.name for c in again]
+    assert len(set(names)) == len(names) and len({c.pad for c in again}) == len(again)
 
 
 def test_his_cue_never_regains_a_question_mark():
-    saved = moved(PICKS, 3, 60.0)
-    new = [Cue(c.pad, c.seconds, c.name + "?", c.color) if c.pad == 3 else c for c in PICKS]
-    assert next(c for c in with_edited(saved, new, GAP) if c.pad == 3).name == "Chorus"
+    saved = moved(PICKS, 2, 60.0)
+    new = [Cue(c.pad, c.seconds, c.name + "?", c.color) if c.pad == 2 else c for c in PICKS]
+    assert at(with_edited(saved, new, GAP), 2).name == "Chorus"
 
 
-def test_his_cue_is_kept_when_the_model_no_longer_picks_anything_there():
-    saved = moved(PICKS, 7, 141.0)  # the Bridge
-    new = [c for c in PICKS if c.pad != 7][:6] + [Cue(7, 100.0, "Drop", "#CC0000")]
+def test_his_cue_is_kept_on_its_pad_when_the_model_no_longer_picks_anything_there():
+    saved = moved(PICKS, 6, 141.0)  # Breakdown 2
+    new = [c for c in PICKS if c.pad != 6] + [Cue(6, 100.0, "Drop", "#CC0000")]
+    new = [c for c in new if c.seconds != 140.0]
     again = with_edited(saved, new, GAP)
     his = next(c for c in again if c.edited)
-    # Kept at his time, under the standard word for what it was called. The model has a
-    # pick for his old pad now, so he gets the pad no pick is on and the pick stays put.
-    assert (his.pad, his.name, his.seconds) == (8, "Breakdown", 141.0)
-    assert next(c for c in again if c.name == "Drop").pad == 7
+    assert (his.pad, his.name, his.seconds) == (6, "Breakdown 2", 141.0)
+    assert at(again, 8).name == "Drop"  # the pick that wanted pad 6 went to the free one
     assert len({c.pad for c in again}) == len(again)
 
 
-def test_a_moved_start_stands_in_for_start_wherever_the_model_puts_it():
-    saved = moved(PICKS, 1, 54.0)
-    new = [Cue(0, 0.0, "Start", "#CCCCCC")] + [Cue(c.pad - 1, c.seconds, c.name, c.color) for c in PICKS[1:]]
-    again = with_edited(saved, new, GAP)
+def test_a_moved_start_stays_the_start():
+    saved = moved(PICKS, 0, 54.0)
+    again = with_edited(saved, list(PICKS), GAP)
     starts = [c for c in again if c.name == "Start"]
     assert len(starts) == 1 and (starts[0].pad, starts[0].seconds, starts[0].edited) == (0, 54.0, True)
 
 
-V2 = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 28.0, "Verse", "#0000CC"),
-      Cue(2, 56.0, "Chorus", "#CC00CC"), Cue(3, 84.0, "Breakdown", "#00CCCC"),
-      Cue(4, 196.0, "Outro", "#00CC00"), Cue(5, 112.0, "Chorus 2", "#CC00CC"),
-      Cue(6, 140.0, "Breakdown 2", "#00CCCC"), Cue(7, 168.0, "Verse 2", "#0000CC")]
+def test_cues_he_swapped_stay_swapped():
+    """He put the Outro on pad 1 and the Verse on pad 4. Both are his now, both stay."""
+    saved = [Cue(4, 28.0, "Verse", "#0000CC", True, 28.0) if c.pad == 1 else
+             Cue(1, 196.0, "Outro", "#00CC00", True, 196.0) if c.pad == 4 else c for c in PICKS]
+    assert with_edited(saved, list(PICKS), GAP) == sorted(saved, key=lambda c: c.pad)
+    # And through a model that moves the picks a little.
+    nudged = [Cue(c.pad, c.seconds + 0.5, c.name, c.color) for c in PICKS]
+    again = with_edited(saved, nudged, GAP)
+    assert (at(again, 1).name, at(again, 4).name) == ("Outro", "Verse")
+    assert len(again) == 8
 
 
-@pytest.mark.parametrize("pad", range(1, 9))
-def test_a_cue_moved_under_the_first_model_keeps_its_time_under_the_second(pad):
-    """Cue model 1 to 2 (R106): the start leaves the pads and the names change, so every
-    pad and several names move. A cue he placed keeps the time he gave it whichever it was."""
-    saved = moved(PICKS, pad, PICKS[pad - 1].seconds + 2.5)
-    again = with_edited(saved, list(V2), GAP)
-    his = [c for c in again if c.edited]
-    twin = next(c for c in V2 if c.seconds == PICKS[pad - 1].seconds)
-    assert [(c.pad, c.name, c.seconds) for c in his] == [(twin.pad, twin.name, twin.seconds + 2.5)]
-    assert [(c.pad, c.name) for c in again] == [(c.pad, c.name) for c in V2]
+def test_a_cue_he_added_stands_in_for_no_pick():
+    from trackprep.cues import ADDED
+    saved = PICKS + [Cue(8, 113.0, "Cue", "#CC8800", True, ADDED)]  # a spot of his own, by Chorus 2
+    again = with_edited(saved, list(PICKS), GAP)
+    assert again == sorted(saved, key=lambda c: c.pad)  # Chorus 2 is still there
+
+
+def test_a_cue_he_deleted_stays_deleted():
+    saved = [c for c in PICKS if c.pad != 3]  # he deleted the Breakdown at 84
+    again = with_edited(saved, list(PICKS), GAP, removed=[84.0])
+    assert [c.name for c in again] == [c.name for c in saved]
+    # A later model that hears it a bar off still leaves it out; the others are untouched.
+    nudged = [Cue(c.pad, c.seconds + 2.0 if c.pad == 3 else c.seconds, c.name, c.color) for c in PICKS]
+    assert [c.seconds for c in with_edited(saved, nudged, GAP, removed=[84.0])] == [c.seconds for c in saved]
+    assert at(with_edited(PICKS, PICKS, GAP, removed=[0.0]), 0).name == "Start"  # never the start
 
 
 def test_a_band_change_cue_he_moved_stays_as_a_cue_of_his_own():
-    """The old "Highs in" and "Lows out" cues are gone from the model. One he moved by hand
-    is his: it keeps its time and pad under the plain name Cue, numbered afresh, and never
-    stands in for a section cue that happens to be near."""
-    old = PICKS[:5] + [Cue(6, 30.0, "Lows in 2", "#4466CC", True, 26.0),
-                       Cue(7, 120.0, "Highs in", "#4466CC", True, 110.0),
-                       Cue(8, 150.0, "Lows out", "#4466CC")]  # not his: this one goes
-    again = with_edited(old, list(V2), GAP)
-    his = [(c.pad, c.name, c.seconds) for c in again if c.edited]
-    # Seven picks and two of his make nine for eight pads. The first of his takes the pad
-    # no pick is on; the second takes the last pad, so the one pick lost is the last of the
-    # second row and the best four are never touched.
-    assert his == [(7, "Cue 2", 120.0), (8, "Cue", 30.0)]
-    assert not any(c.seconds == 150.0 for c in again)
+    """An old "Lows in" he moved is his: it keeps its time, pad and the plain name Cue,
+    and never stands in for a section cue that happens to be near."""
+    old = PICKS[:4] + [Cue(5, 30.0, "Lows in 2", "#4466CC", True, 26.0),
+                       Cue(6, 120.0, "Highs in", "#4466CC", True, 110.0)]
+    again = with_edited(old, list(PICKS), GAP)
+    assert [(c.pad, c.name, c.seconds) for c in again if c.edited] == [(5, "Cue 2", 30.0), (6, "Cue", 120.0)]
+    assert at(again, 1).name == "Verse"  # not taken over by his cue at 30
     names = [c.name for c in again]
     assert len(set(names)) == len(names) and len({c.pad for c in again}) == len(again)
-    assert [(c.pad, c.name) for c in again if c.pad <= 6] == [(c.pad, c.name) for c in V2 if c.pad <= 6]
-    assert {c.seconds for c in V2} - {c.seconds for c in again} == {168.0}
 
 
 def test_each_pick_goes_to_the_cue_that_was_moved_from_it():
     """Two cues of his close together, and the pick one of them was moved from is gone.
     It does not take the other one's pick: that stays with the cue moved from it."""
-    old = [Cue(1, 0.0, "Start", "#CCCCCC"),
-           Cue(3, 196.0, "Inst", "#0000CC", True, 195.0),     # its pick is gone in the new model
+    old = [Cue(0, 0.0, "Start", "#CCCCCC"),
+           Cue(3, 196.0, "Verse", "#0000CC", True, 195.0),     # its pick is gone in the new model
            Cue(4, 203.0, "Chorus", "#CC00CC", True, 202.5)]
     new = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 202.5, "Chorus", "#CC00CC"),
            Cue(2, 260.0, "Outro", "#00CC00")]
     again = with_edited(old, new, GAP)
-    his = {c.seconds: (c.name, c.origin) for c in again if c.edited}
-    assert his == {203.0: ("Chorus", 202.5), 196.0: ("Verse", 195.0)}
+    his = {c.seconds: (c.name, c.origin, c.pad) for c in again if c.edited}
+    assert his == {203.0: ("Chorus", 202.5, 4), 196.0: ("Verse", 195.0, 3)}
 
 
 def test_a_save_from_a_row_showing_the_new_word_for_an_old_name_goes_through(client, processed_track,
@@ -315,10 +325,10 @@ def test_a_save_from_a_row_showing_the_new_word_for_an_old_name_goes_through(cli
 
 
 def test_a_cue_moved_before_origins_were_kept_is_matched_by_name():
-    saved = [Cue(c.pad, 31.0, c.name, c.color, True) if c.pad == 2 else c for c in PICKS]  # no origin
+    saved = [Cue(c.pad, 31.0, c.name, c.color, True) if c.pad == 1 else c for c in PICKS]  # no origin
     again = with_edited(saved, list(PICKS), GAP)
     assert [(c.pad, c.name) for c in again] == [(c.pad, c.name) for c in PICKS]
-    his = next(c for c in again if c.pad == 2)
+    his = at(again, 1)
     assert his.seconds == 31.0 and his.edited and his.origin == 28.0  # and now it has one
 
 

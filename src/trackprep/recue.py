@@ -22,7 +22,8 @@ from collections import deque
 from trackprep import serato
 from trackprep.agreement import checked_cues, unsure_names
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import MODEL_VERSION, START_PAD, marks, with_edited
+from trackprep.cues import (MODEL_VERSION, START_PAD, as_in_file, hot_cues, marks, moved_removals,
+                            paint, palette, with_edited)
 from trackprep.energy import bar_bands, bar_levels
 from trackprep.flags import FLAG_UNSURE_CUES, UNSURE_CUES_START
 from trackprep.store import Store
@@ -49,6 +50,7 @@ class Recuer:
         self.doing: str | None = None
         self._skip: set[int] = set()  # failed this run; not tried again until the next start
         self._in_use: dict[int, float] = {}  # in use when reached: when to try it again
+        self._unpainted: set[int] = set()  # recolored in the DJ software: left as they are
         self._updated: deque[tuple[int, int]] = deque(maxlen=RECENT)  # (sequence, track id)
         self._sequence = 0
 
@@ -80,7 +82,7 @@ class Recuer:
         waiting = {i for i, again in self._in_use.items() if again > now}
         track = self.store.next_behind(MODEL_VERSION, skip=self._skip | waiting)
         if track is None:
-            return False
+            return self._paint_one(waiting)
         track_id, path = track["id"], track["path"]
         self.doing = path.name
         try:
@@ -93,7 +95,9 @@ class Recuer:
             gap = 16 * 60.0 / bpm if bpm > 0 else 4.0
             with self.lock:
                 saved = self.store.get_cues(track_id)  # read again: he may have moved one
-                cues = with_edited(saved, picks, gap)
+                removed = self.store.removed_cues(track_id)
+                cues = paint(with_edited(saved, picks, gap, removed), palette(self.store.cue_colors()))
+                moved = moved_removals(picks, removed, gap)
                 in_file = marks(serato.read_cues(path))
                 # A record with no hot cues over a file whose only cues are in Serato's
                 # older cue block, which is not read here: those are not the tool's.
@@ -106,15 +110,15 @@ class Recuer:
                     # write from a run that stopped before the record was saved: finish it.
                     if in_file != marks(cues):
                         serato.write_cues(path, cues, replace=True)
-                    self.store.save_cues(track_id, cues)
+                    self.store.save_cues(track_id, cues, moved=moved)
                     flags = [f for f in self.store.get_track(track_id)["flags"]
                              if not f.startswith(UNSURE_CUES_START)]
                     unsure = unsure_names(cues)
                     if unsure:
                         flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
                     self.store.set_flags(track_id, flags)
-                elif cues != saved:  # no hot cue changes: only what the store notes
-                    self.store.save_cues(track_id, cues)
+                elif cues != saved or moved:  # no hot cue changes: only what the store notes
+                    self.store.save_cues(track_id, cues, moved=moved)
                 if not left_alone:
                     # The start marker goes with the file too (R107). Nothing is written
                     # when the file already holds it, as it does after `write_cues` above.
@@ -138,6 +142,46 @@ class Recuer:
         finally:
             self.doing = None
 
+    def _paint_one(self, waiting: set[int]) -> bool:
+        """Recolor one track whose cues are not in their names' colors: Jason changed a
+        color on the settings page (R109). False when every track is in its colors.
+
+        A file whose hot cues are not as the tool saved them, color included, was changed
+        in the DJ software (he may have recolored a cue there): it is left as it is."""
+        colors = palette(self.store.cue_colors())
+        for track in self.store.recent_tracks(limit=-1):
+            track_id, path = track["id"], track["path"]
+            if track_id in self._skip or track_id in waiting or track_id in self._unpainted:
+                continue
+            saved = self.store.get_cues(track_id)
+            if paint(saved, colors) == saved:
+                continue
+            self.doing = path.name
+            try:
+                with self.lock:
+                    saved = self.store.get_cues(track_id)  # again, under the lock
+                    painted = paint(saved, colors)
+                    if hot_cues(painted) != hot_cues(saved):
+                        if not path.is_file() or as_in_file(serato.read_cues(path)) != as_in_file(saved):
+                            log.info("%s: its cues were changed in other software; colors left alone",
+                                     path.name)
+                            self._unpainted.add(track_id)
+                            return True
+                        serato.write_cues(path, painted, replace=True)
+                    self.store.save_cues(track_id, painted)
+                self._sequence += 1
+                self._updated.append((self._sequence, track_id))
+            except PermissionError:
+                log.info("%s: in use just now; it will be recolored later", path.name)
+                self._in_use[track_id] = time.monotonic() + RETRY_SECONDS
+            except Exception:
+                log.exception("%s: could not recolor its cues", path.name)
+                self._skip.add(track_id)
+            finally:
+                self.doing = None
+            return True
+        return False
+
     def _with_bar_levels(self, track: dict) -> dict:
         """The track, with the per-bar levels measured first if it was analysed before they
         were kept."""
@@ -150,3 +194,4 @@ class Recuer:
         if a.bar_bands is None:
             self.store.set_bar_bands(track["id"], bar_bands(samples, ANALYSIS_SR, a.downbeats))
         return self.store.get_track(track["id"])
+

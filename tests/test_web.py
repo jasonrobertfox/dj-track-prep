@@ -154,7 +154,7 @@ def test_track_titles_containing_html_are_escaped(client, make_stored_track):
 
 def test_vocabulary_words_are_escaped(client):
     assert client.post("/vocabulary", json={"word": "<i>x</i>"}).status_code == 200
-    html = client.get("/").text
+    html = client.get("/settings").text
     assert "<i>x</i>" not in html
     assert "&lt;i&gt;x&lt;/i&gt;" in html
 
@@ -166,8 +166,10 @@ def test_page_needs_nothing_from_another_site_and_has_no_em_dash(client, track):
     assert "\u2014" not in html
 
 
-def test_page_has_vocabulary_section(client):
-    html = client.get("/").text
+def test_the_mood_words_are_on_the_settings_page(client):
+    """R109: the mood words moved from the bottom of the review page to the settings page."""
+    assert 'href="/settings"' in client.get("/").text
+    html = client.get("/settings").text
     section = html[html.index('id="vocabulary"'):]
     for word in ["dirty", "filthy", "chill", "cool down", "exotic", "erotic", "fresh"]:
         assert word in section

@@ -77,7 +77,7 @@ several words.
 - Any change you make on a row, and `Looks right`, marks that track's words as confirmed.
 - Once a word has about 10 confirmed tracks with it and 10 without, the tool stops guessing
   that word from the description and uses what it learned from your picks.
-- Add, rename or remove words at the bottom of the review page. Renaming keeps what the tool
+- Add, rename or remove words on the Settings page. Renaming keeps what the tool
   has learned and updates every track. Removing a word takes it off every track. A new word
   has no description, so the tool only starts suggesting it once it has learned it from you.
 - Each starting word's description was stored with the word when the tool's database was
@@ -126,6 +126,9 @@ ends in "?" (as in `Verse 2?`), it is chosen after the others, and the track is 
 the review page. Treat a "?" cue as a guess and check it by ear.
 
 A drop cue sits on the first beat the kick and bass are in.
+
+**Editing cues:** drag a code onto another pad to swap them; tap one to move, rename or delete
+it; tap an empty pad (+) to add one. Your changes stay. Colors per name are on Settings.
 
 **Loops** are yours to set; the tool never picks one. On a track's deck, tap a bar count
 (1, 2, 4, 8 or 16) to hear that many bars go round from the cue you are on, or from the

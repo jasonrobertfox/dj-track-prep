@@ -57,10 +57,21 @@ NAMES = (START, BEAT_IN, VERSE, CHORUS, DROP, BREAKDOWN, OUTRO, CUE)
 # The short code shown where there is no room for the name: S, B, D, D2.
 SHORT = {START: "S", BEAT_IN: "BI", VERSE: "V", CHORUS: "C", DROP: "D", BREAKDOWN: "B",
          OUTRO: "O", CUE: "Q"}
+# The color each name starts with. Jason can change them on the settings page (R109); the
+# colors he picks are in the store, and `palette` lays them over these.
 COLORS: dict[str, str] = {
     START: "#CCCCCC", BEAT_IN: "#8800CC", VERSE: "#0000CC", CHORUS: "#CC00CC",
-    DROP: "#CC0000", BREAKDOWN: "#00CCCC", OUTRO: "#00CC00", CUE: "#FFFFFF", INTRO: "#CCCCCC",
+    DROP: "#CC0000", BREAKDOWN: "#00CCCC", OUTRO: "#00CC00", CUE: "#CC8800", INTRO: "#CCCCCC",
 }
+# The colors a hot cue can have: Serato's own eighteen, as serato-tools lists them. A color
+# outside these may not show in Serato.
+SERATO_COLORS = ("#CC0000", "#CC4400", "#CC8800", "#CCCC00", "#88CC00", "#44CC00", "#00CC00",
+                 "#00CC44", "#00CC88", "#00CCCC", "#0088CC", "#0044CC", "#0000CC", "#4400CC",
+                 "#8800CC", "#CC00CC", "#CC0088", "#CC0044")
+# The names Jason can give a hot cue: every name but the start marker.
+HOT_NAMES = tuple(n for n in (BEAT_IN, VERSE, CHORUS, DROP, BREAKDOWN, OUTRO, CUE))
+# The `origin` of a cue he added himself: it stands in for no pick of the tool's.
+ADDED = -1.0
 # Names from before the standard set, for a cue Jason placed by hand under one of them and
 # for showing a track the background worker has not reached yet: what each is called now.
 OLD_NAMES = {"Intro": VERSE, "Inst": VERSE, "Solo": VERSE, "Break": BREAKDOWN, "Bridge": BREAKDOWN,
@@ -121,9 +132,45 @@ def standard_name(name: str) -> str:
     return base + (f" {number}" if number else "") + (UNSURE if unsure else "")
 
 
-def color_of(name: str) -> str:
-    """The color a cue of this name is given."""
-    return COLORS.get(_parts(standard_name(name))[0], COLORS[CUE])
+def color_of(name: str, colors: dict[str, str] | None = None) -> str:
+    """The color a cue of this name is given, from `colors` (a whole palette) or else the
+    colors the names start with."""
+    colors = colors or COLORS
+    return colors.get(_parts(standard_name(name))[0], colors.get(CUE, COLORS[CUE]))
+
+
+def stands_in(c: Cue) -> bool:
+    """Whether a cue of his stands in for a pick of the tool's. A cue he added (`ADDED`)
+    does not, and nor does one named Cue: a spot of his own, which marks no section."""
+    return _parts(standard_name(c.name))[0] != CUE and not (c.origin is not None and c.origin < 0)
+
+
+def as_in_file(cues: list[Cue]) -> list[tuple[int, float, str, str]]:
+    """The hot cues as a file holds them, color included: what is compared before the tool
+    rewrites a file's cues, so a color set in the DJ software is never undone."""
+    return sorted((c.pad, round(c.seconds, 2), c.name, c.color.upper()) for c in cues if c.pad >= 1)
+
+
+def palette(chosen: dict[str, str]) -> dict[str, str]:
+    """Every name's color: the ones Jason chose on the settings page over the defaults."""
+    return {**COLORS, **{name: color.upper() for name, color in chosen.items() if name in COLORS}}
+
+
+def paint(cues: list[Cue], colors: dict[str, str]) -> list[Cue]:
+    """`cues`, each in its name's color. Colors follow names, on every track (R109)."""
+    return [c if c.color.upper() == color_of(c.name, colors) else
+            Cue(c.pad, c.seconds, c.name, color_of(c.name, colors), c.edited, c.origin)
+            for c in cues]
+
+
+def next_name(base: str, taken) -> str:
+    """`base`, or `base 2`, `base 3` and so on: the first that is not in `taken`."""
+    plain = {t.removesuffix(UNSURE) for t in taken}
+    name, n = base, 1
+    while name in plain:
+        n += 1
+        name = f"{base} {n}"
+    return name
 
 
 def short_name(name: str) -> str:
@@ -391,71 +438,48 @@ def marks(cues: list[Cue]) -> list[tuple[int, float, str]]:
     return sorted((c.pad, round(c.seconds, 2), c.name) for c in cues if c.pad >= 1)
 
 
-def with_edited(old: list[Cue], new: list[Cue], tolerance: float) -> list[Cue]:
-    """The `new` picks, with each cue in `old` that the owner placed by hand standing in
-    for the ONE pick it was moved from (R105).
+def with_edited(old: list[Cue], new: list[Cue], tolerance: float,
+                removed: tuple[float, ...] | list[float] = ()) -> list[Cue]:
+    """The `new` picks, with everything the owner did by hand kept (R105, R109).
 
-    His cue keeps the time he gave it and stays marked as his. It takes the pad, name and
-    color the model now gives that pick, so the pads keep their layout and no two cues
-    share a name however the model renumbers. Every other pick keeps exactly the pad the
-    model gave it, and none is dropped for being near his cue. So when the model picks the
-    same cues as before, the track comes back exactly as it was saved.
+    A cue he touched -- moved, added, renamed or put on another pad -- is marked `edited`,
+    and it comes back exactly as he left it: its time, its pad and its name. It stands in
+    for the ONE pick it came from, so that pick does not appear a second time. A pick whose
+    pad one of his cues holds moves to a free pad, or is left out when there is none. A pick
+    that has the same name as one of his is given the next free number. A pick he deleted
+    (`removed`: where each deleted pick was) is left out, so deleting a cue is for good.
+    When the model picks the same cues as before, the track comes back exactly as saved.
 
-    Which pick is "the one it was moved from": the pick nearest the cue's `origin` (the
-    pick's own time when he moved it), within `tolerance` seconds (four bars: the model can
-    shift a pick a bar or two between versions). A cue moved before origins were kept is
-    matched by name, then by nearness to where it is now. Start always stands in for Start.
-
-    A cue of his that matches no pick is still kept, on its own pad, under its own name put
-    into the standard set (`standard_name`) and numbered so no name appears twice; a pick
-    whose pad it holds moves to a free pad, or is left out when there is none. A cue he
-    made out of one of the old band-change cues ("Highs in" and the like) never stands in
-    for a section: those marked no section, and he moved them to mark a spot of his own.
+    Which pick a cue of his came from: the pick nearest its `origin` (the pick's own time
+    when he first touched it), within `tolerance` seconds (four bars: the model can shift a
+    pick a bar or two between versions). A cue touched before origins were kept is matched
+    by name, then by nearness. Start stands in for Start. A cue he added (`ADDED`), or a
+    spot of his own named Cue, stands in for nothing.
     """
     mine = sorted((c for c in old if c.edited), key=lambda c: c.pad)
-    if not mine:
-        return new
     picks = sorted(new, key=lambda c: c.pad)
-    twins = _twins(mine, picks, tolerance)
-    used = {i for i in twins if i is not None}
+    gone = _deleted(picks, removed, tolerance)
+    if not mine and not gone:
+        return new
+    twins = _twins(mine, picks, tolerance, gone)
+    used = {i for i in twins if i is not None} | gone
 
     result: list[Cue] = []
     held: set[int] = set()
-    for cue, i in zip(mine, twins):  # his cues that stand in for a pick
-        if i is None:
-            continue
-        pick = picks[i]
-        result.append(Cue(pick.pad, cue.seconds, pick.name.removesuffix(UNSURE), pick.color,
-                          True, pick.seconds))
-        held.add(pick.pad)
-    # His cues that stand in for nothing the model picks now. Each takes a pad no pick
-    # sits on (its own, if that is one); with none left, the last pad not his already, so
-    # the pick it costs is the least useful one and never one of the best four.
-    pick_pads = {pick.pad for i, pick in enumerate(picks) if i not in used}
-    loose: list[Cue] = []
     for cue, i in zip(mine, twins):
-        if i is not None:
-            continue
-        open_pads = [p for p in range(1, MAX_CUES + 1) if p not in held and p not in pick_pads]
-        if cue.pad in open_pads:
-            pad = cue.pad
-        elif open_pads:
-            pad = open_pads[0]
-        else:
-            pad = next((p for p in range(MAX_CUES, 0, -1) if p not in held), None)
-        if pad is None:
-            continue  # more than eight of his own on one track cannot happen through the page
+        # His cue as he left it. The origin follows its pick, so the next model is matched
+        # against where that pick is now.
+        origin = picks[i].seconds if i is not None else cue.origin
         name = standard_name(cue.name).removesuffix(UNSURE)
-        if _parts(name)[0] in (CUE, START):
-            name = CUE  # "Lows in 2" is not the second of anything now: numbered afresh below
-        loose.append(Cue(pad, cue.seconds, name, color_of(name), True, cue.origin))
-        held.add(pad)
+        result.append(Cue(cue.pad, cue.seconds, name, cue.color, True, origin))
+        held.add(cue.pad)
     displaced: list[Cue] = []
     for i, pick in enumerate(picks):
         if i in used:
             continue
         if pick.pad in held:
-            displaced.append(pick)  # one of his loose cues holds its pad
+            if pick.pad != START_PAD:
+                displaced.append(pick)  # one of his cues holds its pad
         else:
             result.append(pick)
             held.add(pick.pad)
@@ -464,18 +488,49 @@ def with_edited(old: list[Cue], new: list[Cue], tolerance: float) -> list[Cue]:
         if pad is not None:
             result.append(Cue(pad, pick.seconds, pick.name, pick.color))
             held.add(pad)
-    taken = {c.name.removesuffix(UNSURE) for c in result}
-    for cue in loose:  # no name twice: his loose cue takes the next free number
-        base, name, n = _parts(cue.name)[0], cue.name, 1
-        while name in taken:
-            n += 1
-            name = f"{base} {n}"
-        taken.add(name)
-        result.append(Cue(cue.pad, cue.seconds, name, cue.color, True, cue.origin))
-    return sorted(result, key=lambda c: c.pad)
+    # His names stand. A pick with one of them takes the next free number, in time order.
+    taken = {c.name for c in result if c.edited}
+    final: list[Cue] = []
+    for c in sorted(result, key=lambda c: (not c.edited, c.seconds)):
+        plain = c.name.removesuffix(UNSURE)
+        if not c.edited and plain in taken:
+            plain = next_name(_parts(plain)[0], taken)
+            c = Cue(c.pad, c.seconds, plain + (UNSURE if c.name.endswith(UNSURE) else ""),
+                    c.color, c.edited, c.origin)
+        taken.add(plain)
+        final.append(c)
+    return sorted(final, key=lambda c: c.pad)
 
 
-def _twins(mine: list[Cue], picks: list[Cue], tolerance: float) -> list[int | None]:
+def _deleted(picks: list[Cue], removed, tolerance: float) -> set[int]:
+    """Indexes of the picks he deleted: for each place a deleted pick was, the pick nearest
+    it within half of `tolerance` (two bars). Picks are never closer than four bars, so a
+    neighbouring section is never taken for the deleted one. Never the start marker."""
+    return set(deleted_where(picks, removed, tolerance).values())
+
+
+def deleted_where(picks: list[Cue], removed, tolerance: float) -> dict[float, int]:
+    """{where a deleted pick was: the index of the pick that is it now}. A model can move a
+    section a bar or two; the store then notes the new place (`moved_removals`), so a
+    deleted cue stays deleted however far it drifts over many versions."""
+    near = tolerance / 2 + 1e-6
+    found: dict[float, int] = {}
+    for at in sorted(removed):
+        left = [i for i, p in enumerate(picks) if i not in found.values() and p.pad != START_PAD
+                and abs(p.seconds - at) <= near]
+        if left:
+            found[at] = min(left, key=lambda i: abs(picks[i].seconds - at))
+    return found
+
+
+def moved_removals(picks: list[Cue], removed, tolerance: float) -> list[tuple[float, float]]:
+    """(where a deleted pick was noted, where it is now) for each that moved."""
+    return [(at, round(picks[i].seconds, 3)) for at, i in deleted_where(picks, removed, tolerance).items()
+            if abs(picks[i].seconds - at) > 1e-3]
+
+
+def _twins(mine: list[Cue], picks: list[Cue], tolerance: float,
+           skip: set[int] = frozenset()) -> list[int | None]:
     """For each hand-placed cue in `mine`, the index in `picks` of the pick it stands in
     for, or None. No pick is given to two cues.
 
@@ -487,14 +542,14 @@ def _twins(mine: list[Cue], picks: list[Cue], tolerance: float) -> list[int | No
     where it is now.
     """
     twins: list[int | None] = [None] * len(mine)
-    used: set[int] = set()
+    used: set[int] = set(skip)  # picks he deleted are no one's twin
     near = tolerance + 1e-6  # so a pick exactly four bars off is not lost to rounding
 
     def is_start(c: Cue) -> bool:
         return c.name.removesuffix(UNSURE) == START
 
     def his_own(c: Cue) -> bool:
-        return _parts(standard_name(c.name))[0] == CUE
+        return not stands_in(c)
 
     def free() -> list[int]:
         return [i for i in range(len(picks)) if i not in used and not is_start(picks[i])]

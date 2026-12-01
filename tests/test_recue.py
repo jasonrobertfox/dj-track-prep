@@ -79,8 +79,10 @@ def test_a_cue_placed_by_hand_stays_put(worker, store, processed_track):
     store.save_cues(track_id, cues)
     worker.step()
     his = next(c for c in store.get_cues(track_id) if c.edited)
-    assert (his.seconds, his.name, his.pad) == (70.0, "Drop", 1)  # where he put it, as the model names it
-    assert [c.name for c in store.get_cues(track_id)].count("Drop") == 1
+    # Exactly as he left it (R109): his time, his pad, his name. The pick it came from, NEW's
+    # Drop, is not shown a second time.
+    assert (his.seconds, his.name, his.pad) == (70.0, cues[1].name, 1)
+    assert "Drop" not in [c.name for c in store.get_cues(track_id)]
     assert marks(serato.read_cues(path)) == marks(store.get_cues(track_id))
 
 

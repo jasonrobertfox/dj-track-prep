@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS cues (
     edited INTEGER NOT NULL DEFAULT 0,
     origin REAL
 );
+CREATE TABLE IF NOT EXISTS cue_colors (
+    name TEXT PRIMARY KEY,
+    color TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cue_removals (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    seconds REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS loops (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     slot INTEGER NOT NULL,
@@ -411,7 +419,10 @@ class Store:
     # -- cues ----------------------------------------------------------------
 
     @_locked
-    def save_cues(self, track_id: int, cues: list[Cue]) -> None:
+    def save_cues(self, track_id: int, cues: list[Cue], removed=(),
+                  moved: list[tuple[float, float]] = ()) -> None:
+        """The track's cues, and in the same transaction any pick he deleted (`removed`:
+        where it was) and any deleted pick a new model hears somewhere else (`moved`)."""
         with self._db:
             self._db.execute("DELETE FROM cues WHERE track_id = ?", (track_id,))
             self._db.executemany(
@@ -419,6 +430,11 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(track_id, c.pad, c.seconds, c.name, c.color, int(c.edited), c.origin)
                  for c in cues])
+            self._db.executemany("INSERT INTO cue_removals (track_id, seconds) VALUES (?, ?)",
+                                 [(track_id, round(at, 3)) for at in removed])
+            for old, new in moved:
+                self._db.execute("UPDATE cue_removals SET seconds = ? WHERE track_id = ? AND seconds = ?",
+                                 (round(new, 3), track_id, old))
 
     @_locked
     def get_cues(self, track_id: int) -> list[Cue]:
@@ -427,6 +443,37 @@ class Store:
             " WHERE track_id = ? ORDER BY pad", (track_id,))
         return [Cue(r["pad"], r["seconds"], r["name"], r["color"], bool(r["edited"]), r["origin"])
                 for r in rows]
+
+    # -- cue colors (R109) and the picks he deleted ---------------------------
+
+    @_locked
+    def cue_colors(self) -> dict[str, str]:
+        """The color Jason chose for each cue name, where he chose one."""
+        return {r["name"]: r["color"] for r in self._db.execute("SELECT name, color FROM cue_colors")}
+
+    @_locked
+    def set_cue_color(self, name: str, color: str) -> None:
+        with self._db:
+            self._db.execute("INSERT INTO cue_colors (name, color) VALUES (?, ?)"
+                             " ON CONFLICT(name) DO UPDATE SET color = excluded.color", (name, color))
+
+    @_locked
+    def removed_cues(self, track_id: int) -> list[float]:
+        """Where each pick he deleted on this track was, so no later model puts it back."""
+        return [r["seconds"] for r in self._db.execute(
+            "SELECT seconds FROM cue_removals WHERE track_id = ? ORDER BY seconds", (track_id,))]
+
+    @_locked
+    def add_removed_cue(self, track_id: int, seconds: float) -> None:
+        with self._db:
+            self._db.execute("INSERT INTO cue_removals (track_id, seconds) VALUES (?, ?)",
+                             (track_id, seconds))
+
+    @_locked
+    def forget_removed_cue(self, track_id: int, seconds: float) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM cue_removals WHERE track_id = ? AND seconds = ?",
+                             (track_id, seconds))
 
     # -- loops ---------------------------------------------------------------
     # The saved loops the tool itself wrote into a track's file (R108). What a file holds

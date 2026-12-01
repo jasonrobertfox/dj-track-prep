@@ -26,7 +26,8 @@ from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
-from trackprep.cues import MODEL_VERSION, START_PAD, hot_cues, pick_cues, with_edited
+from trackprep.cues import (MODEL_VERSION, START_PAD, hot_cues, moved_removals, paint, palette,
+                            pick_cues, with_edited)
 from trackprep.energy import bar_bands, bar_levels, energy_score
 from trackprep.agreement import checked_cues
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
@@ -628,8 +629,11 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 # Read the saved cues now, not when the run began: a cue Jason placed by
                 # hand, even one saved a moment ago, stays exactly where he put it.
                 bpm = track["analysis"].bpm
-                cues = with_edited(store.get_cues(track["id"]), cues,
-                                   16 * 60.0 / bpm if bpm > 0 else 4.0)
+                gap = 16 * 60.0 / bpm if bpm > 0 else 4.0
+                removed = store.removed_cues(track["id"])
+                moved = moved_removals(cues, removed, gap)
+                cues = paint(with_edited(store.get_cues(track["id"]), cues, gap, removed),
+                             palette(store.cue_colors()))
             if not hot_cues(cues):
                 print(f"{path.name}: no saved cues, skipped")
                 continue
@@ -656,7 +660,7 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                     print(f"{path.name}: {' and '.join(done)}" if done
                           else f"{path.name}: already complete, nothing to do")
                 if args.repick and args.replace:
-                    store.save_cues(track["id"], cues)
+                    store.save_cues(track["id"], cues, moved=moved)
                     store.set_cue_version(track["id"], MODEL_VERSION)
                     flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
                     store.set_flags(track["id"], flags + cue_flags(cues))

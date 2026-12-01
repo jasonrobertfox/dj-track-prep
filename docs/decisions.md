@@ -817,6 +817,46 @@ Made with Jason in Claude Code, after the first build.
   *Not done:* a file that comes in with loops already in it keeps them, but they are not
   the tool's to delete; loops are not put back by `rewrite-cues`; a loop cannot be moved
   or renamed, only deleted and set again.
+- **R109.** The cue editor, and colors by name on a settings page. Jason asked "is there a
+  way to add cue points, rearange them, or change colors?", then: "would be good to somehow
+  show the time order in the cues if i rearange them, maybe a small time stamp at the bottom
+  of the button, simple drag and drop would be nice. yeah all colors consistant to the names,
+  which should be a little settings page, which you can put the mood tags."
+  - **The row** shows the start marker and then pads 1 to 8 in pad order, as the controller
+    has them, with a small gap after pad 4 (the SB2's four). Each code has its time under it
+    (`1:47`), so the time order reads whatever order the pads are in. Empty pads (+) show
+    while the track's deck is open.
+  - **Drag** a code onto another pad to swap the two, or onto an empty pad to move it there.
+    Pointer events, so it works with a finger; a vertical move is a scroll, not a drag.
+  - **On the deck:** a chosen cue can be renamed (a menu of the seven hot-cue names) or
+    deleted; an empty pad adds a new cue at the line, snapped to a beat with Snap on.
+  - **A new rule for cues he touches.** Anything he moves, adds, renames or drags comes
+    back from every new cue model exactly as he left it: time, pad and name (`with_edited`).
+    Until now (R105) a moved cue kept its time but took the pad and name the model gave its
+    pick, which would have undone any arranging. It still stands in for the one pick it came
+    from, so that pick does not appear twice; a pick that wants its pad moves to a free one,
+    and a pick that wants its name takes the next number.
+  - **A deleted cue stays deleted.** Where its pick was is kept (`cue_removals`, saved in the
+    same transaction as the cues) and a new model's pick within two bars of it is left out;
+    when a model hears it a little elsewhere, the new place is noted, so it stays deleted
+    however far it drifts. A cue he added, or a spot of his own named Cue, stands in for no
+    pick, and deleting it records nothing. Renaming a pick to Cue makes it a spot of his own
+    and records its pick as deleted, so the pick does not reappear beside it.
+  - **Colors follow names, on every track** (`cues.palette`, `cues.paint`). The settings page
+    (`/settings`) has Serato's eighteen cue colors for each of the seven names; a change is
+    written into every file by the background worker a few tracks a second, with the page up.
+    A file whose cues are not as the tool saved them, color included, is left alone: a cue
+    recolored in Serato is never undone, by the worker or by a page edit. Cue's own color
+    went from white (not one of Serato's) to orange: on restart the worker recolored the five
+    Cue cues on four tracks. The rekordbox export will need its eight hot-cue colors mapped.
+  - **The mood words** moved from the bottom of the review page to the settings page.
+  Reviewed before it went live by three reviewers with a skeptic on each finding: nine
+  distinct findings, none that damaged a file, all fixed: a pick renamed to Cue came back
+  beside it, and deleting a spot of his own deleted a nearby pick; a deleted pick could take
+  the section four bars away, and could come back after several small model shifts; a page
+  edit could undo a color set in Serato; the removal was saved apart from the cues; a
+  background redraw could drop an add or rename under way; a second finger left a chip stuck;
+  Back from the settings page showed old mood words.
 
 Not done yet, agreed or proposed in the same session:
 
@@ -829,9 +869,6 @@ Not done yet, agreed or proposed in the same session:
   original recording and will not fit a remix, so timing would have to come from the
   vocals stem.
 - Using the stems for cues (R95).
-- Adding a cue on an empty pad, deleting one, or renaming one from the page. The names to
-  offer are `cues.NAMES` (R106); a deleted pick needs remembering so the next model does
-  not put it back.
 - Running `trackprep covers` by itself when a new track is filed.
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file
   from the review page, which the "never overwrite a cue" rule does not allow today; ask

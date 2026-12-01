@@ -23,8 +23,8 @@ from pydantic import BaseModel
 
 from trackprep import playlist, preview, status
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import (COLORS, MODEL_VERSION, START_PAD, UNSURE, groups, short_name,
-                            standard_name)
+from trackprep.cues import (COLORS, HOT_NAMES, MODEL_VERSION, SERATO_COLORS, START_PAD, UNSURE,
+                            groups, palette, short_name, standard_name)
 from trackprep.recue import Recuer
 from trackprep.structure import kept_stems, stems_folder
 from trackprep.energy import band_changes, bar_bands
@@ -35,8 +35,8 @@ from trackprep.moods import MoodModel
 from trackprep.progress import Progress
 from trackprep.store import Store
 from trackprep.web.corrections import (
-    FILE_GONE, FILE_STALE, NO_SUCH_TRACK, CorrectionError, Corrections, Gone, NotFound, Refitter,
-    display_name,
+    FILE_GONE, FILE_STALE, NO_SUCH_CUE, NO_SUCH_TRACK, CorrectionError, Corrections, Gone, Invalid,
+    NotFound, Refitter, display_name,
 )
 
 log = logging.getLogger(__name__)
@@ -82,6 +82,22 @@ class CuePlace(BaseModel):
     seconds: float  # where the cue is to go
     was: float  # where the page showed it
     name: str  # what the page called it
+
+
+class NewCue(BaseModel):
+    seconds: float
+    name: str
+
+
+class CueChange(BaseModel):
+    was: float  # where the page showed the cue it means
+    name: str  # what the page called it
+    to: str | int | None = None  # a new name (rename) or a pad (swap)
+
+
+class CueColor(BaseModel):
+    name: str
+    color: str
 
 
 class NewLoop(BaseModel):
@@ -165,7 +181,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
     @app.get("/", response_class=HTMLResponse)
-    def review_page(show: Literal["all", "flagged", "unchecked"] = "all") -> str:
+    def review_page(show: Literal["all", "flagged", "unchecked"] = "all") -> HTMLResponse:
         """Every track on one page, newest first (Jason asked for no older and newer pages;
         the covers load as they scroll into view)."""
         every = [_row(store, t) for t in store.recent_tracks(limit=EVERY_TRACK)]
@@ -175,7 +191,19 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             every = [r for r in every if r["flags"]]
         elif show == "unchecked":
             every = [r for r in every if not r["confirmed"]]
-        return _render(rows=every, vocabulary=store.vocabulary(), show=show, counts=counts)
+        # Not kept by the browser: back from the settings page, the mood words are current.
+        return HTMLResponse(_render(rows=every, vocabulary=store.vocabulary(), show=show,
+                                    counts=counts, cue_names=list(HOT_NAMES)),
+                            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page() -> str:
+        """Cue colors by name, and the mood words (R109)."""
+        colors = palette(store.cue_colors())
+        names = [{"name": n, "short": short_name(n), "color": colors[n], "ink": _ink(colors[n])}
+                 for n in HOT_NAMES]
+        return _templates.get_template("settings.html").render(
+            names=names, swatches=SERATO_COLORS, vocabulary=store.vocabulary())
 
     @app.get("/progress")
     def progress_now() -> JSONResponse:
@@ -267,6 +295,35 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         if not made.is_file():
             raise NotFound("This track's stems have not been measured yet.")
         return FileResponse(made, media_type=preview.MEDIA_TYPE)
+
+    @app.post("/tracks/{track_id}/cues/{pad}/add", response_class=HTMLResponse)
+    def add_cue(track_id: int, pad: int, new: NewCue) -> str:
+        fixes.add_cue(track_id, pad, new.seconds, new.name)
+        return _row_html(store, track_id)
+
+    @app.post("/tracks/{track_id}/cues/{pad}/rename", response_class=HTMLResponse)
+    def rename_cue(track_id: int, pad: int, change: CueChange) -> str:
+        fixes.rename_cue(track_id, pad, change.was, change.name, str(change.to or ""))
+        return _row_html(store, track_id)
+
+    @app.post("/tracks/{track_id}/cues/{pad}/delete", response_class=HTMLResponse)
+    def delete_cue(track_id: int, pad: int, change: CueChange) -> str:
+        fixes.delete_cue(track_id, pad, change.was, change.name)
+        return _row_html(store, track_id)
+
+    @app.post("/tracks/{track_id}/cues/{pad}/swap", response_class=HTMLResponse)
+    def swap_cue(track_id: int, pad: int, change: CueChange) -> str:
+        try:
+            to = int(change.to)
+        except (TypeError, ValueError):
+            raise Invalid(NO_SUCH_CUE) from None
+        fixes.swap_cue(track_id, pad, change.was, change.name, to)
+        return _row_html(store, track_id)
+
+    @app.post("/settings/cue-colors")
+    def set_cue_color(choice: CueColor) -> JSONResponse:
+        fixes.set_cue_color(choice.name, choice.color)
+        return JSONResponse({"colors": palette(store.cue_colors())})
 
     @app.post("/tracks/{track_id}/cues/{pad}", response_class=HTMLResponse)
     def move_cue(track_id: int, pad: int, place: CuePlace) -> str:
@@ -435,13 +492,27 @@ def _row(store: Store, track: dict) -> dict:
             "flags": track["flags"], "duration": round(track["analysis"].duration, 3),
             "cues_behind": track["cue_version"] < MODEL_VERSION,
             "wave": _wave(track["analysis"]),
-            # In time order, by short code: S, B, D, D2.
-            "cues": [{"short": short_name(c.name), "name": standard_name(c.name), "pad": c.pad,
+            "cues": _pads(store.get_cues(track["id"]))}
+
+
+def _pads(cues) -> list[dict]:
+    """The start marker, then pads 1 to 8 in order, as the controller has them (R109). Each
+    shows its time under its code, so the time order can be read whatever order the pads
+    are in. A pad with no cue is there too, for adding one or dragging one onto it."""
+    on = {c.pad: c for c in cues}
+    shown = []
+    for pad in [START_PAD, *range(1, 9)]:
+        c = on.get(pad)
+        if c is None:
+            if pad != START_PAD:
+                shown.append({"pad": pad, "empty": True})
+            continue
+        shown.append({"short": short_name(c.name), "name": standard_name(c.name), "pad": c.pad,
                       "where": "not on a pad" if c.pad == START_PAD else f"pad {c.pad}",
-                      "edited": c.edited,
+                      "edited": c.edited, "empty": False,
                       "seconds": round(c.seconds, 3), "clock": _clock(c.seconds),
-                      "color": c.color, "ink": _ink(c.color)}
-                     for c in sorted(store.get_cues(track["id"]), key=lambda c: c.seconds)]}
+                      "color": c.color, "ink": _ink(c.color)})
+    return shown
 
 
 def extended_grid(a) -> tuple[list[float], list[float]]:
