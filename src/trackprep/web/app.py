@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import statistics
 from datetime import datetime
 from typing import Callable, Literal
 from urllib.parse import urlsplit
@@ -116,6 +117,11 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         recuer = Recuer(store, fixes.lock, embedder,
                         busy=lambda: bool(progress and progress.snapshot()["current"]))
     app.state.recuer = recuer
+    # Every track's preview and waveform outline are made ahead of time in the background
+    # (R101). The caller starts it: `app.state.preparer`.
+    preparer = preview.Preparer(store, settings.db_path.parent / preview.FOLDER,
+                                busy=lambda: bool(progress and progress.snapshot()["current"]))
+    app.state.preparer = preparer
 
     @app.middleware("http")
     async def same_site_only(request: Request, call_next):
@@ -169,6 +175,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             "minutes_left": (round(per_track * (len(waiting) + (1 if working else 0)) / 60)
                              if per_track else None),
             "cues": recuer.snapshot() if recuer is not None else None,
+            "waveforms": preparer.snapshot(),
         })
 
     @app.get("/tracks/{track_id}/row", response_class=HTMLResponse)
@@ -192,10 +199,26 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         """The beats and bar lines of one track, for moving a cue against them."""
         track = _track(store, track_id)
         a = track["analysis"]
+        beats, bars = extended_grid(a)
         return JSONResponse({"bpm": a.bpm, "duration": round(a.duration, 3),
-                             "beats": [round(b, 3) for b in a.beats],
-                             "bars": [round(d, 3) for d in a.downbeats],
+                             "beats": [round(b, 3) for b in beats],
+                             "bars": [round(d, 3) for d in bars],
+                             # The stretch the beats were actually heard in; outside it
+                             # the grid is carried on at the same tempo.
+                             "heard": [round(a.beats[0], 3), round(a.beats[-1], 3)] if a.beats else None,
                              "stems": kept_stems(settings, track["file_hash"])})
+
+    @app.get("/peaks/{track_id}")
+    def peaks(track_id: int) -> FileResponse:
+        """The outline of a track's waveform: a (lowest, highest) pair of signed bytes for
+        every `preview.PEAK_HOP` samples. Made the first time it is asked for, if the
+        background worker has not got to the track yet."""
+        track = _track(store, track_id)
+        if not track["path"].is_file():
+            raise Gone(FILE_GONE)
+        made = preview.peaks_for(track["path"], track["file_hash"],
+                                 settings.db_path.parent / preview.FOLDER)
+        return FileResponse(made, media_type="application/octet-stream")
 
     @app.get("/stems/{track_id}/{name}")
     def stem_audio(track_id: int, name: Literal["drums", "bass", "vocals", "other"]) -> FileResponse:
@@ -378,6 +401,41 @@ def _row(store: Store, track: dict) -> dict:
                       "seconds": round(c.seconds, 3), "clock": _clock(c.seconds),
                       "color": c.color, "ink": _ink(c.color)}
                      for c in sorted(store.get_cues(track["id"]), key=lambda c: c.seconds)]}
+
+
+def extended_grid(a) -> tuple[list[float], list[float]]:
+    """(beats, bar lines) carried on from where they were heard back to the start of the
+    track and on to its end, at the tempo of the nearest beats.
+
+    The section model hears no beats in a beatless opening (54 seconds of one on Gorgon
+    City - Tell Me It's True), so there was nothing there to snap a cue to and the start
+    could not be moved earlier. Bar lines carry on every fourth beat, counted from the
+    first and last ones heard. Nothing here changes the analysis: this is the grid the
+    review page draws and snaps to.
+    """
+    beats = sorted(a.beats)
+    if len(beats) < 2:
+        return beats, sorted(a.downbeats)
+    head = statistics.median(y - x for x, y in zip(beats[:16], beats[1:17]))
+    tail = statistics.median(y - x for x, y in zip(beats[-17:], beats[-16:]))
+    before, t = [], beats[0] - head
+    while head > 0.05 and t > -head / 2:
+        before.append(max(0.0, t))
+        t -= head
+    before.reverse()
+    after, t = [], beats[-1] + tail
+    while tail > 0.05 and t < a.duration - 0.02:
+        after.append(t)
+        t += tail
+    every = before + beats + after
+    bars = sorted(a.downbeats)
+    if not bars:
+        return every, bars
+    first = len(before) + min(range(len(beats)), key=lambda i: abs(beats[i] - bars[0]))
+    last = len(before) + min(range(len(beats)), key=lambda i: abs(beats[i] - bars[-1]))
+    early = [every[i] for i in range(first - 4, -1, -4)][::-1]
+    late = [every[i] for i in range(last + 4, len(every), 4)]
+    return every, early + bars + late
 
 
 def _cue_view(store: Store, track: dict) -> dict:

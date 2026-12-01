@@ -575,9 +575,47 @@ Made with Jason in Claude Code, after the first build.
   track is on the deck (about 85 MB for four minutes), which may be too much for a long
   track on a phone; the sum of four lossy stems is a preview, not the master. *Not done:*
   solo, and removing a track's stems when the track is removed.
+- **R101.** Every track's preview and waveform outline are made ahead of time, in the
+  background (`preview.Preparer`). Jason: "You defiantly want to asynchronous preload and
+  process the waveform for all the songs". Before, a preview was made the first time a
+  track was tapped (about 3 seconds) and only the 40 most recent were kept. Now a worker
+  thread in `trackprep run` and `trackprep page` goes through the library newest first,
+  one track at a time, waiting while the pipeline is busy, and makes each track's Ogg
+  preview and its "peaks": the lowest and highest sample of every 210 samples, as signed
+  bytes, about 60 KB a track. All of them are kept (about 1.5 MB a track). The deck draws
+  the close-up from the peaks at once and swaps to the real samples when the audio has
+  been decoded. On load the page also fetches the current song's audio so its first tap
+  is instant. The page shows "Waveforms ready: 87 of 129" while it works.
+- **R102.** The grid the deck draws and snaps to is carried back to the start of the track
+  and on to its end (`web.app.extended_grid`). Jason: "the grid should go all the way back
+  to the beginning of the song and allow me to set the start wherever ... gordan city
+  won't let me move the start earlier". The section model hears no beats in a beatless
+  opening (the first 54 seconds of Gorgon City - Tell Me It's True), so with Snap on, "Set
+  here" jumped to the first beat it had, and the step buttons had nothing earlier to step
+  to. Beats are carried on at the tempo of the nearest sixteen beats heard, bar lines every
+  fourth beat counted from the first and last heard, and drawn dimmer. This is the page's
+  grid only: the analysis and the cue picker still use the beats as heard. *If wrong:* a
+  tempo that drifts makes the carried-on lines drift from the music; they are a guide to
+  snap to, and Snap can be switched off.
+- **R103.** The search box stays at the top of the screen while the list scrolls, "/"
+  jumps to it, and typing brings the top of what was found up under it. Jason: "we need a
+  quick search at top of page" (R99 had put it at the top of the page, where it scrolled
+  away).
+- **R104.** The plumbing video ("NEVER SOLDER PIPE AGAIN ...") was taken out on Jason's
+  word: "just delete the never solder pipe again that's not even supposed to be in there".
+  Removed from the set through the page, then its Set Bucket file, the note beside it and
+  its Originals copy were sent to the Windows Recycle Bin (not erased), and its preview
+  and stems were cleared. 129 tracks.
 
 Not done yet, agreed or proposed in the same session:
 
+- Start as a marker of its own, outside the eight hot cues (Jason: "start should always
+  just be a cue point for starting and not take up a hot cue slot right?"). Put to him,
+  not answered. What was found: Serato has no saved start point apart from the hot cues;
+  its "play from first cue point" option loads a track at its first hot cue; rekordbox and
+  the XDJ do have a separate memory cue. So off the hot cues, Start does nothing in Serato
+  but frees a pad (one of four on the SB2). This is a cue model change: raise
+  `MODEL_VERSION`.
 - Synced lyrics in the deck, and saved loops written for Serato (asked 2026-12-01; options
   put to Jason, not answered). Notes for whoever builds them: `serato_tools` already has
   `TrackCuesV2.LoopEntry` (index, start, end, color, locked, name) and `serato.py` already

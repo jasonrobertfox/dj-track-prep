@@ -164,7 +164,9 @@
   #word-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #add-word { display: flex; gap: 6px; }
   #add-word input { flex: 1; }
-  #find { width: 100%; margin: 0 0 10px; }
+  /* The search box stays at the top of the screen however far down the list he is. */
+  #topbar { position: sticky; top: 0; z-index: 6; background: var(--bg); padding: 8px 0; margin: 0 0 4px; }
+  #find { width: 100%; }
   .track.current { box-shadow: 0 0 0 2px var(--accent); }
   #go-current { position: fixed; right: 12px; bottom: 76px; z-index: 5; background: var(--accent);
                 border-color: var(--accent); color: #000; font-weight: 600; box-shadow: 0 2px 8px #000a; }
@@ -186,7 +188,7 @@
 <p class="hint">Tap a word to switch it on or off, nudge the energy, or tap Looks right. Every change goes into the file straight away. <a href="/status" style="color: var(--accent)">Song status</a></p>
 
 <p id="working" hidden></p>
-<input id="find" type="search" placeholder="Find a song" autocomplete="off" aria-label="Find a song by name">
+<div id="topbar"><input id="find" type="search" placeholder="Find a song" autocomplete="off" aria-label="Find a song by name"></div>
 <nav class="filters">
   <a href="/"{% if show == "all" %} class="on"{% endif %}>All {{ counts.all }}</a>
   <a href="/?show=flagged"{% if show == "flagged" %} class="on"{% endif %}>Flagged {{ counts.flagged }}</a>
@@ -313,6 +315,17 @@ addEventListener("resize", () => { for (const c of document.querySelectorAll("ca
 // nearest beat. Save writes it into the file.
 let deck = null;  // {id, row, box, grid, src, sel, name, color, from, pending, zoom, scrub, per}
 const grids = new Map();
+const outlines = new Map();  // track id -> its waveform outline: (lowest, highest) byte pairs
+const PEAKS_PER_SECOND = 105;
+async function outlineOf(id) {
+  if (!outlines.has(id)) {
+    const r = await fetch("/peaks/" + id);
+    if (!r.ok) throw new Error("peaks " + r.status);
+    outlines.set(id, new Int8Array(await r.arrayBuffer()));
+    if (outlines.size > 12) outlines.delete(outlines.keys().next().value);
+  }
+  return outlines.get(id);
+}
 const ZOOMS = [2, 4, 8, 16, 32];  // bars across the close-up
 const DECK_HTML =
   '<canvas class="zoom"></canvas>' +
@@ -369,6 +382,7 @@ async function openDeck(id, src, button) {
   }
   if (deck !== mine) return;
   mine.grid = grids.get(id) || null;
+  outlineOf(id).then(o => { if (deck === mine) mine.outline = o; }).catch(() => {});
   if (src === "audio" && Exact.loaded !== id) Exact.load(id).catch(() => {});  // for its waveform only
   showDeck();
 }
@@ -446,7 +460,9 @@ function drawZoom() {
   const bars = d.barSet || (d.barSet = new Set(g.bars.map(b => b.toFixed(3))));
   if (d.zoom <= 16) for (const b of g.beats) {
     if (b < t0 || b > t0 + span) continue;
-    c.fillStyle = bars.has(b.toFixed(3)) ? "#777" : "#383838";
+    // Dimmer where the grid was carried on past the beats that were actually heard.
+    const heard = !g.heard || (b >= g.heard[0] - 0.01 && b <= g.heard[1] + 0.01);
+    c.fillStyle = bars.has(b.toFixed(3)) ? (heard ? "#777" : "#4d4d4d") : (heard ? "#383838" : "#2b2b2b");
     c.fillRect(x(b), 0, 1, h);
   } else for (const b of g.bars) { if (b >= t0 && b <= t0 + span) { c.fillStyle = "#555"; c.fillRect(x(b), 0, 1, h); } }
   if (src) {
@@ -457,6 +473,17 @@ function drawZoom() {
       let lo = 0, hi = 0;
       for (let i = Math.max(0, a); i < Math.min(src.data.length, b); i++) { const v = src.data[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
       c.fillRect(px, h / 2 - hi * h / 2, 1, Math.max(1, (hi - lo) * h / 2));
+    }
+  } else if (d.outline) {  // the ready-made outline, until the audio itself is decoded
+    const o = d.outline, pairs = o.length >> 1;
+    c.fillStyle = "#6fb3c9";
+    for (let px = 0; px < w; px++) {
+      const a = Math.floor((t0 + px * per) * PEAKS_PER_SECOND);
+      const b = Math.max(a + 1, Math.floor((t0 + (px + 1) * per) * PEAKS_PER_SECOND));
+      if (b <= 0 || a >= pairs) continue;
+      let lo = 0, hi = 0;
+      for (let i = Math.max(0, a); i < Math.min(pairs, b); i++) { if (o[2 * i] < lo) lo = o[2 * i]; if (o[2 * i + 1] > hi) hi = o[2 * i + 1]; }
+      c.fillRect(px, h / 2 - hi / 127 * h / 2, 1, Math.max(1, (hi - lo) / 127 * h / 2));
     }
   } else { c.fillStyle = "#888"; c.font = "12px system-ui"; c.fillText("Loading the waveform…", 8, 16); }
   c.font = "bold 11px system-ui";
@@ -619,7 +646,18 @@ function applyFind(root) {
     row.hidden = !words.every(w => name.includes(w)) && !(deck && deck.id === row.dataset.id);
   }
 }
-find.addEventListener("input", () => applyFind(document));
+find.addEventListener("input", () => {
+  applyFind(document);
+  // Bring the top of what was found up under the search box.
+  const top = document.getElementById("tracks").getBoundingClientRect().top + scrollY;
+  scrollTo(0, Math.max(0, top - document.getElementById("topbar").offsetHeight - 4));
+  checkCurrent();
+});
+document.addEventListener("keydown", ev => {  // "/" jumps to the search box
+  if (ev.key !== "/" || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
+  ev.preventDefault();
+  find.focus(); find.select();
+});
 
 // Putting a fresh row in place of an old one must not move what he is looking at. Where the
 // browser does not hold the view still by itself, a change of height above the view is
@@ -752,7 +790,8 @@ async function working() {
     const p = await (await fetch("/progress")).json();
     refreshUpdated(p.cues);
     const behind = p.cues && p.cues.current < p.cues.total;
-    if (!p.running || (!p.current && !p.waiting.length && !behind)) { line.hidden = true; return; }
+    const drawing = p.waveforms && p.waveforms.ready < p.waveforms.total;
+    if (!(p.running && (p.current || p.waiting.length || behind)) && !drawing) { line.hidden = true; return; }
     line.replaceChildren();
     if (p.current || p.waiting.length) {
       line.append(p.current
@@ -765,8 +804,9 @@ async function working() {
     }
     if (behind) {
       line.append("Cue model v" + p.cues.version + ": " + p.cues.current + " of " + p.cues.total +
-                  " tracks updated" + (p.cues.doing ? ", now " + p.cues.doing : "") + ".");
+                  " tracks updated" + (p.cues.doing ? ", now " + p.cues.doing : "") + ". ");
     }
+    if (drawing) line.append("Waveforms ready: " + p.waveforms.ready + " of " + p.waveforms.total + ".");
     line.hidden = false;
   } catch (e) { line.hidden = true; }
 }
@@ -800,6 +840,7 @@ if (current && !location.hash && document.getElementById("track-" + current)) {
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   showCurrent();
   addEventListener("load", showCurrent, {once: true});
+  setTimeout(() => { if (!Exact.loaded) Exact.load(current).catch(() => {}); }, 1500);
 }
 
 // Vocabulary: after a change, fetch this page again and swap in the rows and the word list,

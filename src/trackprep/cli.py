@@ -241,6 +241,7 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
                          embedder=pipeline.embedder)
         watcher.start()
         app.state.recuer.start(stop)  # cues follow the cue model in the background (R97)
+        app.state.preparer.start(stop)  # previews and waveforms made ahead of time (R101)
         _start_playlist_reader(settings, stop)
         try:
             _run_web_server(app)
@@ -287,8 +288,10 @@ def _page(settings: Settings, args: argparse.Namespace) -> int:
               "(song status). Nothing is being processed. Press Ctrl+C to stop.", flush=True)
         stop = threading.Event()
         _start_playlist_reader(settings, stop)
+        app = create_app(settings, store, mood_model)
+        app.state.preparer.start(stop)  # previews and waveforms made ahead of time (R101)
         try:
-            _run_web_server(create_app(settings, store, mood_model))
+            _run_web_server(app)
         except SetupError as e:
             print(e)
             return 1
