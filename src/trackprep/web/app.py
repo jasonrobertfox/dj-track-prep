@@ -14,6 +14,7 @@ from typing import Callable, Literal
 from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response,
 )
@@ -34,6 +35,7 @@ from trackprep.config import Settings
 from trackprep.moods import MoodModel
 from trackprep.progress import Progress
 from trackprep.store import Store
+from trackprep.tailnet import TailnetName
 from trackprep.web.corrections import (
     FILE_GONE, FILE_STALE, NO_SUCH_CUE, NO_SUCH_TRACK, CorrectionError, Corrections, Gone, Invalid,
     NotFound, Refitter, display_name,
@@ -52,7 +54,8 @@ _templates.globals["FILE_STALE"] = FILE_STALE
 
 SAFE_METHODS = ("GET", "HEAD")
 NO_HOST = "Missing Host header."
-WRONG_HOST = "This page answers only at localhost or at this computer's IP address."
+WRONG_HOST = ("This page answers only at localhost, at this computer's IP address, or at its "
+              "Tailscale name.")
 WRONG_ORIGIN = "Changes are accepted only from this page itself."
 
 
@@ -136,7 +139,8 @@ def refresh_playlist(settings: Settings, store: Store,
 
 def create_app(settings: Settings, store: Store, mood_model: MoodModel,
                read_playlist: Callable[[str], list] = playlist.fetch,
-               progress: Progress | None = None, embedder=None) -> FastAPI:
+               progress: Progress | None = None, embedder=None,
+               tailnet_name: TailnetName | None = None) -> FastAPI:
     """The review page on `store`. Corrections refit `mood_model`, the pipeline's own model.
     `read_playlist` reads the playlist for the status page. `progress` is the running
     pipeline's own progress, or None when nothing is being processed (pages only)."""
@@ -146,6 +150,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
     app.state.mood_model = mood_model
     fixes = Corrections(store)
     refit = Refitter(store, mood_model)
+    tailnet = tailnet_name if tailnet_name is not None else TailnetName()  # R110
     # With the mood model at hand (`trackprep run`), a worker keeps every track's cues on
     # the current cue model in the background. The caller starts it: `app.state.recuer`.
     recuer = None
@@ -167,7 +172,9 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         if not host:
             return PlainTextResponse(NO_HOST, status_code=400)
         here = _host_and_port(host, request.url.scheme)
-        if here is None or not _local_or_ip(here[0]):
+        # Asking the Tailscale app (at most once a minute) runs off the page's own thread.
+        if here is None or not (_local_or_ip(here[0])
+                                or await run_in_threadpool(tailnet.matches, here[0])):
             return PlainTextResponse(WRONG_HOST, status_code=403)
         origin = request.headers.get("origin")
         if request.method not in SAFE_METHODS and origin is not None:

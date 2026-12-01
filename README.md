@@ -64,8 +64,8 @@ They live in your Windows Music folder, under `TrackPrep`:
   `http://192.168.1.23:8765`. Find the address with `ipconfig` in PowerShell (the IPv4
   Address under your Wi-Fi adapter). Use the number, never the laptop's name: the page only
   answers at `localhost` or an IP address, which stops other web pages from reaching it.
-- The page has no password. It is reachable only on networks Windows calls private, so set
-  your home wifi to Private in Windows settings if the phone cannot connect.
+- Away from home: Tailscale on the PC and phone (one account), then `http://<PC name>:8765`.
+  Never open the port on the router: the page has no password.
 
 ## Mood words and how the tool learns
 

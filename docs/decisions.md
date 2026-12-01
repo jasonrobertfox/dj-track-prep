@@ -857,6 +857,21 @@ Made with Jason in Claude Code, after the first build.
   edit could undo a color set in Serato; the removal was saved apart from the cues; a
   background redraw could drop an add or rename under way; a second finger left a chip stuck;
   Back from the settings page showed old mood words.
+- **R110.** The review page from anywhere, over Tailscale. Jason: "would be good to expose
+  this as a service i could access from my phone even if i'm not on the home network".
+  Offered: Tailscale (a private network between his own devices) or a Cloudflare Tunnel with
+  a login in front of the page; opening a port on the router was ruled out, because the page
+  has no password and can rename files, write cues and remove tracks. He chose Tailscale.
+  The page already answered at any IP address, so the Tailscale address (100.x.y.z) worked
+  as it was. `tailnet.py` asks the Tailscale app for this computer's own MagicDNS name
+  (`desktop.tailXXXX.ts.net` and `desktop`) and the page answers at those too; every other
+  name, other ts.net names included, is still refused (DNS rebinding), and changes from
+  another origin are still refused. The name is read when first needed and again at most
+  once a minute when an unknown name comes in, off the page's own thread, so installing or
+  signing in to Tailscale after the page started needs no restart. Windows Firewall needs a
+  rule letting in port 8765 from Tailscale's addresses only (100.64.0.0/10); it is added
+  only on Jason's word. *Cost:* the PC must be on and awake. Playing music never depends on
+  it. *Not checked:* from the phone over mobile data.
 
 Not done yet, agreed or proposed in the same session:
 
