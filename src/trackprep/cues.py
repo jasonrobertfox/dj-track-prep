@@ -13,8 +13,10 @@ see R75 and R78 in docs/decisions.md.
 """
 from __future__ import annotations
 
+import re
 import statistics
 
+from trackprep.energy import band_changes
 from trackprep.models import Analysis, Cue, Section
 
 MIN_DURATION = 30.0  # seconds; shorter tracks get the start cue only
@@ -35,6 +37,20 @@ UNSURE = "?"  # ends the name of a cue no second listener agreed with
 ENERGY_UP, ENERGY_DOWN = "Energy up", "Energy down"
 
 DROP, BREAKDOWN, INTRO, OUTRO = "Drop", "Breakdown", "Intro", "Outro"
+# A change in one range of the track that no section starts at (R89): the lows, mids or
+# highs coming in or dropping out.
+BAND_CUES = {("low", True): "Lows in", ("low", False): "Lows out",
+             ("mid", True): "Mids in", ("mid", False): "Mids out",
+             ("high", True): "Highs in", ("high", False): "Highs out"}
+# The short code shown for a cue where there is no room for its name: S, B, D, D2.
+SHORT = {"Start": "S", "Beat in": "BI", "Intro": "IN", "Verse": "V", "Chorus": "C",
+         "Drop": "D", "Breakdown": "B", "Break": "BK", "Bridge": "BR", "Inst": "I",
+         "Solo": "SO", "Outro": "O", "Energy up": "E+", "Energy down": "E-",
+         "Lows in": "L+", "Lows out": "L-", "Mids in": "M+", "Mids out": "M-",
+         "Highs in": "H+", "Highs out": "H-"}
+# A section's start is moved to the bar where the bands actually change, when that is
+# within this many bars of where the section model put it.
+REFINE_BARS = 2
 
 # Section label from the structure model -> the kind of cue it becomes when the audio does
 # not say Drop or Breakdown.
@@ -47,6 +63,8 @@ COLORS: dict[str, str] = {
     DROP: "#CC0000", BREAKDOWN: "#00CCCC", "Chorus": "#CC00CC", "Break": "#0088CC",
     "Bridge": "#0088CC", "Inst": "#CC8800", "Solo": "#CCCC00", OUTRO: "#00CC00",
     ENERGY_UP: "#CC0000", ENERGY_DOWN: "#00CCCC",
+    "Lows in": "#AA4444", "Lows out": "#AA4444", "Mids in": "#44AA44", "Mids out": "#44AA44",
+    "Highs in": "#4466CC", "Highs out": "#4466CC",
 }
 # When a track has more sections than pads, the first of each kind is kept before the
 # second of any, and within a round the kinds are taken in this order.
@@ -69,6 +87,13 @@ _THIN, _FULL = "thin", "full"
 # A drop runs on through full sections the model calls by the name it started with, or
 # by one of these, so the bars after a drop do not get a cue of their own.
 _DROP_RUNS_THROUGH = ("chorus", "inst")
+
+
+def short_name(name: str) -> str:
+    """The short code for a cue name: "Drop 2" is D2, "Breakdown?" is B?."""
+    unsure = name.endswith(UNSURE)
+    base, number = re.fullmatch(r"(.*?)(?: (\d+))?", name[:-1] if unsure else name).groups()
+    return SHORT.get(base, base[:2].upper()) + (number or "") + (UNSURE if unsure else "")
 
 
 def spots(a: Analysis) -> list[float]:
@@ -146,7 +171,27 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
              for kind in _PRIORITY if n < len(rounds.get(kind, ()))]
     for group in sorted(order, key=lambda g: unsure(g[0])):  # stable: the unsure ones last
         keep(*group)
+    for extra in _band_cues(a, later, min_gap):  # last: changes no section starts at
+        keep(*extra)
     return _to_cues(kept)
+
+
+def _band_cues(a: Analysis, taken: list[tuple[float, str, str]],
+               min_gap: float) -> list[tuple[float, str, str]]:
+    """(seconds, name, kind) for each bar where the lows, mids or highs come in or drop out
+    and no section starts within four bars, biggest change first."""
+    bars = a.bar_bands or []
+    found, seen = [], {}
+    for bar, band, db in sorted(band_changes(bars), key=lambda c: -abs(c[2])):
+        seconds = bars[bar][0]
+        if any(abs(seconds - start) < min_gap for start, _, _ in taken):
+            continue
+        if any(abs(seconds - other) < min_gap for other, _, _ in found):
+            continue
+        kind = BAND_CUES[(band, db > 0)]
+        seen[kind] = seen.get(kind, 0) + 1
+        found.append((seconds, kind if seen[kind] == 1 else f"{kind} {seen[kind]}", kind))
+    return found
 
 
 def _start(a: Analysis) -> tuple[float, float | None]:
@@ -185,7 +230,37 @@ def groups(a: Analysis) -> list[tuple[float, str, str]]:
         name = kind if seen[kind] == 1 else f"{kind} {seen[kind]}"
         found.append((section.start, name, kind))
         last_kind = kind
-    return found
+    return _refined(a, found)
+
+
+def _refined(a: Analysis, found: list[tuple[float, str, str]]) -> list[tuple[float, str, str]]:
+    """`found` with each start after the first moved to the bar where the bands change,
+    when the section model put it a bar or two off (R89).
+
+    A start that already has a band change on its own bar stays. Otherwise the biggest
+    change within `REFINE_BARS` bars is taken; for a drop that is the lows coming in, and
+    for a breakdown or outro the lows going out, when there is one. A move never crosses
+    the start before or the start after.
+    """
+    bars = a.bar_bands or []
+    changes = band_changes(bars)
+    if not changes:
+        return found
+    times = [bar[0] for bar in bars]
+    wanted = {DROP: ("low", True), BREAKDOWN: ("low", False), OUTRO: ("low", False)}
+    moved = list(found[:1])
+    for n, (start, name, kind) in enumerate(found[1:], start=1):
+        i = min(range(len(times)), key=lambda k: abs(times[k] - start))
+        near = [c for c in changes if abs(c[0] - i) <= REFINE_BARS]
+        if near and not any(c[0] == i for c in near):
+            best = [c for c in near if (c[1], c[2] > 0) == wanted.get(kind)] or near
+            new = times[max(best, key=lambda c: abs(c[2]))[0]]
+            before = moved[-1][0]
+            after = found[n + 1][0] if n + 1 < len(found) else float("inf")
+            if before < new < after:
+                start = new
+        moved.append((start, name, kind))
+    return moved
 
 
 def _kinds(a: Analysis) -> list[tuple[Section, str | None]]:

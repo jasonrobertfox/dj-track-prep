@@ -53,6 +53,14 @@ def test_both_listeners_hear_the_real_change_and_neither_the_made_up_one(two_par
     assert votes(path, a, [16.0, 32.0], Listener()) == {16.0: 0, 32.0: 2}
 
 
+def test_a_band_change_at_the_spot_is_a_third_vote(two_part_track):
+    from dataclasses import replace
+    path, a = two_part_track
+    # The highs come in at bar 16 (32 s); nothing happens at bar 8 (16 s).
+    bands = [(i * BAR, -15.0, -18.0, -20.0 if i >= 16 else -45.0) for i in range(32)]
+    assert votes(path, replace(a, bar_bands=bands), [16.0, 32.0], Listener()) == {16.0: 0, 32.0: 3}
+
+
 def test_the_made_up_change_is_marked_in_the_cues(two_part_track):
     path, a = two_part_track
     cues = checked_cues(path, a, Listener())

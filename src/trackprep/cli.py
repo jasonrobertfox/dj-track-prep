@@ -27,7 +27,7 @@ from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
 from trackprep.cues import pick_cues
-from trackprep.energy import bar_levels, energy_score
+from trackprep.energy import bar_bands, bar_levels, energy_score
 from trackprep.agreement import checked_cues
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
 from trackprep.loudness import STEP_DB
@@ -550,10 +550,17 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
         plan: list[tuple[Path, list[Cue]]] = []
         for track in tracks:
             path = track["path"]
-            if args.repick and args.yes and track["analysis"].bar_levels is None and path.is_file():
-                # Analysed before bar levels were kept: measure them now, from the file.
-                store.set_bar_levels(track["id"], bar_levels(
-                    load_audio(path), ANALYSIS_SR, track["analysis"].downbeats))
+            before = track["analysis"]
+            if (args.repick and args.yes and path.is_file()
+                    and (before.bar_levels is None or before.bar_bands is None)):
+                # Analysed before these were kept: measure them now, from the file.
+                samples = load_audio(path)
+                if before.bar_levels is None:
+                    store.set_bar_levels(track["id"], bar_levels(
+                        samples, ANALYSIS_SR, before.downbeats))
+                if before.bar_bands is None:
+                    store.set_bar_bands(track["id"], bar_bands(
+                        samples, ANALYSIS_SR, before.downbeats))
                 track = store.get_track(track["id"])
             if not args.repick:
                 cues = store.get_cues(track["id"])

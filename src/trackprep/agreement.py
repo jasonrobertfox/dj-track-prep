@@ -22,7 +22,7 @@ import numpy as np
 
 from trackprep.analysis import ANALYSIS_SR, load_audio
 from trackprep.cues import UNSURE, drop_spots, pick_cues, spots
-from trackprep.energy import BASS_HZ
+from trackprep.energy import BASS_HZ, band_changes
 from trackprep.models import Analysis, Cue
 
 log = logging.getLogger(__name__)
@@ -100,8 +100,9 @@ def unsure_names(cues: list[Cue]) -> list[str]:
 
 
 def votes(path: Path, a: Analysis, at: list[float], embedder) -> dict[float, int | None]:
-    """For each spot in `at` (seconds): how many of the two listeners heard a change there,
-    0 to 2, or None when it could not be checked.
+    """For each spot in `at` (seconds): how many of the listeners heard a change there (0
+    to 3, the third being a band change at that bar when the track has its bar bands), or
+    None when it could not be checked.
 
     Nothing is checked unless both listeners can run: one voice against the section model
     is not enough to call a cue unsure. A spot with fewer than four bars on either side is
@@ -128,8 +129,11 @@ def votes(path: Path, a: Analysis, at: list[float], embedder) -> dict[float, int
     wanted = sorted(set(index.values()))
     clap = _clap_votes(load_audio(path, CLAP_SR), bars[wanted], BARS * bar_seconds, embedder)
     heard = dict(zip(wanted, clap))
+    # The third listener (R89): does the low, mid or high range come in or drop out here?
+    banded = {bar for bar, _, _ in band_changes(a.bar_bands or [])}
     for spot, i in index.items():
-        result[spot] = int(signal[i]) + int(heard[i])
+        result[spot] = (int(signal[i]) + int(heard[i])
+                        + int(any(b in banded for b in (i - 1, i, i + 1))))
     return result
 
 

@@ -409,6 +409,28 @@ Made with Jason in Claude Code, after the first build.
   set ("dirty, fresh, E3"). "Looks right" stays outside it. Jason: "tags could be hidden
   under a drop down for mobile, show all the songs on the list no older or newer". *Costs:*
   the page grows with the library; covers load only as they scroll into view.
+- **R89.** The band changes (R87) now place and check cues; Jason: "yeah do the band
+  change work". Three uses. (1) A section's start moves to the bar where the bands
+  actually change when the section model put it one or two bars off; for a drop that is
+  the lows coming in, for a breakdown or outro the lows going out, otherwise the biggest
+  change. A start that already has a change on its bar stays, and a move never crosses a
+  neighbouring start. (2) A band change at a cue's bar, or the bar either side, is a third
+  vote in the agreement check, so a cue is marked "?" only when none of three listeners
+  heard anything. (3) A band change that no section starts within four bars of gets a cue
+  of its own (Lows in, Lows out, Mids in, Mids out, Highs in, Highs out), chosen after
+  every section cue, so it only ever takes a pad that would have been empty. *If wrong:*
+  a start is moved onto a fill or a riser a bar early; an extra cue marks a change that
+  is not a phrase start. *Limits:* the 6 dB and two-bar numbers are judgment, not checked
+  against Jason's ear; a slow fade never counts as a change.
+- **R90.** Cues are shown by short code where there is no room for the name: S start, BI
+  beat in, B breakdown, D drop, O outro, V verse, C chorus, BR bridge, BK break, I inst,
+  SO solo, IN intro, L+ L- M+ M- H+ H- for band changes, with the number after it (D2) and
+  "?" kept. The review page shows one line of colored codes per track, in time order; the
+  name, time and pad are in the tooltip. Jason: "use like d for drop and similar
+  abbreviations. So they can be in a single line, titles for the phrases won't be
+  nessesary ... S, B D, D2". This replaces the pad letters A to H of R86, which were the
+  wrong reading of "letter names". The names written into the files are still the full
+  ones.
 
 Not done yet, agreed or proposed in the same session:
 

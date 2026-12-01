@@ -47,8 +47,10 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   sections keep the section model's pop-song words (Verse, Chorus). Use DJ terms with
   Jason, and read up before naming or designing anything musical: R82 exists because that
   was skipped.
-  `agreement.py` checks each section change with two other listeners (the plain signal and
-  CLAP); a cue neither hears ends in "?" and the track is flagged. See R75-R82. On the
+  `agreement.py` checks each section change with three other listeners (the plain signal,
+  CLAP, and a change in the low, mid or high band); a cue none hears ends in "?" and the
+  track is flagged. Section starts move to where the bands change, and cues show as short
+  codes (S, B, D, D2). See R75-R90. On the
   laptop, Google Drive showed the library as read only in Serato (likely streamed files,
   not confirmed).
 - **Almost nothing has run on real hardware.** Jason loaded the first batch in Serato on

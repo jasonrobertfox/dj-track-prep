@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from trackprep import playlist, preview, status
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import COLORS, UNSURE, groups
+from trackprep.cues import COLORS, UNSURE, groups, short_name
 from trackprep.energy import band_changes, bar_bands
 from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
@@ -327,9 +327,11 @@ def _row(store: Store, track: dict) -> dict:
             "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
             "flags": track["flags"],
-            "cues": [{"letter": pad_letter(c.pad), "name": c.name, "seconds": round(c.seconds, 3),
-                      "clock": _clock(c.seconds), "color": c.color, "ink": _ink(c.color)}
-                     for c in store.get_cues(track["id"])]}
+            # In time order, by short code: S, B, D, D2.
+            "cues": [{"short": short_name(c.name), "name": c.name, "pad": c.pad,
+                      "seconds": round(c.seconds, 3), "clock": _clock(c.seconds),
+                      "color": c.color, "ink": _ink(c.color)}
+                     for c in sorted(store.get_cues(track["id"]), key=lambda c: c.seconds)]}
 
 
 def _cue_view(store: Store, track: dict) -> dict:
@@ -344,7 +346,7 @@ def _cue_view(store: Store, track: dict) -> dict:
         "missing": not track["path"].is_file(),
         "beats": [round(b, 3) for b in a.beats], "bars": [round(d, 3) for d in a.downbeats],
         "sections": sections,
-        "cues": [{"pad": c.pad, "letter": pad_letter(c.pad), "seconds": round(c.seconds, 3),
+        "cues": [{"pad": c.pad, "letter": short_name(c.name), "seconds": round(c.seconds, 3),
                   "name": c.name, "color": c.color, "unsure": c.name.endswith(UNSURE)}
                  for c in store.get_cues(track["id"])],
         "bands": _band_shades(a.bar_bands or []),
@@ -354,12 +356,7 @@ def _cue_view(store: Store, track: dict) -> dict:
     }
 
 
-PAD_LETTERS = "ABCDEFGH"  # how Pioneer players name the eight hot cues
 BAND_SHADE_DB = 24.0  # a range this far under its own loudest bars is drawn as dark
-
-
-def pad_letter(pad: int) -> str:
-    return PAD_LETTERS[pad - 1] if 1 <= pad <= len(PAD_LETTERS) else str(pad)
 
 
 def _ink(color: str) -> str:

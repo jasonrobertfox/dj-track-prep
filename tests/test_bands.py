@@ -56,12 +56,14 @@ def track(make_stored_track, store):
     return made
 
 
-def test_the_review_page_lists_each_tracks_cues_by_pad_letter(client, track):
+def test_the_review_page_lists_each_tracks_cues_by_short_code_in_time_order(client, track):
     page = client.get("/").text
-    chips = re.findall(r'class="cue" data-seconds="([\d.]+)"[^>]*><b style="background: (#\w+);[^"]*">(\w)</b>([^<]+)',
+    chips = re.findall(r'class="cue" data-seconds="([\d.]+)" style="background: (#\w+);[^"]*" title="([^"]+)"[^>]*>([^<]+)<',
                        page)
-    assert [(c[2], c[3].strip(), float(c[0]), c[1]) for c in chips] == [
-        ("A", "Start", 0.5, "#CCCCCC"), ("B", "Drop", 30.0, "#CC0000"), ("E", "Breakdown?", 12.0, "#00CCCC")]
+    assert [(c[3], float(c[0]), c[1], c[2]) for c in chips] == [
+        ("S", 0.5, "#CCCCCC", "Start at 0:00, pad 1"),
+        ("B?", 12.0, "#00CCCC", "Breakdown? at 0:12, pad 5"),
+        ("D", 30.0, "#CC0000", "Drop at 0:30, pad 2")]
 
 
 def test_the_cue_page_measures_the_ranges_once_for_an_older_track(client, track, store, monkeypatch):
@@ -72,7 +74,7 @@ def test_the_cue_page_measures_the_ranges_once_for_an_older_track(client, track,
     assert analysis.bar_bands is not None and len(analysis.bar_bands) == len(analysis.downbeats)
     assert len(data["bands"]) == len(analysis.downbeats)
     assert all(0.0 <= v <= 1.0 for bar in data["bands"] for v in bar)
-    assert [c["letter"] for c in data["cues"]] == ["A", "B", "E"]
+    assert [c["letter"] for c in data["cues"]] == ["S", "D", "B?"]
 
     def boom(*a, **k):
         raise AssertionError("measured again")

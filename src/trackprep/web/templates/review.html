@@ -12,7 +12,7 @@
   {%- if t.cues %}
   <div class="cuerow">
     {%- for c in t.cues %}
-    <button type="button" class="cue" data-seconds="{{ c.seconds }}" title="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}><b style="background: {{ c.color }}; color: {{ c.ink }}">{{ c.letter }}</b>{{ c.name }} <span>{{ c.clock }}</span></button>
+    <button type="button" class="cue" data-seconds="{{ c.seconds }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, pad {{ c.pad }}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}>{{ c.short }}</button>
     {%- endfor %}
   </div>
   {%- endif %}
@@ -90,12 +90,11 @@
   .play.on { background: var(--accent); border-color: var(--accent); }
   .name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
   .tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
-  .cuerow { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
-  button.cue { min-height: 34px; min-width: 0; padding: 0 10px 0 0; font-size: .85em; border-radius: 6px;
-               display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
-  button.cue b { align-self: stretch; display: inline-flex; align-items: center; padding: 0 8px; }
-  button.cue span { color: var(--muted); }
-  button.cue.on { border-color: var(--on); }
+  .cuerow { display: flex; gap: 4px; margin: 8px 0 0; }
+  button.cue { flex: 1 1 0; max-width: 56px; min-width: 0; min-height: 36px; padding: 0 2px;
+               font-size: .85em; font-weight: 700; border-radius: 6px; border-color: transparent;
+               white-space: nowrap; overflow: hidden; }
+  button.cue.on { outline: 2px solid var(--on); outline-offset: 1px; }
   button.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted); }
   a.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted);
             border: 1px solid var(--line); border-radius: 22px; background: #2a2a2a;

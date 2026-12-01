@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from trackprep.cues import pick_cues, spots
+from trackprep.cues import groups, pick_cues, short_name, spots
 from trackprep.models import Analysis, Cue, Section
 
 BLOCK = 16.0  # 8 bars at 120 bpm
@@ -153,6 +153,80 @@ def test_bar_levels_tell_a_bar_with_bass_from_one_without():
     assert all(abs(level - levels[0][1]) < 1.0 for _, level, _ in levels)  # same loudness
     assert levels[0][2] - levels[3][2] > 30.0  # the bass is gone from the last bars
     assert bar_levels(samples, sr, []) == []
+
+
+# --- short codes ---------------------------------------------------------------------------
+
+def test_short_codes_for_cue_names():
+    assert [short_name(n) for n in ("Start", "Breakdown", "Drop", "Drop 2", "Outro", "Verse 3")] == [
+        "S", "B", "D", "D2", "O", "V3"]
+    assert [short_name(n) for n in ("Beat in", "Bridge", "Break", "Inst 2", "Solo", "Chorus?")] == [
+        "BI", "BR", "BK", "I2", "SO", "C?"]
+    assert short_name("Breakdown 2?") == "B2?" and short_name("Lows out") == "L-"
+    assert short_name("Something new") == "SO"  # an unknown name still gets a code
+
+
+# --- section starts and extra cues from where the bands change -----------------------------
+
+def _bands(duration: float, low_out=(), high_in_from=None) -> list[tuple[float, float, float, float]]:
+    """A bar every 2 s: lows 25 dB down inside each (start, end) of `low_out`, highs 25 dB
+    down before `high_in_from`."""
+    bands = []
+    for i in range(int(duration / 2.0)):
+        t = i * 2.0
+        low = -40.0 if any(a <= t < b for a, b in low_out) else -15.0
+        high = -45.0 if high_in_from is not None and t < high_in_from else -20.0
+        bands.append((t, low, -18.0, high))
+    return bands
+
+
+def test_a_section_start_moves_to_the_bar_where_the_lows_actually_come_back():
+    # The model says the breakdown runs 64 to 96; the bass really comes back at 100, two bars on.
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(64, 100)]),
+                  bar_bands=_bands(224.0, low_out=[(64, 100)]))
+    names = dict(_named(a))
+    assert names["Breakdown"] == 64.0 and names["Drop"] == 100.0
+
+
+def test_a_start_that_already_sits_on_a_band_change_stays():
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(64, 96)]),
+                  bar_bands=_bands(224.0, low_out=[(64, 96)]))
+    assert dict(_named(a))["Drop"] == 96.0
+
+
+def test_a_band_change_too_far_away_does_not_move_a_start():
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(64, 96)]),
+                  bar_bands=_bands(224.0, low_out=[(64, 106)]))  # five bars late
+    assert ("Drop", 96.0) in _named(a)
+
+
+def test_a_band_change_no_section_starts_at_gets_a_cue_of_its_own():
+    sections = _secs((0, 32, "intro"), (32, 160, "chorus"), (160, 224, "outro"))
+    a = _analysis(sections=sections, bar_bands=_bands(224.0, high_in_from=96.0))
+    assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Highs in", 96.0), ("Outro", 160.0)]
+    assert pick_cues(a)[2].color == "#4466CC"
+
+
+def test_band_cues_are_the_last_to_be_chosen():
+    # Seven section cues and a band change: the band change takes the pad that is left.
+    extra = replace_bands(labelled_analysis_like(), high_in_from=112.0)
+    names = [c.name for c in pick_cues(extra)]
+    assert len(names) == 8 and names.count("Highs in") == 1
+    assert [c.name for c in pick_cues(extra)[:4]] == ["Start", "Verse", "Chorus", "Outro"]
+
+
+def labelled_analysis_like() -> Analysis:
+    labels = ["intro", "verse", "chorus", "break", "chorus", "bridge", "outro"]
+    return _analysis(sections=[Section(i * 32.0, (i + 1) * 32.0, label)
+                               for i, label in enumerate(labels)])
+
+
+def replace_bands(a: Analysis, **kwargs) -> Analysis:
+    return replace(a, bar_bands=_bands(a.duration, **kwargs))
+
+
+def test_groups_without_bar_bands_are_the_models_own_starts(labelled_analysis):
+    assert [start for start, _, _ in groups(labelled_analysis)] == [i * 32.0 for i in range(7)]
 
 
 # --- votes from the agreement check ------------------------------------------------------

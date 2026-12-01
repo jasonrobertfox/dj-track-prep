@@ -24,10 +24,11 @@
 
   #cues { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   #cues li { background: var(--card); border-radius: 8px; padding: 8px 10px; display: grid;
-             grid-template-columns: 34px 1fr auto; gap: 4px 10px; align-items: center;
+             grid-template-columns: 40px 1fr auto; gap: 4px 10px; align-items: center;
              border-left: 5px solid var(--c); }
   #cues li.now { outline: 2px solid var(--on); }
-  .pad { font-weight: 700; font-size: 1.1em; text-align: center; }
+  .pad { font-weight: 700; font-size: 1.05em; text-align: center; }
+  .bar.cue { font-size: .7em; letter-spacing: -.5px; }
   .what b { margin-right: 8px; } .what span { color: var(--muted); }
   .where { grid-column: 2; font-size: .9em; }
   .where.ok { color: var(--on); } .where.off { color: var(--warn); }
@@ -35,6 +36,11 @@
   .plays { grid-row: 1 / span 2; grid-column: 3; display: flex; gap: 6px; flex-wrap: wrap;
            justify-content: flex-end; }
   .plays button { min-height: 36px; font-size: .9em; }
+  /* On a phone the two play buttons go under the text, so the text keeps the width. */
+  @media (max-width: 600px) {
+    #cues li { grid-template-columns: 40px 1fr; }
+    .plays { grid-row: auto; grid-column: 2; justify-content: flex-start; }
+  }
 
   #strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
   .phrase { background: var(--card); border-radius: 8px; padding: 6px 8px 8px; cursor: pointer;
@@ -173,8 +179,8 @@ function drawCues() {
     li.dataset.seconds = cue.seconds;
     const pad = document.createElement("div"); pad.className = "pad"; pad.textContent = cue.letter;
     const what = document.createElement("div"); what.className = "what";
-    const name = document.createElement("b"); name.textContent = cue.name;
-    const at = document.createElement("span"); at.textContent = clock(cue.seconds);
+    const name = document.createElement("b");
+    const at = document.createElement("span"); at.textContent = cue.name + " at " + clock(cue.seconds) + ", pad " + cue.pad;
     what.append(name, at);
     const pos = document.createElement("div");
     pos.className = "where" + (where.ok === true ? " ok" : where.ok === false ? " off" : "");
@@ -230,7 +236,7 @@ function addBlock(part, first, last, cueOnBar) {
     if (shade) cell.style.background = "rgb(" + Math.round(30 + 225 * shade[0]) + "," + Math.round(30 + 190 * shade[1]) + "," + Math.round(30 + 225 * shade[2]) + ")";
     const changed = changesAt.get(b);
     if (changed) { cell.classList.add("chg"); cell.title = changed.map(describe).join(", "); }
-    if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.letter; cell.title = cue.name + (cell.title ? " · " + cell.title : ""); }
+    if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.letter.replace("?", ""); cell.title = cue.name + (cell.title ? " · " + cell.title : ""); }
     cell.addEventListener("click", ev => { ev.stopPropagation(); playFrom(bars[b]); });
     row.append(cell);
   }
