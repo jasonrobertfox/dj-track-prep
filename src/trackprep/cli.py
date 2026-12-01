@@ -10,6 +10,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 import argparse  # noqa: E402 -- the two settings above must come first
+import hashlib
 import logging
 import sys
 import threading
@@ -18,7 +19,9 @@ from pathlib import Path
 import uvicorn
 
 from trackprep import serato, status
+from trackprep.artwork import embedded_pictures
 from trackprep.config import Settings, load_settings
+from trackprep.covers import cover_for
 from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
@@ -35,7 +38,7 @@ from trackprep.playlist import PlaylistError
 from trackprep.progress import Progress
 from trackprep.unzip import UnzipRefused, unpack
 from trackprep.store import Store
-from trackprep.tags import write_key
+from trackprep.tags import write_cover, write_key
 from trackprep.structure import get_structure_model
 from trackprep.watcher import Watcher
 
@@ -115,6 +118,12 @@ def _parser() -> argparse.ArgumentParser:
     playlist = commands.add_parser(
         "playlist", help="read the playlist and list the songs that still have no file")
     playlist.set_defaults(handler=_playlist)
+
+    covers = commands.add_parser(
+        "covers",
+        help="replace the covers trackprep drew with the picture YouTube Music shows for "
+             "the song, for tracks that are on the playlist (needs the internet)")
+    covers.set_defaults(handler=_covers)
 
     rewrite = commands.add_parser(
         "rewrite-cues",
@@ -422,6 +431,51 @@ def _playlist(settings: Settings, args: argparse.Namespace) -> int:
     for row in view["unsure"]:
         print(f"  not sure: {row['title']} -- {row['artist']}  (closest file: {row['file']})")
     return 0
+
+
+def _covers(settings: Settings, args: argparse.Namespace) -> int:
+    """Give each track that is on the playlist the picture the playlist shows for it.
+
+    Only a cover the tool drew itself is replaced, and only while it is still the file's
+    one picture: a cover that came with the file, from the lookup, or that was changed in
+    other software is left alone. A track that is not on the playlist keeps its drawn cover.
+    """
+    from trackprep.web.app import refresh_playlist
+
+    done = failed = kept = 0
+    with Store(settings.db_path, settings.mood_prompts) as store:
+        try:
+            refresh_playlist(settings, store)  # the pictures are read with the playlist
+        except PlaylistError as e:
+            print(f"{e} Using the playlist as it was last read.")
+        for track_id, item in status.paired_tracks(settings, store):
+            track = store.get_track(track_id)
+            path = track["path"]
+            if track["art_source"] != "generated" or not path.is_file():
+                kept += 1
+                continue
+            pictures = embedded_pictures(path)
+            if len(pictures) != 1 or hashlib.sha256(pictures[0]).hexdigest() != track["cover_hash"]:
+                kept += 1  # not the cover the tool drew: someone changed it
+                continue
+            cover = cover_for(item.get("thumbnail"), item.get("video_id"))
+            if cover is None:
+                failed += 1
+                print(f"{path.name}: no picture could be fetched")
+                continue
+            try:
+                write_cover(path, cover)
+            except Exception as e:
+                log.exception("%s: could not write the cover", path.name)
+                failed += 1
+                print(f"{path.name}: could not write the cover: {e}")
+                continue
+            store.set_art_source(track_id, "lookup")
+            done += 1
+            print(f"{path.name}: cover set", flush=True)
+    print(f"Done. {done} covers set, {failed} could not be fetched or written, "
+          f"{kept} left as they were.")
+    return 1 if failed else 0
 
 
 def _run_web_server(app) -> None:

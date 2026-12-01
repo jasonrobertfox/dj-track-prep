@@ -79,15 +79,28 @@ def spots(a: Analysis) -> list[float]:
     return sorted({_snap(start, a) for start, _, _ in groups(a)[1:]})
 
 
-def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None) -> list[Cue]:
+def drop_spots(a: Analysis) -> list[float]:
+    """Where `a`'s drops start, in seconds, as cues would be placed: what
+    `agreement.drop_beats` is asked about."""
+    if a.bpm <= 0 or len(a.sections) < MIN_SECTIONS:
+        return []
+    return sorted({_snap(start, a) for start, _, kind in groups(a)[1:] if kind == DROP})
+
+
+def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
+              moved: dict[float, float] | None = None) -> list[Cue]:
     """Choose cue points for `a`, at most eight: the best four on pads 1 to 4 in time
     order, the rest on pads 5 to 8 in time order.
 
     `votes` is what `agreement.votes` heard at each of `spots(a)`. A section change that
     got 0 votes is only the section model's word: it is chosen after every other one, and
     its name ends in "?". Without `votes`, or where a spot has None, nothing is marked.
+
+    `moved` is what `agreement.drop_beats` found: for a drop whose first beat with the kick
+    in is not where the section model put the section, the beat to use instead.
     """
     votes = votes or {}
+    moved = moved or {}
     start, beat_in = _start(a)
     kept: list[tuple[float, str, str]] = [(start, START, START)]  # (seconds, name, kind)
 
@@ -102,6 +115,8 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None) -> list
         if len(kept) >= MAX_CUES:
             return
         seconds = _snap(spot, a)
+        if kind == DROP:
+            seconds = moved.get(seconds, seconds)
         if seconds > a.duration - min_gap:  # too near the end to mix from
             return
         if any(abs(seconds - other) < min_gap for other, _, _ in kept):

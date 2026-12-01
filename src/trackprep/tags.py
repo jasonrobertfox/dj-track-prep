@@ -146,6 +146,14 @@ def write_moods(path: Path, moods: list[str], energy: int, artwork: bytes | None
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
+def write_cover(path: Path, artwork: bytes) -> None:
+    """Make `artwork` the file's front cover and touch nothing else, through
+    `atomic.save_atomically`. The caller decides whether the cover there may be replaced."""
+    tags, version = _load_keeping_version(Path(path))
+    _set_cover(tags, artwork)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
 def write_name(path: Path, name: TrackName, artwork: bytes | None = None) -> None:
     """Write only the artist and title (and, when `artwork` is given, the front cover),
     through `atomic.save_atomically`. For a name the owner corrected on the review page."""

@@ -89,6 +89,7 @@ Jason before building; do not assume the Serato path stays the primary one.
   - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
   - `agreement.py` -- second and third opinions on where sections change.
   - `preview.py` -- the small listening copy the cue page plays.
+  - `covers.py` -- real covers from the playlist's pictures (`trackprep covers`, R85).
   - `serato.py` -- Serato cue tags and crate.
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.

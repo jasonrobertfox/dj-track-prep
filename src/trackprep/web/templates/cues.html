@@ -67,11 +67,10 @@
 <ul id="cues"></ul>
 
 <h2>Phrases</h2>
-<p class="hint">Each block is one phrase and each cell one bar. Tap a block or a bar to play from there. A coloured cell with a number is a cue on that pad. A thin line before a cell is where the section model heard a new section.</p>
+<p class="hint">Phrases are counted from the start of each section, so a section of any length shows as it is: 32 bars, 16, or an odd 13. Each block is one phrase and each cell one bar. Tap a block or a bar to play from there. A coloured cell with a number is a cue on that pad.</p>
 <div class="controls">
   <label>Phrase length
-    <select id="size"><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option></select></label>
-  <label>Phrases start <button type="button" id="earlier" aria-label="One bar earlier">&#9664; bar</button><button type="button" id="later" aria-label="One bar later">bar &#9654;</button></label>
+    <select id="size"><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option></select></label>
   <label><input type="checkbox" id="click"> Beat click</label>
 </div>
 <div id="strip"></div>
@@ -115,36 +114,38 @@ function barAt(t) {  // index of the bar playing at t, or -1 before the first
 }
 function playFrom(t) { audio.currentTime = Math.max(0, t); audio.play(); }
 
-// Where the section model heard a new kind of section.
-const changes = D.sections.filter((s, i) => i > 0 && s.kind !== D.sections[i - 1].kind);
-function sectionAt(t) {
-  let found = null;
-  for (const s of D.sections) if (s.start <= t + 0.5) found = s;
-  return found;
-}
-
-let size = 8, offset = 0;
-function bestOffset() {  // the phrase start that puts the most cues and section changes on a phrase line
-  let best = 0, bestCount = -1;
-  for (let o = 0; o < size; o++) {
-    let count = 0;
-    for (const p of [...changes.map(s => s.start), ...D.cues.map(c => c.seconds)]) {
-      if (!bars.length || p < bars[0] - 0.05) continue;
-      const i = nearest(bars, p);
-      if (Math.abs(bars[i] - p) < 0.08 && ((i - o) % size + size) % size === 0) count++;
-    }
-    if (count > bestCount) { best = o; bestCount = count; }
+const PHRASE = 8;  // bars; what a section's length is checked against
+// The track as stretches, one per section, each starting on its own bar line:
+// {from, to, name, kind, color}. Phrases are counted from the start of each stretch.
+function stretches() {
+  if (!bars.length) return [];
+  const marks = [];
+  for (const sec of D.sections) {
+    const bar = sec.start < bars[0] + 0.05 ? 0 : nearest(bars, sec.start);
+    if (!marks.length || bar > marks[marks.length - 1].bar) marks.push({bar, sec});
   }
-  return best;
+  if (!marks.length || marks[0].bar > 0) marks.unshift({bar: 0, sec: null});
+  return marks.map((m, i) => ({
+    from: m.bar, to: i + 1 < marks.length ? marks[i + 1].bar : bars.length,
+    name: m.sec ? m.sec.kind : "", color: m.sec ? m.sec.color : "#777777"}));
 }
-function place(cue) {  // {text, ok} for where a cue sits against the phrases
+const parts = stretches();
+
+let size = 8;
+function place(cue) {  // {text, ok} for how a cue sits against the phrasing before it
   if (!bars.length) return {text: "no bar lines to check against", ok: null};
-  if (cue.seconds < bars[0] - 0.05) return {text: "before the first bar", ok: null};
+  if (cue.seconds < bars[0] - 0.05) return {text: "the top of the file, before the first bar", ok: null};
   const i = nearest(bars, cue.seconds);
-  if (Math.abs(bars[i] - cue.seconds) >= 0.08) return {text: "on a beat, not on a bar line", ok: false};
-  const into = ((i - offset) % size + size) % size;
-  if (into === 0) return {text: "on a phrase line", ok: true};
-  return {text: into + (into === 1 ? " bar" : " bars") + " into a phrase", ok: false};
+  let at = -1, gap = 2;  // the section that starts on this bar, or on the one beside it
+  parts.forEach((part, k) => { if (Math.abs(part.from - i) < gap) { gap = Math.abs(part.from - i); at = k; } });
+  const off = at >= 0 ? cue.seconds - bars[parts[at].from] : 0;
+  if (at <= 0) return {text: at === 0 ? "the first bar" : "not at a section change", ok: null};
+  const before = parts[at - 1], length = before.to - before.from;
+  let text = "comes after " + length + " bars" + (before.name ? " of " + before.name : "");
+  let ok = length % PHRASE === 0;
+  if (!ok) text += length % 4 === 0 ? ": half a phrase over" : ": not a whole number of phrases";
+  if (Math.abs(off) >= 0.08) text += " \u00b7 moved " + (off > 0 ? "after" : "before") + " the bar line to the first beat with the kick in";
+  return {text, ok};
 }
 
 function drawCues() {
@@ -178,45 +179,44 @@ function drawCues() {
     cueList.append(li);
   }
   if (!checked) { summary.textContent = ""; summary.className = ""; return; }
-  summary.textContent = onLine + " of " + checked + " cues sit on " + (size === 8 ? "an " : "a ") + size + "-bar phrase line.";
+  summary.textContent = onLine + " of " + checked + " section cues come after a whole number of " + PHRASE + "-bar phrases.";
   summary.className = onLine === checked ? "good" : "check";
 }
 
 function drawStrip() {
   strip.textContent = "";
   if (!bars.length) { strip.textContent = "No bar lines were found for this track."; return; }
-  const cueOnBar = new Map(), changeOnBar = new Map();
+  const cueOnBar = new Map();
   for (const c of D.cues) if (c.seconds >= bars[0] - 0.05) cueOnBar.set(nearest(bars, c.seconds), c);
-  for (const s of changes) if (s.start >= bars[0] - 0.05) changeOnBar.set(nearest(bars, s.start), s);
-  const starts = [];
-  if (offset > 0 || bars[0] > 1) starts.push(-1);  // what comes before the first phrase
-  for (let b = offset; b < bars.length; b += size) starts.push(b);
-  let number = 0;
-  for (const b0 of starts) {
-    const first = Math.max(b0, 0), last = b0 < 0 ? offset : Math.min(b0 + size, bars.length);
-    const t0 = b0 < 0 ? 0 : bars[b0];
-    const block = document.createElement("div"); block.className = "phrase";
-    block.dataset.from = first; block.dataset.to = last; block.dataset.lead = b0 < 0 ? "1" : "";
-    const sec = sectionAt(t0);
-    if (sec) block.style.setProperty("--c", sec.color);
-    const top = document.createElement("div"); top.className = "top";
-    const label = document.createElement("span"); label.textContent = b0 < 0 ? "Lead-in" : "Phrase " + (++number);
-    const time = document.createElement("span"); time.textContent = clock(t0);
-    top.append(label, time);
-    const kind = document.createElement("div"); kind.className = "sec"; kind.textContent = sec ? sec.kind : "";
-    const row = document.createElement("div"); row.className = "bars";
-    for (let b = first; b < last; b++) {
-      const cell = document.createElement("div"); cell.className = "bar"; cell.dataset.bar = b;
-      const cue = cueOnBar.get(b), change = changeOnBar.get(b);
-      if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.pad; cell.title = cue.name; }
-      if (change && b !== b0) { cell.classList.add("change"); cell.style.setProperty("--s", change.color); cell.title = (cell.title ? cell.title + " · " : "") + change.kind + " starts"; }
-      cell.addEventListener("click", ev => { ev.stopPropagation(); playFrom(bars[b]); });
-      row.append(cell);
-    }
-    block.append(top, kind, row);
-    block.addEventListener("click", () => playFrom(t0));
-    strip.append(block);
+  if (bars[0] > 1) addBlock({from: -1, to: 0, name: "Before the beat", color: "#777777"}, -1, 0, 0);
+  for (const part of parts) {
+    for (let b0 = part.from; b0 < part.to; b0 += size) addBlock(part, b0, Math.min(b0 + size, part.to), cueOnBar);
   }
+}
+function addBlock(part, first, last, cueOnBar) {
+  const t0 = first < 0 ? 0 : bars[first];
+  const block = document.createElement("div"); block.className = "phrase";
+  block.dataset.from = first; block.dataset.to = last;
+  block.style.setProperty("--c", part.color);
+  const top = document.createElement("div"); top.className = "top";
+  const label = document.createElement("span");
+  const total = part.to - part.from;
+  label.textContent = first < 0 ? "" : "bars " + (first - part.from + 1) + "-" + (last - part.from) + " of " + total;
+  const time = document.createElement("span"); time.textContent = clock(t0);
+  top.append(label, time);
+  const kind = document.createElement("div"); kind.className = "sec";
+  kind.textContent = part.name + (first === part.from && total % PHRASE ? " \u00b7 " + total + " bars" : "");
+  const row = document.createElement("div"); row.className = "bars";
+  for (let b = Math.max(first, 0); b < last; b++) {
+    const cell = document.createElement("div"); cell.className = "bar"; cell.dataset.bar = b;
+    const cue = cueOnBar ? cueOnBar.get(b) : null;
+    if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.pad; cell.title = cue.name; }
+    cell.addEventListener("click", ev => { ev.stopPropagation(); playFrom(bars[b]); });
+    row.append(cell);
+  }
+  block.append(top, kind, row);
+  block.addEventListener("click", () => playFrom(t0));
+  strip.append(block);
 }
 
 function draw() { drawCues(); drawStrip(); showNow(); }
@@ -224,22 +224,17 @@ function showNow() {
   const b = barAt(audio.currentTime);
   for (const el of strip.querySelectorAll(".now")) el.classList.remove("now");
   for (const block of strip.children) {
-    if (!block.dataset) continue;
-    const inLead = block.dataset.lead && (b < +block.dataset.to);
-    if (inLead || (!block.dataset.lead && b >= +block.dataset.from && b < +block.dataset.to)) {
-      block.classList.add("now");
-      const cell = block.querySelector('.bar[data-bar="' + b + '"]');
-      if (cell) cell.classList.add("now");
-      break;
-    }
+    if (!block.dataset || b < +block.dataset.from || b >= +block.dataset.to) continue;
+    block.classList.add("now");
+    const cell = block.querySelector('.bar[data-bar="' + b + '"]');
+    if (cell) cell.classList.add("now");
+    break;
   }
 }
 audio.addEventListener("timeupdate", showNow);
 audio.addEventListener("seeked", showNow);
 
-document.getElementById("size").addEventListener("change", ev => { size = +ev.target.value; offset = bestOffset(); draw(); });
-document.getElementById("earlier").addEventListener("click", () => { offset = (offset - 1 + size) % size; draw(); });
-document.getElementById("later").addEventListener("click", () => { offset = (offset + 1) % size; draw(); });
+document.getElementById("size").addEventListener("change", ev => { size = +ev.target.value; draw(); });
 document.addEventListener("keydown", ev => {
   if (ev.code !== "Space" || /^(INPUT|SELECT|BUTTON|AUDIO)$/.test(ev.target.tagName)) return;
   ev.preventDefault();
@@ -277,7 +272,6 @@ function tick() {
 }
 setInterval(tick, 25);
 
-offset = bestOffset();
 draw();
 </script>
 </body>

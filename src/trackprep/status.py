@@ -261,6 +261,15 @@ def build(settings: Settings, store: Store) -> dict:
             "read_at": store.playlist_read_at(), "configured": bool(settings.playlist)}
 
 
+def paired_tracks(settings: Settings, store: Store) -> list[tuple[int, dict]]:
+    """(track id, playlist entry) for every processed track that clearly is a playlist
+    entry: the pairs the status page lists under "have"."""
+    items = {item["key"]: item for item in store.playlist_items()}
+    pairs = _pair(list(items.values()), library_files(settings, store), store.pairs())
+    return [(file.track_id, items[key]) for key, (file, how_sure) in pairs.items()
+            if file.track_id is not None and how_sure >= HAVE_SCORE]
+
+
 def _pair(items: list[dict], files: list[File],
           verdicts: list[dict]) -> dict[str, tuple[File, float]]:
     """Playlist entry key -> (its file, how sure). Best pairs first, each file used once.

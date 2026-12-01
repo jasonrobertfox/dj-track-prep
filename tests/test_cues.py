@@ -28,9 +28,9 @@ def flat_analysis(duration: float, sections=None) -> Analysis:
     return _analysis(duration, sections=sections)
 
 
-def _named(a: Analysis, votes=None) -> list[tuple[str, float]]:
+def _named(a: Analysis, votes=None, moved=None) -> list[tuple[str, float]]:
     """(name, seconds) in time order, whatever pad each is on."""
-    return sorted(((c.name, c.seconds) for c in pick_cues(a, votes)), key=lambda c: c[1])
+    return sorted(((c.name, c.seconds) for c in pick_cues(a, votes, moved)), key=lambda c: c[1])
 
 
 def _pads(a: Analysis, votes=None) -> list[tuple[int, str]]:
@@ -107,6 +107,14 @@ def test_a_stripped_run_that_lasts_to_the_end_is_the_outro():
                                  (176, 224, "chorus")),
                   bar_levels=_bars(224.0, thin=[(176, 224)]))
     assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Verse", 128.0), ("Outro", 176.0)]
+
+
+def test_a_drop_goes_to_the_beat_the_kick_comes_in_on_when_told():
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(64, 96)]))
+    from trackprep.cues import drop_spots
+    assert drop_spots(a) == [96.0]
+    assert ("Drop", 97.0) in _named(a, moved={96.0: 97.0})
+    assert ("Breakdown", 64.0) in _named(a, moved={64.0: 65.0})  # only drops are moved
 
 
 def test_a_song_with_no_stripped_section_keeps_the_models_words(labelled_analysis):

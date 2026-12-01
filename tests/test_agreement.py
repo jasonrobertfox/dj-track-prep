@@ -91,6 +91,39 @@ def test_a_failed_check_still_gives_the_cues(two_part_track):
     assert [c.name for c in checked_cues(path, a, Broken())] == ["Start", "Verse", "Chorus"]
 
 
+def _kick_track(first_kick_beat: int):
+    """32 s at 120 bpm: a 60 Hz thump on every beat from `first_kick_beat` on, a quiet
+    1 kHz tone throughout."""
+    t = np.arange(int(32 * SR)) / SR
+    tone = 0.05 * np.sin(2 * np.pi * 1000 * t)
+    in_beat = np.mod(t, 0.5) < 0.2
+    kick = 0.6 * np.sin(2 * np.pi * 60 * t) * in_beat * (t >= first_kick_beat * 0.5)
+    analysis = Analysis(
+        duration=32.0, bpm=120.0, key=None,
+        beats=[i * 0.5 for i in range(64)], downbeats=[i * BAR for i in range(16)],
+        sections=[], energy=5, energy_curve=[])
+    return (tone + kick).astype(np.float32), analysis
+
+
+def test_a_drop_cue_moves_to_the_first_beat_with_the_kick_in():
+    from trackprep.agreement import drop_beats
+    samples, a = _kick_track(first_kick_beat=34)  # the kick comes in 2 beats after bar 8
+    assert drop_beats(samples, a, [16.0]) == {16.0: 17.0}
+
+
+def test_a_drop_cue_already_on_that_beat_is_left():
+    from trackprep.agreement import drop_beats
+    samples, a = _kick_track(first_kick_beat=32)
+    assert drop_beats(samples, a, [16.0]) == {}
+
+
+def test_a_drop_with_no_clear_first_beat_is_left():
+    from trackprep.agreement import drop_beats
+    samples, a = _kick_track(first_kick_beat=0)  # the kick never left
+    assert drop_beats(samples, a, [16.0]) == {}
+    assert drop_beats(samples, a, []) == {}
+
+
 def test_unsure_names_strips_the_mark():
     cues = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 9.0, "Chorus 2?", "#CC0000")]
     assert unsure_names(cues) == ["Chorus 2"]

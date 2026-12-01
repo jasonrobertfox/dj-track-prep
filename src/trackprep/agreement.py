@@ -21,7 +21,8 @@ import librosa
 import numpy as np
 
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import UNSURE, pick_cues, spots
+from trackprep.cues import UNSURE, drop_spots, pick_cues, spots
+from trackprep.energy import BASS_HZ
 from trackprep.models import Analysis, Cue
 
 log = logging.getLogger(__name__)
@@ -42,11 +43,55 @@ def checked_cues(path: Path, a: Analysis, embedder) -> list[Cue]:
     """`pick_cues` with the two listeners' votes. A failed check never costs the cues: the
     unchecked picks are returned and the failure is logged."""
     try:
-        return pick_cues(a, votes(path, a, spots(a), embedder))
+        drops = drop_spots(a)
+        moved = drop_beats(load_audio(path), a, drops) if drops else {}
+        return pick_cues(a, votes(path, a, spots(a), embedder), moved)
     except Exception:
         log.exception("%s: could not check its cues against the audio; using them unchecked",
                       Path(path).name)
         return pick_cues(a)
+
+
+# A drop cue belongs on the first beat of the new phrase: the first beat the kick and bass
+# are in. Measured on Jason's tracks (R83), 145 of 165 drops that could be judged were
+# already on that beat; the rest were a beat or two out, the bar line being off.
+DROP_SEARCH_BEATS = 8  # how far either side of the section's start the beat is looked for
+IN_DB = -4.0  # a beat this close to the track's full bass level has the kick in
+OUT_DB = -8.0  # a beat this far under it does not
+FULL_PERCENTILE = 85
+
+
+def drop_beats(samples: np.ndarray, a: Analysis, at: list[float]) -> dict[float, float]:
+    """For each drop in `at` (seconds): the first beat the kick and bass are in, when that
+    is a different beat from the one the section starts on.
+
+    The beat must have the kick in, with at least three of the four beats from it in too,
+    and the two beats before it out. The nearest such beat within two bars is taken. A drop
+    with no beat like that (the bass creeps in, or never left) is not moved.
+    """
+    from scipy.signal import butter, sosfilt  # here: scipy is slow to import
+
+    beats = np.array(a.beats, dtype=float)
+    if not at or len(beats) < 8:
+        return {}
+    bass = np.square(sosfilt(butter(4, BASS_HZ, btype="bandpass", fs=ANALYSIS_SR, output="sos"),
+                             samples))
+    edges = np.minimum((np.append(beats, a.duration) * ANALYSIS_SR).astype(int), len(bass))
+    level = np.array([10 * np.log10(bass[edges[i]:max(edges[i] + 1, edges[i + 1])].mean() + 1e-12)
+                      if edges[i] < len(bass) else -120.0 for i in range(len(beats))])
+    under = level - np.percentile(level, FULL_PERCENTILE)
+    moved = {}
+    for spot in at:
+        i = int(np.argmin(np.abs(beats - spot)))
+        best = None
+        for k in range(max(2, i - DROP_SEARCH_BEATS), min(len(beats) - 3, i + DROP_SEARCH_BEATS + 1)):
+            comes_in = (under[k] >= IN_DB and np.sum(under[k:k + 4] >= IN_DB) >= 3
+                        and under[k - 1] <= OUT_DB and under[k - 2] <= OUT_DB)
+            if comes_in and (best is None or abs(k - i) < abs(best - i)):
+                best = k
+        if best is not None and best != i:
+            moved[spot] = float(beats[best])
+    return moved
 
 
 def unsure_names(cues: list[Cue]) -> list[str]:

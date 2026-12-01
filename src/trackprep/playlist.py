@@ -41,6 +41,7 @@ class Entry:
     title: str
     artist: str
     duration: str  # as shown, e.g. "4:36"; may be empty
+    thumbnail: str | None = None  # the small picture the playlist shows beside the entry
 
     @property
     def key(self) -> str:
@@ -135,8 +136,19 @@ def _entries(data: dict) -> list[Entry]:
         duration = (_runs(fixed[0].get("musicResponsiveListItemFixedColumnRenderer", {})
                           .get("text")) if fixed else "")
         video_id = (item.get("playlistItemData") or {}).get("videoId") or None
-        found.append(Entry(video_id, title, columns[1] if len(columns) > 1 else "", duration))
+        found.append(Entry(video_id, title, columns[1] if len(columns) > 1 else "", duration,
+                           _thumbnail(item)))
     return found
+
+
+def _thumbnail(item: dict) -> str | None:
+    """The largest of the pictures listed for a playlist entry, or None."""
+    try:
+        listed = item["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+        url = listed[-1]["url"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    return url if isinstance(url, str) and url.startswith("https://") else None
 
 
 def _continuation(data: dict) -> str | None:

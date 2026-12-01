@@ -354,9 +354,41 @@ Made with Jason in Claude Code, after the first build.
   the numbers, not checked against Jason's ear; a track with almost no bass band gets no
   Drop or Breakdown at all. `rewrite-cues --repick` measures bar levels for tracks
   analysed before they were kept.
+- **R83.** A drop cue goes on the first beat the kick and bass are in (`agreement.
+  drop_beats`). Jason: "on many of the drop cues the cue point precedes the actual shift in
+  the song phrasing ... the cue should actually be the first beat of the new phrase".
+  Measured first: at bar level 179 of 212 drop cues were already on the bar the bass comes
+  back; beat by beat, 145 of the 165 that could be judged were on the exact beat, and the
+  bass onset sat a median 19 ms after the cue. About 20 were a beat or two out (the bar
+  line off), and those are what this moves: the nearest beat within two bars where the
+  kick is in, at least three of the four beats from it are in, and the two beats before
+  are out. A drop with no such beat is left where the section starts. *Not explained:*
+  those numbers do not amount to "many", so what Jason heard may be something else: the
+  first "Drop" in a track is often only the bass coming in after the intro, with the real
+  drop later; or the old phrase map, which drew one fixed 8-bar grid over the whole track
+  and so showed correct cues as "3 bars into a phrase". He was asked for an example.
+- **R84.** The cue page counts phrases from the start of each section instead of one grid
+  for the whole track, shows each section's length in bars, and offers 32-bar phrases. A
+  cue's check is now the length of the section before it: a whole number of 8-bar phrases,
+  half a phrase over, or neither. Jason: "Usually it's 32 bars for dance music, but all
+  sizes should be considered."
+- **R85.** Real covers come from the playlist (`covers.py`, `trackprep covers`). Jason:
+  "Get the cover art from you tube or somehow I don't care it's stupid it's missing."
+  113 of 130 tracks had only the cover the tool draws, because the files came without art
+  and the online lookup has no key. For a track that clearly is a playlist entry, the
+  picture YouTube Music lists for it is fetched (an album picture at 600 px, or for a
+  video the sharpest still, its middle square kept) and embedded. Only an image is
+  fetched, only from YouTube's image servers, never audio. Only a cover the tool drew and
+  that is still the file's one picture is replaced; the track's art source becomes
+  "lookup", so the review page no longer redraws it. 108 covers were set on 2026-12-01.
+  *Costs:* the energy number and mood colours that the drawn cover showed are gone from
+  those tracks' covers; a video still can be a channel logo or a cropped title card; it
+  needs the internet and is run by hand, so a track processed later keeps its drawn cover
+  until the command is run again.
 
 Not done yet, agreed or proposed in the same session:
 
+- Running `trackprep covers` by itself when a new track is filed.
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file
   from the review page, which the "never overwrite a cue" rule does not allow today; ask
   Jason before building it.

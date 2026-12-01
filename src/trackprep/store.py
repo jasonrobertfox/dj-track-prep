@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS playlist_items (
     position INTEGER NOT NULL,
     on_playlist INTEGER NOT NULL,
     first_seen TEXT NOT NULL,
-    last_seen TEXT NOT NULL
+    last_seen TEXT NOT NULL,
+    thumbnail TEXT
 );
 CREATE TABLE IF NOT EXISTS playlist_pairs (
     key TEXT NOT NULL,
@@ -136,6 +137,9 @@ class Store:
                 self._db.execute("ALTER TABLE tracks ADD COLUMN measured_lufs REAL")
             if "flags" not in columns:  # a database made before tracks carried review flags
                 self._db.execute("ALTER TABLE tracks ADD COLUMN flags TEXT")
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(playlist_items)")}
+            if "thumbnail" not in columns:  # a database made before covers came from the playlist
+                self._db.execute("ALTER TABLE playlist_items ADD COLUMN thumbnail TEXT")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(words)")}
             for column, kind in (("prompt", "TEXT"), ("scale", "TEXT"), ("scale_rank", "INTEGER")):
                 if column not in columns:  # a database made before words carried these
@@ -298,13 +302,15 @@ class Store:
             for position, e in enumerate(entries):
                 self._db.execute(
                     "INSERT INTO playlist_items (key, video_id, title, artist, duration,"
-                    " position, on_playlist, first_seen, last_seen)"
-                    " VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)"
+                    " position, on_playlist, first_seen, last_seen, thumbnail)"
+                    " VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)"
                     " ON CONFLICT(key) DO UPDATE SET video_id = excluded.video_id,"
                     " title = excluded.title, artist = excluded.artist,"
                     " duration = excluded.duration, position = excluded.position,"
-                    " on_playlist = 1, last_seen = excluded.last_seen",
-                    (e.key, e.video_id, e.title, e.artist, e.duration, position, when, when))
+                    " on_playlist = 1, last_seen = excluded.last_seen,"
+                    " thumbnail = COALESCE(excluded.thumbnail, playlist_items.thumbnail)",
+                    (e.key, e.video_id, e.title, e.artist, e.duration, position, when, when,
+                     getattr(e, "thumbnail", None)))
             self._db.execute("INSERT OR REPLACE INTO meta VALUES ('playlist_read', ?)", (when,))
 
     @_locked
