@@ -173,27 +173,27 @@ def test_page_has_vocabulary_section(client):
         assert word in section
 
 
-def test_page_shows_fifty_tracks_with_next_and_previous_links(client, store, sample_analysis):
+def test_every_track_is_on_the_one_page_newest_first(client, store, sample_analysis):
     ids = [store.add_track(f"h{i}", Path(f"/nowhere/{i}.mp3"), TrackName("A", f"T{i:02d}", None),
-                           sample_analysis) for i in range(1, 52)]
+                           sample_analysis) for i in range(1, 62)]
     for tid in ids:
         store.set_tags(tid, set(), 5, False)
 
-    first = client.get("/").text
-    assert first.count('<li class="track') == 50
-    assert f'id="track-{ids[-1]}"' in first and f'id="track-{ids[0]}"' not in first
-    assert 'href="/?page=2"' in first
-    assert 'href="/?page=0"' not in first
-
-    second = client.get("/?page=2").text
-    assert second.count('<li class="track') == 1
-    assert f'id="track-{ids[0]}"' in second
-    assert 'href="/?page=1"' in second
-    assert 'href="/?page=3"' not in second
+    page = client.get("/").text
+    assert page.count('<li class="track') == 61
+    assert page.index(f'id="track-{ids[-1]}"') < page.index(f'id="track-{ids[0]}"')
+    assert "Older tracks" not in page and "Newer tracks" not in page and "page=" not in page
 
 
-def test_page_number_below_one_is_rejected(client):
-    assert client.get("/?page=0").status_code == 422
+def test_the_mood_tags_sit_in_a_drop_down_that_names_what_is_set(client, track):
+    row = client.get("/").text
+    row = row[row.index(f'id="track-{track["id"]}"'):]
+    row = row[:row.index("</li>")]
+    assert '<details class="tags">' in row
+    summary = row[row.index("<summary>"):row.index("</summary>")]
+    assert "chill" in summary and "E5" in summary
+    assert row.index("<summary>") < row.index('class="chip') < row.index("</details>")
+    assert row.index("</details>") < row.index('class="confirm"')  # Looks right stays in view
 
 
 def test_row_for_a_missing_file_says_so(client, track):

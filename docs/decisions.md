@@ -403,6 +403,12 @@ Made with Jason in Claude Code, after the first build.
   changes as a third listener in the agreement check and to propose cues the section model
   missed. He stopped the last background runs and said to wait, so the library was not
   re-cued after this.
+- **R88.** The review page shows every track on one page (no "older" and "newer" pages),
+  and the mood words and energy buttons sit in a "Tags" drop-down that starts closed on a
+  narrow screen and is always open on one 700 px or wider. Its closed line names what is
+  set ("dirty, fresh, E3"). "Looks right" stays outside it. Jason: "tags could be hidden
+  under a drop down for mobile, show all the songs on the list no older or newer". *Costs:*
+  the page grows with the library; covers load only as they scroll into view.
 
 Not done yet, agreed or proposed in the same session:
 

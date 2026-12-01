@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Callable, Literal
 from urllib.parse import urlsplit
 
-from fastapi import BackgroundTasks, FastAPI, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import (
     FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response,
 )
@@ -37,7 +37,6 @@ from trackprep.web.corrections import (
 
 log = logging.getLogger(__name__)
 
-TRACKS_PER_PAGE = 50
 EVERY_TRACK = -1
 NO_PLAYLIST = "No playlist is set in the config file."
 NO_SUCH_PAIR = "That song or file is no longer there. Reload the page."
@@ -127,8 +126,9 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
     @app.get("/", response_class=HTMLResponse)
-    def review_page(page: int = Query(1, ge=1),
-                    show: Literal["all", "flagged", "unchecked"] = "all") -> str:
+    def review_page(show: Literal["all", "flagged", "unchecked"] = "all") -> str:
+        """Every track on one page, newest first (Jason asked for no older and newer pages;
+        the covers load as they scroll into view)."""
         every = [_row(store, t) for t in store.recent_tracks(limit=EVERY_TRACK)]
         counts = {"all": len(every), "flagged": sum(bool(r["flags"]) for r in every),
                   "unchecked": sum(not r["confirmed"] for r in every)}
@@ -136,10 +136,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             every = [r for r in every if r["flags"]]
         elif show == "unchecked":
             every = [r for r in every if not r["confirmed"]]
-        first = (page - 1) * TRACKS_PER_PAGE
-        return _render(rows=every[first:first + TRACKS_PER_PAGE], vocabulary=store.vocabulary(),
-                       page=page, has_next=len(every) > first + TRACKS_PER_PAGE,
-                       show=show, counts=counts)
+        return _render(rows=every, vocabulary=store.vocabulary(), show=show, counts=counts)
 
     @app.get("/progress")
     def progress_now() -> JSONResponse:

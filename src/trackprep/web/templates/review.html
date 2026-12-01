@@ -35,15 +35,20 @@
     {%- endfor %}
   </ul>
   {%- endif %}
-  <div class="chips">
-    {%- for w in vocabulary %}
-    <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
-    {%- endfor %}
-  </div>
   <div class="actions">
-    <button type="button" class="nudge" data-delta="-1" aria-label="Less energy">&minus;</button>
-    <span class="energy">E{{ t.energy }}</span>
-    <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
+    <details class="tags">
+      <summary><b>Tags</b> {% for w in vocabulary if w in t.words %}{{ w }}{{ ", " if not loop.last }}{% else %}no mood words{% endfor %} &middot; E{{ t.energy }}</summary>
+      <div class="chips">
+        {%- for w in vocabulary %}
+        <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
+        {%- endfor %}
+      </div>
+      <div class="nudges">
+        <button type="button" class="nudge" data-delta="-1" aria-label="Less energy">&minus;</button>
+        <span class="energy">E{{ t.energy }}</span>
+        <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
+      </div>
+    </details>
     <button type="button" class="confirm">Looks right</button>
   </div>
   <p class="msg" id="msg-{{ t.id }}" role="status">{% if t.missing %}{{ FILE_GONE }}{% elif t.stale %}{{ FILE_STALE }}{% endif %}</p>
@@ -116,7 +121,15 @@
   .confirmed .badge { display: inline; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
   .chip.on { background: var(--on); border-color: var(--on); color: #000; }
-  .actions { display: flex; align-items: center; gap: 6px; }
+  .actions { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; }
+  details.tags { flex: 1; min-width: 0; }
+  details.tags > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center;
+                           gap: 8px; color: var(--muted); }
+  details.tags > summary b { color: var(--text); }
+  details.tags .chips { margin-top: 0; }
+  .nudges { display: flex; align-items: center; gap: 6px; }
+  /* On a wide screen the tags are always open, so the line that opens them is not needed. */
+  @media (min-width: 700px) { details.tags > summary { display: none; } }
   .energy { min-width: 3em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
   .confirm { margin-left: auto; }
   .msg { margin: 6px 0 0; color: var(--warn); }
@@ -159,14 +172,8 @@
 {%- endfor %}
 </ul>
 {%- if not rows %}
-<p class="empty">{% if page == 1 %}No tracks yet. Drop mp3s into the Inbox folder.{% else %}No tracks on this page.{% endif %}</p>
+<p class="empty">{% if show == "all" %}No tracks yet. Drop mp3s into the Inbox folder.{% else %}No tracks to show here.{% endif %}</p>
 {%- endif %}
-
-<nav class="pages">
-  {%- set keep = "" if show == "all" else "show=" ~ show ~ "&" %}
-  <span>{% if page > 1 %}<a href="/?{{ keep }}page={{ page - 1 }}">Newer tracks</a>{% endif %}</span>
-  <span>{% if has_next %}<a href="/?{{ keep }}page={{ page + 1 }}">Older tracks</a>{% endif %}</span>
-</nav>
 
 <section id="vocabulary">
   <h2>Mood words</h2>
@@ -200,6 +207,14 @@ function loadTrack(id, name, kind) {
   document.getElementById("player").hidden = false;
 }
 
+// The mood tags sit in a drop-down. On a phone it starts closed to keep each song short;
+// on a wide screen it is always open.
+const WIDE = matchMedia("(min-width: 700px)").matches;
+function openTags(root) {
+  if (WIDE) for (const d of root.querySelectorAll("details.tags")) d.open = true;
+}
+openTags(document);
+
 function showPlaying() {
   for (const b of document.querySelectorAll(".play")) {
     const on = b.closest(".track").dataset.id === playing && !audio.paused;
@@ -227,7 +242,9 @@ async function change(id, url, body) {
     if (!r.ok) { rowNow().querySelector(".msg").textContent = await problem(r); return; }
     const t = document.createElement("template");
     t.innerHTML = (await r.text()).trim();
-    rowNow().replaceWith(t.content.firstElementChild);
+    const fresh = t.content.firstElementChild, tags = rowNow().querySelector("details.tags");
+    if (tags && tags.open) fresh.querySelector("details.tags").open = true;  // stay as it was
+    rowNow().replaceWith(fresh);
     showPlaying();
   } catch (e) {
     rowNow().querySelector(".msg").textContent = NO_SERVER;
