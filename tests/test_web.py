@@ -681,6 +681,22 @@ def test_cue_page_for_no_such_track(client):
     assert client.get("/tracks/999/cues").status_code == 404
 
 
+def test_the_list_can_be_searched_and_can_jump_to_the_current_song(client, track):
+    page = client.get("/").text
+    assert 'id="find"' in page and 'id="go-current"' in page
+    assert "trackprep.current" in page  # the current song is remembered across a reload
+
+
+def test_the_tools_sit_in_the_drop_down_with_the_tags(client, track):
+    row = client.get("/").text
+    row = row[row.index(f'id="track-{track["id"]}"'):]
+    row = row[:row.index("</li>")]
+    inside = row[row.index('<details class="tags">'):row.index("</details>")]
+    for tool in ("edit-name", "edit-key", "remove-track"):
+        assert tool in inside
+    assert 'class="confirm"' not in inside  # Looks right stays in reach
+
+
 def test_each_row_links_to_its_cue_page(client, track):
     assert f'href="/tracks/{track["id"]}/cues"' in client.get("/").text
 

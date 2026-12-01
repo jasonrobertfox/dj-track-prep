@@ -542,6 +542,23 @@ Made with Jason in Claude Code, after the first build.
   to beat" on, the cue lands on the nearest beat; off, exactly where the line is. Save
   writes it (R93). The big play button plays the full-quality file and the deck follows
   it; cue codes, the small waveform and the step buttons play through the exact player.
+- **R99.** Browsing the list. Jason: "Should like snap to the current song in the list I
+  feel like I'm always scrolling down forever when browsing", "the play marker should
+  advance the waveform when it goes off screen", "Do we even need that whole preview queue
+  thing anymore?". (1) The page remembers the current song (the one last played or
+  touched; kept in the browser), outlines it, opens on it after a reload, and shows a
+  "Current song" button whenever it is out of sight; the button, and the name in the
+  player bar, jump straight to it. (2) A "Find a song" box shows only the rows whose name
+  has every word typed. (3) Rows are shorter: Edit name, key and Remove moved into the
+  drop-down beside the mood words ("Tags and tools"), which is closed on a phone. A row
+  went from about 330 px to about 245 on a phone. (4) A row refreshed by the cue worker
+  no longer shifts what is on screen in a browser that does not hold the view still by
+  itself. (5) The separate cue page is no longer linked as a button; it is a small
+  "Phrase map" link inside the drop-down, and its beat click moved into the deck. The
+  page itself still exists: deleting it is Jason's call (asked, not answered). On the
+  deck the close-up waveform has scrolled under a fixed line since R98, so the play
+  marker cannot leave the screen; the editor before it (R94) did let it run off, which is
+  probably what he saw. *Not checked:* on his phone.
 
 Not done yet, agreed or proposed in the same session:
 

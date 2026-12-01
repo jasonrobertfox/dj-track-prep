@@ -19,12 +19,6 @@
   {%- if t.wave %}
   <canvas class="wave" data-bars="{{ t.wave.bars }}" data-first="{{ t.wave.first }}" data-step="{{ t.wave.step }}" data-duration="{{ t.duration }}" aria-label="The track from start to end. Tap to play from there."></canvas>
   {%- endif %}
-  <div class="tools">
-    <button type="button" class="small edit-name">Edit name</button>
-    <button type="button" class="small edit-key" data-key="{{ t.camelot or '' }}">{{ "Change key" if t.camelot else "Set key" }}</button>
-    <a class="small cues" href="/tracks/{{ t.id }}/cues">Preview cues and phrases</a>
-    <button type="button" class="small remove-track" data-name="{{ t.name }}">Remove</button>
-  </div>
   <form class="name-form" hidden>
     <label>Artist <input name="artist" value="{{ t.artist }}" maxlength="200" autocomplete="off"></label>
     <label>Title <input name="title" value="{{ t.title }}" maxlength="200" autocomplete="off"></label>
@@ -40,7 +34,7 @@
   {%- endif %}
   <div class="actions">
     <details class="tags">
-      <summary><b>Tags</b> {% for w in vocabulary if w in t.words %}{{ w }}{{ ", " if not loop.last }}{% else %}no mood words{% endfor %} &middot; E{{ t.energy }}</summary>
+      <summary><b>Tags and tools</b> {% for w in vocabulary if w in t.words %}{{ w }}{{ ", " if not loop.last }}{% else %}no mood words{% endfor %} &middot; E{{ t.energy }}</summary>
       <div class="chips">
         {%- for w in vocabulary %}
         <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
@@ -50,6 +44,12 @@
         <button type="button" class="nudge" data-delta="-1" aria-label="Less energy">&minus;</button>
         <span class="energy">E{{ t.energy }}</span>
         <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
+      </div>
+      <div class="tools">
+        <button type="button" class="small edit-name">Edit name</button>
+        <button type="button" class="small edit-key" data-key="{{ t.camelot or '' }}">{{ "Change key" if t.camelot else "Set key" }}</button>
+        <button type="button" class="small remove-track" data-name="{{ t.name }}">Remove</button>
+        <a class="small" href="/tracks/{{ t.id }}/cues">Phrase map</a>
       </div>
     </details>
     <button type="button" class="confirm">Looks right</button>
@@ -119,7 +119,6 @@
   a.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted);
             border: 1px solid var(--line); border-radius: 22px; background: #2a2a2a;
             display: inline-flex; align-items: center; text-decoration: none; }
-  a.small.cues { color: var(--text); border-color: var(--accent); }
   .name-form { margin: 10px 0 0; display: grid; gap: 8px; }
   .name-form[hidden] { display: none; }
   .name-form label { display: grid; gap: 2px; font-size: .8em; color: var(--muted); }
@@ -162,12 +161,17 @@
   #word-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #add-word { display: flex; gap: 6px; }
   #add-word input { flex: 1; }
+  #find { width: 100%; margin: 0 0 10px; }
+  .track.current { box-shadow: 0 0 0 2px var(--accent); }
+  #go-current { position: fixed; right: 12px; bottom: 76px; z-index: 5; background: var(--accent);
+                border-color: var(--accent); color: #000; font-weight: 600; box-shadow: 0 2px 8px #000a; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 10px;
             padding: 8px 12px; background: #000; border-top: 1px solid var(--line); }
   #player[hidden] { display: none; }
   #now { flex: 0 1 35%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #audio { flex: 1; min-width: 0; height: 44px; }
   @media (max-width: 520px) {
+    #go-current { bottom: 112px; }
     #player { flex-direction: column; align-items: stretch; gap: 4px; }
     #now { flex: none; }
     #audio { flex: none; width: 100%; }
@@ -179,6 +183,7 @@
 <p class="hint">Tap a word to switch it on or off, nudge the energy, or tap Looks right. Every change goes into the file straight away. <a href="/status" style="color: var(--accent)">Song status</a></p>
 
 <p id="working" hidden></p>
+<input id="find" type="search" placeholder="Find a song" autocomplete="off" aria-label="Find a song by name">
 <nav class="filters">
   <a href="/"{% if show == "all" %} class="on"{% endif %}>All {{ counts.all }}</a>
   <a href="/?show=flagged"{% if show == "flagged" %} class="on"{% endif %}>Flagged {{ counts.flagged }}</a>
@@ -208,6 +213,7 @@
   <p class="msg" id="vocab-msg" role="status"></p>
 </section>
 
+<button type="button" id="go-current" hidden>Current song</button>
 <div id="player" hidden>
   <span id="now"></span>
   <audio id="audio" controls preload="none"></audio>
@@ -245,7 +251,9 @@ function playCue(id, button) {
     .catch(() => { now.textContent = "Could not load the preview of " + name + "."; });
 }
 stopCue.addEventListener("click", () => Exact.pause());
+let nextBeat = 0;  // for the beat click: the next beat not yet sounded
 Exact.onchange = () => {
+  nextBeat = 0;
   if (!Exact.playing) for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
 };
 function playAt(id, row, seconds, what) {  // from any spot in a track, through the exact player
@@ -307,7 +315,9 @@ const DECK_HTML =
   '<canvas class="zoom"></canvas>' +
   '<div class="moves"><button type="button" class="pp" aria-label="Play or pause">&#9654;</button><span class="at">0:00.00</span>' +
   '<button type="button" data-zoom="1" aria-label="Zoom out">&minus;</button><button type="button" data-zoom="-1" aria-label="Zoom in">+</button>' +
-  '<label><input type="checkbox" class="snap" checked> Snap to beat</label><button type="button" class="shut">Close</button></div>' +
+  '<label><input type="checkbox" class="snap" checked> Snap to beat</label>' +
+  '<label title="A blip on every beat the tool found, higher on bar lines, to hear whether its beats sit on the music"><input type="checkbox" class="click"> Beat click</label>' +
+  '<button type="button" class="shut">Close</button></div>' +
   '<div class="moves cuebar" hidden><span class="what"></span>' +
   '<button type="button" data-step="-bar">&#9664;&#9664; bar</button><button type="button" data-step="-beat">&#9664; beat</button>' +
   '<button type="button" data-step="beat">beat &#9654;</button><button type="button" data-step="bar">bar &#9654;&#9654;</button>' +
@@ -341,6 +351,7 @@ async function openDeck(id, src, button) {
   }
   const mine = deck;
   mine.src = src;
+  setCurrent(id);
   if (button) {
     for (const c of row.querySelectorAll("button.cue.sel")) c.classList.remove("sel");
     button.classList.add("sel");
@@ -445,6 +456,18 @@ function wireDeck(d) {
   };
   canvas.addEventListener("pointerup", drop);
   canvas.addEventListener("pointercancel", drop);
+  box.querySelector(".click").addEventListener("change", ev => {
+    Exact.unlock();
+    nextBeat = 0;
+    // The click runs on the exact player's clock, so the full-quality player hands over.
+    if (ev.target.checked && d.src === "audio") {
+      const t = deckPos(), was = deckPlaying();
+      audio.pause();
+      d.src = "exact";
+      if (was) playAt(d.id, d.row, t, "from " + stamp(t).slice(0, -3));
+      else Exact.load(d.id).then(() => { if (deck === d) Exact.seek(t); }).catch(() => {});
+    }
+  });
   box.addEventListener("click", ev => {
     const b = ev.target.closest("button");
     if (!b) return;
@@ -482,6 +505,93 @@ function wireDeck(d) {
 }
 setInterval(() => { if (deck && deck.box.isConnected) showDeck(); }, 60);
 
+// Beat click: a short blip on every beat the tool found, higher on bar lines, placed on the
+// same clock that plays the track, so it lands on the beat's own sample.
+function blip(at, strong) {
+  const ctx = Exact.clock, osc = ctx.createOscillator(), gain = ctx.createGain();
+  at = Math.max(at, ctx.currentTime);
+  osc.frequency.value = strong ? 1760 : 1100;
+  gain.gain.setValueAtTime(strong ? 0.5 : 0.3, at);
+  gain.gain.exponentialRampToValueAtTime(0.001, at + 0.04);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(at); osc.stop(at + 0.05);
+}
+setInterval(() => {
+  const d = deck;
+  if (!d || !d.grid || !d.box.isConnected || !d.box.querySelector(".click").checked) return;
+  if (d.src !== "exact" || !Exact.playing || Exact.loaded !== d.id) return;
+  const beats = d.grid.beats, now = Exact.time();
+  while (nextBeat < beats.length && beats[nextBeat] < now - 0.005) nextBeat++;
+  while (nextBeat < beats.length && beats[nextBeat] - now < 0.12) {
+    blip(Exact.when(beats[nextBeat]), !!d.barSet && d.barSet.has(beats[nextBeat].toFixed(3)));
+    nextBeat++;
+  }
+}, 25);
+
+// ---- The current song: the one he last played or touched. It is remembered across a
+// reload, the list opens on it, and a button brings it back when it has scrolled away.
+let current = null;
+try { current = localStorage.getItem("trackprep.current"); } catch (e) {}
+const goCurrent = document.getElementById("go-current");
+function checkCurrent() {  // the button shows only while the current song is out of sight
+  const row = current && document.getElementById("track-" + current);
+  if (!row || row.hidden) { goCurrent.hidden = true; return; }
+  const box = row.getBoundingClientRect();
+  goCurrent.hidden = box.top < innerHeight && box.bottom > 0;
+}
+let checking = null;
+function checkCurrentSoon() { if (!checking) checking = setTimeout(() => { checking = null; checkCurrent(); }, 120); }
+addEventListener("scroll", checkCurrentSoon, {passive: true});
+addEventListener("resize", checkCurrentSoon);
+function markCurrent() {
+  for (const row of document.querySelectorAll(".track.current")) row.classList.remove("current");
+  const row = current && document.getElementById("track-" + current);
+  if (row) row.classList.add("current");
+  checkCurrent();
+}
+function setCurrent(id) {
+  if (String(id) === current) return;
+  current = String(id);
+  try { localStorage.setItem("trackprep.current", current); } catch (e) {}
+  markCurrent();
+}
+function showCurrent() {  // a jump, not a glide: it is there at once
+  const row = current && document.getElementById("track-" + current);
+  if (!row) return;
+  if (row.hidden) { find.value = ""; applyFind(document); }
+  row.scrollIntoView({block: "center", behavior: "auto"});
+  checkCurrent();
+}
+goCurrent.addEventListener("click", showCurrent);
+document.getElementById("now").addEventListener("click", showCurrent);
+
+// ---- Find a song: show only the rows whose name has every word typed.
+const find = document.getElementById("find");
+function applyFind(root) {
+  const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = root.matches && root.matches(".track") ? [root] : root.querySelectorAll(".track");
+  for (const row of rows) {
+    const name = row.querySelector(".play").dataset.name.toLowerCase();
+    row.hidden = !words.every(w => name.includes(w)) && !(deck && deck.id === row.dataset.id);
+  }
+}
+find.addEventListener("input", () => applyFind(document));
+
+// Putting a fresh row in place of an old one must not move what he is looking at. Where the
+// browser does not hold the view still by itself, a change of height above the view is
+// made up for here.
+const HOLDS_STILL = window.CSS && CSS.supports && CSS.supports("overflow-anchor", "auto");
+function swapRow(row, fresh) {
+  const before = row.getBoundingClientRect();
+  const tags = row.querySelector("details.tags");
+  if (tags && tags.open) fresh.querySelector("details.tags").open = true;  // stay as it was
+  row.replaceWith(fresh);
+  if (!HOLDS_STILL && before.bottom < 0) scrollBy(0, fresh.getBoundingClientRect().height - before.height);
+  watchWaves(fresh);
+  applyFind(fresh);
+  if (fresh.id === "track-" + current) markCurrent();
+}
+
 // The mood tags sit in a drop-down. On a phone it starts closed to keep each song short;
 // on a wide screen it is always open.
 const WIDE = matchMedia("(min-width: 700px)").matches;
@@ -517,10 +627,7 @@ async function change(id, url, body) {
     if (!r.ok) { rowNow().querySelector(".msg").textContent = await problem(r); return; }
     const t = document.createElement("template");
     t.innerHTML = (await r.text()).trim();
-    const fresh = t.content.firstElementChild, tags = rowNow().querySelector("details.tags");
-    if (tags && tags.open) fresh.querySelector("details.tags").open = true;  // stay as it was
-    rowNow().replaceWith(fresh);
-    watchWaves(fresh);
+    swapRow(rowNow(), t.content.firstElementChild);
     showPlaying();
   } catch (e) {
     rowNow().querySelector(".msg").textContent = NO_SERVER;
@@ -533,13 +640,16 @@ document.getElementById("tracks").addEventListener("click", (e) => {
   const wave = e.target.closest("canvas.wave");
   if (wave) {  // tap the small waveform to play from there
     const row = wave.closest(".track"), at = e.offsetX / wave.clientWidth * +wave.dataset.duration;
+    setCurrent(row.dataset.id);
     playAt(row.dataset.id, row, at, "from " + stamp(at).slice(0, -3));
     openDeck(row.dataset.id, "exact");
     return;
   }
   const b = e.target.closest("button");
-  if (!b || b.closest(".deck")) return;
+  if (!b) return;
   const id = b.closest(".track").dataset.id;
+  setCurrent(id);
+  if (b.closest(".deck")) return;
   if (b.classList.contains("play")) {
     if (playing === id && !audio.paused) { audio.pause(); return; }
     if (playing !== id || audio.hidden) loadTrack(id, b.dataset.name);
@@ -632,16 +742,21 @@ async function refreshUpdated(cues) {
       if (!r.ok) continue;
       const t = document.createElement("template");
       t.innerHTML = (await r.text()).trim();
-      const next = t.content.firstElementChild, tags = row.querySelector("details.tags");
-      if (tags && tags.open) next.querySelector("details.tags").open = true;
-      row.replaceWith(next);
-      watchWaves(next);
+      swapRow(row, t.content.firstElementChild);
       showPlaying();
     } catch (e) {}
   }
 }
 working();
 setInterval(working, 5000);
+markCurrent();
+// Open the list on the current song, not wherever the browser last left the page. Done
+// now and again once everything has loaded, in case the layout settles in between.
+if (current && !location.hash && document.getElementById("track-" + current)) {
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  showCurrent();
+  addEventListener("load", showCurrent, {once: true});
+}
 
 // Vocabulary: after a change, fetch this page again and swap in the rows and the word list,
 // so the player keeps playing and the scroll position stays.
@@ -660,6 +775,8 @@ async function vocabulary(method, url, body) {
     deck = null;  // every row was replaced
     watchWaves(document);
     openTags(document);
+    applyFind(document);
+    markCurrent();
     showPlaying();
     if (skipped.length) {
       msg.textContent = "These files could not be updated and still show the old word: " +
