@@ -21,7 +21,7 @@ from mutagen import MutagenError
 from pydantic import BaseModel
 
 from trackprep import playlist, preview, status
-from trackprep.cues import COLORS, KINDS, UNSURE
+from trackprep.cues import COLORS, UNSURE, groups
 from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
 from trackprep.config import Settings
@@ -325,11 +325,8 @@ def _cue_view(store: Store, track: dict) -> dict:
     """What the cue page draws: the cues, the bar lines and beats they sit on, and where
     the section model heard each section start."""
     a = track["analysis"]
-    sections = []
-    for s in sorted(a.sections, key=lambda s: s.start):
-        kind = KINDS.get(s.label, s.label.title())
-        sections.append({"start": round(s.start, 3), "kind": kind,
-                         "color": COLORS.get(kind, "#777777")})
+    sections = [{"start": round(start, 3), "kind": name, "color": COLORS.get(kind, "#777777")}
+                for start, name, kind in groups(a)]
     return {
         "id": track["id"], "name": display_name(track["name"]), "bpm": round(a.bpm),
         "camelot": to_camelot(a.key), "duration": round(a.duration, 3),

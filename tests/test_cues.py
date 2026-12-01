@@ -46,8 +46,8 @@ def test_the_best_four_are_on_pads_one_to_four_and_the_rest_follow(labelled_anal
     # intro 0-32, verse 32-64, chorus 64-96, break 96-128, chorus 128-160, bridge 160-192, outro 192-224
     cues = pick_cues(labelled_analysis)
     assert [(c.pad, c.name, c.seconds) for c in cues] == [
-        (1, "Start", 0.0), (2, "Chorus", 64.0), (3, "Break", 96.0), (4, "Outro", 192.0),
-        (5, "Verse", 32.0), (6, "Chorus 2", 128.0), (7, "Break 2", 160.0)]
+        (1, "Start", 0.0), (2, "Verse", 32.0), (3, "Chorus", 64.0), (4, "Outro", 192.0),
+        (5, "Break", 96.0), (6, "Chorus 2", 128.0), (7, "Bridge", 160.0)]
 
 
 def test_each_set_of_pads_is_in_time_order(labelled_analysis):
@@ -67,6 +67,86 @@ def test_a_beat_in_cue_is_one_of_the_best_four(labelled_analysis):
     assert _pads(a)[:4] == [(1, "Start"), (2, "Beat in"), (3, "Chorus"), (4, "Outro")]
 
 
+# --- drops and breakdowns, from where the bass goes ----------------------------------------
+
+def _bars(duration: float, thin=(), bass_under_level: float = 2.0) -> list[tuple[float, float, float]]:
+    """A bar every 2 s with full bass, except 20 dB down inside each (start, end) of `thin`."""
+    levels = []
+    for i in range(int(duration / 2.0)):
+        t = i * 2.0
+        out = any(a <= t < b for a, b in thin)
+        levels.append((t, -22.0 if out else -12.0, (-34.0 if out else -14.0) + 2.0 - bass_under_level))
+    return levels
+
+
+DANCE = [(0, 32, "intro"), (32, 64, "chorus"), (64, 96, "verse"), (96, 128, "inst"),
+         (128, 160, "chorus"), (160, 192, "verse"), (192, 224, "outro")]
+
+
+def test_a_stripped_section_is_a_breakdown_and_the_return_is_a_drop():
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(64, 96)]))
+    # The drop runs on through the full "chorus" after it; the full verse is its own cue.
+    assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Breakdown", 64.0), ("Drop", 96.0),
+                         ("Verse", 160.0), ("Outro", 192.0)]
+    assert _pads(a)[:4] == [(1, "Start"), (2, "Breakdown"), (3, "Drop"), (4, "Outro")]
+
+
+def test_drops_and_breakdowns_are_numbered():
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(32, 64), (128, 160)]))
+    assert [n for n, _ in _named(a)] == ["Start", "Breakdown", "Drop", "Breakdown 2", "Drop 2", "Outro"]
+
+
+def test_the_beat_coming_in_after_a_stripped_intro_is_a_drop():
+    a = _analysis(sections=_secs((0, 32, "intro"), (32, 128, "chorus"), (128, 224, "verse")),
+                  bar_levels=_bars(224.0, thin=[(0, 32)]))
+    assert _named(a)[1] == ("Drop", 32.0)
+
+
+def test_a_stripped_run_that_lasts_to_the_end_is_the_outro():
+    a = _analysis(sections=_secs((0, 32, "intro"), (32, 128, "chorus"), (128, 176, "verse"),
+                                 (176, 224, "chorus")),
+                  bar_levels=_bars(224.0, thin=[(176, 224)]))
+    assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Verse", 128.0), ("Outro", 176.0)]
+
+
+def test_a_song_with_no_stripped_section_keeps_the_models_words(labelled_analysis):
+    full = replace(labelled_analysis, bar_levels=_bars(224.0))
+    assert pick_cues(full) == pick_cues(labelled_analysis)
+
+
+def test_a_track_with_no_bass_to_go_by_keeps_the_models_words():
+    quiet_bass = _bars(224.0, thin=[(64, 96)], bass_under_level=20.0)
+    a = _analysis(sections=_secs(*DANCE), bar_levels=quiet_bass)
+    assert "Breakdown" not in [n for n, _ in _named(a)]
+
+
+def test_a_section_too_short_to_judge_keeps_the_models_word():
+    sections = _secs((0, 32, "intro"), (32, 64, "chorus"), (64, 70, "verse"), (70, 224, "chorus"))
+    a = _analysis(sections=sections, bar_levels=_bars(224.0, thin=[(64, 70)]))
+    assert "Breakdown" not in [n for n, _ in _named(a)]
+
+
+def test_the_models_intro_and_outro_keep_their_names_even_when_stripped():
+    a = _analysis(sections=_secs((0, 32, "intro"), (32, 64, "intro"), (64, 160, "chorus"),
+                                 (160, 192, "outro"), (192, 224, "outro")),
+                  bar_levels=_bars(224.0, thin=[(32, 64), (160, 224)]))
+    assert [n for n, _ in _named(a)] == ["Start", "Drop", "Outro"]
+
+
+def test_bar_levels_tell_a_bar_with_bass_from_one_without():
+    import numpy as np
+    from trackprep.energy import bar_levels
+    sr = 22050
+    t = np.arange(8 * sr) / sr
+    low, high = np.sin(2 * np.pi * 60 * t), np.sin(2 * np.pi * 1000 * t)
+    samples = (0.5 * np.where(t < 4, low, high)).astype(np.float32)
+    levels = bar_levels(samples, sr, [0.0, 2.0, 4.0, 6.0])
+    assert [start for start, _, _ in levels] == [0.0, 2.0, 4.0, 6.0]
+    assert all(abs(level - levels[0][1]) < 1.0 for _, level, _ in levels)  # same loudness
+    assert levels[0][2] - levels[3][2] > 30.0  # the bass is gone from the last bars
+    assert bar_levels(samples, sr, []) == []
+
+
 # --- votes from the agreement check ------------------------------------------------------
 
 def test_spots_are_where_the_sections_change(labelled_analysis):
@@ -78,8 +158,8 @@ def test_a_change_nothing_else_heard_is_marked_and_chosen_last(labelled_analysis
     votes = {32.0: 2, 64.0: 0, 96.0: 1, 128.0: 2, 160.0: 1, 192.0: 2}
     # The first chorus got no votes, so the second one takes its place among the best four.
     assert _pads(labelled_analysis, votes) == [
-        (1, "Start"), (2, "Break"), (3, "Chorus 2"), (4, "Outro"),
-        (5, "Verse"), (6, "Chorus?"), (7, "Break 2")]
+        (1, "Start"), (2, "Verse"), (3, "Chorus 2"), (4, "Outro"),
+        (5, "Chorus?"), (6, "Break"), (7, "Bridge")]
 
 
 def test_an_unsure_way_out_keeps_its_pad_but_is_marked(labelled_analysis):
@@ -104,8 +184,8 @@ def test_unsure_cues_are_the_first_to_go_when_pads_run_out():
 
 def test_each_kind_has_its_own_color(labelled_analysis):
     colors = {c.name: c.color for c in pick_cues(labelled_analysis)}
-    assert colors["Chorus"] == colors["Chorus 2"] == "#CC0000"
-    assert colors["Break"] == colors["Break 2"]
+    assert colors["Chorus"] == colors["Chorus 2"]
+    assert colors["Break"] == colors["Bridge"]
     assert len({colors[n] for n in ("Start", "Verse", "Chorus", "Break", "Outro")}) == 5
 
 

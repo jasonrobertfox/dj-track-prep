@@ -1,13 +1,19 @@
 """Pick up to eight cue points from a track analysis.
 
 Pads 1 to 4 are what a 4-pad controller shows, so they hold the four most useful cues, in
-time order: normally the start, the first chorus, the first break and the way out. Pads 5
-to 8 hold the rest, also in time order. Each cue is named for what the section is (Verse,
-Chorus, Break, ...), and a repeat is numbered (Chorus 2). The first version gave each pad a
-fixed job (2 Drop, 3 Break, 4 Outro, 5 Build, ...) and named sections for things they were
-not; see R75 and R78 in docs/decisions.md.
+time order: normally the start, the first drop, the first breakdown and the way out. Pads
+5 to 8 hold the rest, also in time order. A repeat is numbered (Drop 2).
+
+Names come from two places (R82). Where the kick and bass go is measured from the audio: a
+section with them stripped out is a Breakdown, and the section where they come back is a
+Drop. Every other section keeps the section model's own word (Verse, Chorus, Bridge, ...),
+which is what fits a song with no breakdown in it. The first version gave each pad a fixed
+job (2 Drop, 3 Break, 4 Outro, 5 Build, ...) and named sections for things they were not;
+see R75 and R78 in docs/decisions.md.
 """
 from __future__ import annotations
+
+import statistics
 
 from trackprep.models import Analysis, Cue, Section
 
@@ -28,19 +34,41 @@ START, BEAT_IN = "Start", "Beat in"
 UNSURE = "?"  # ends the name of a cue no second listener agreed with
 ENERGY_UP, ENERGY_DOWN = "Energy up", "Energy down"
 
-# Section label from the structure model -> the kind of cue it becomes.
+DROP, BREAKDOWN, INTRO, OUTRO = "Drop", "Breakdown", "Intro", "Outro"
+
+# Section label from the structure model -> the kind of cue it becomes when the audio does
+# not say Drop or Breakdown.
 KINDS: dict[str, str] = {
-    "intro": "Intro", "verse": "Verse", "chorus": "Chorus", "break": "Break",
-    "bridge": "Break", "inst": "Inst", "solo": "Solo", "outro": "Outro",
+    "intro": INTRO, "verse": "Verse", "chorus": "Chorus", "break": "Break",
+    "bridge": "Bridge", "inst": "Inst", "solo": "Solo", "outro": OUTRO,
 }
 COLORS: dict[str, str] = {
-    START: "#CCCCCC", BEAT_IN: "#8800CC", "Intro": "#CCCCCC", "Verse": "#0000CC",
-    "Chorus": "#CC0000", "Break": "#00CCCC", "Inst": "#CC8800", "Solo": "#CCCC00",
-    "Outro": "#00CC00", ENERGY_UP: "#CC0000", ENERGY_DOWN: "#00CCCC",
+    START: "#CCCCCC", BEAT_IN: "#8800CC", INTRO: "#CCCCCC", "Verse": "#0000CC",
+    DROP: "#CC0000", BREAKDOWN: "#00CCCC", "Chorus": "#CC00CC", "Break": "#0088CC",
+    "Bridge": "#0088CC", "Inst": "#CC8800", "Solo": "#CCCC00", OUTRO: "#00CC00",
+    ENERGY_UP: "#CC0000", ENERGY_DOWN: "#00CCCC",
 }
 # When a track has more sections than pads, the first of each kind is kept before the
 # second of any, and within a round the kinds are taken in this order.
-_PRIORITY = ("Chorus", "Break", "Verse", "Inst", "Solo", "Intro", "Outro")
+_PRIORITY = (DROP, BREAKDOWN, "Chorus", "Verse", "Bridge", "Break", "Inst", "Solo", INTRO,
+             OUTRO)
+
+# Telling a breakdown from a drop (R82). A section's bass is the median of its bars' bass
+# level, set against the track's own full level (the 85th percentile of all its bars).
+# Measured on 129 of Jason's tracks, sections fall into two clear heaps: within a decibel
+# or two of full, or 10 to 25 dB under it.
+FULL_PERCENTILE = 85
+THIN_DB = -8.0  # this far under full, or further: the kick and bass are out
+FULL_DB = -4.0  # this close to full, or closer: they are in
+MIN_BARS = 4  # a section shorter than this is not judged
+# A track whose bass band is this far under its overall level has no kick or bassline to
+# speak of (a voice and a guitar, say), so nothing in it is called a drop or a breakdown.
+MAX_BASS_UNDER_LEVEL = 12.0
+_EDGE = 0.3  # seconds a section boundary may sit off a bar line and still own the bar
+_THIN, _FULL = "thin", "full"
+# A drop runs on through full sections the model calls by the name it started with, or
+# by one of these, so the bars after a drop do not get a cue of their own.
+_DROP_RUNS_THROUGH = ("chorus", "inst")
 
 
 def spots(a: Analysis) -> list[float]:
@@ -48,7 +76,7 @@ def spots(a: Analysis) -> list[float]:
     `agreement.votes` is asked about."""
     if a.bpm <= 0 or len(a.sections) < MIN_SECTIONS:
         return []
-    return sorted({_snap(start, a) for start, _, _ in _groups(a.sections)[1:]})
+    return sorted({_snap(start, a) for start, _, _ in groups(a)[1:]})
 
 
 def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None) -> list[Cue]:
@@ -90,11 +118,11 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None) -> list
         _keep_energy_changes(a, keep)
         return _to_cues(kept)
 
-    groups = _groups(a.sections)[1:]  # the first group is where the start cue already is
-    if groups:
-        keep(*groups[-1])  # the place to mix out from: the outro, or whatever comes last
+    later = groups(a)[1:]  # the first group is where the start cue already is
+    if later:
+        keep(*later[-1])  # the place to mix out from: the outro, or whatever comes last
     rounds: dict[str, list[tuple[float, str, str]]] = {}
-    for group in groups[:-1]:
+    for group in later[:-1]:
         rounds.setdefault(group[2], []).append(group)
     for kind in rounds:  # stable: within a kind, the ones something else heard come first
         rounds[kind].sort(key=lambda g: unsure(g[0]))
@@ -125,25 +153,89 @@ def _start(a: Analysis) -> tuple[float, float | None]:
     return first_bar, None
 
 
-def _groups(sections: list[Section]) -> list[tuple[float, str, str]]:
+def groups(a: Analysis) -> list[tuple[float, str, str]]:
     """(start, name, kind) for each run of same-kind sections, in time order.
 
     The model splits a long chorus into several "chorus" sections; a run is one cue. A
-    repeat of a kind is numbered: Chorus, Chorus 2, Chorus 3.
+    repeat of a kind is numbered: Drop, Drop 2, Drop 3.
     """
-    groups: list[tuple[float, str, str]] = []
+    found: list[tuple[float, str, str]] = []
     seen: dict[str, int] = {}
     last_kind = None
-    for section in sorted(sections, key=lambda s: s.start):
-        kind = KINDS.get(section.label)
+    for section, kind in _kinds(a):
         if kind is None or kind == last_kind:
             last_kind = kind if kind is not None else last_kind
             continue
         seen[kind] = seen.get(kind, 0) + 1
         name = kind if seen[kind] == 1 else f"{kind} {seen[kind]}"
-        groups.append((section.start, name, kind))
+        found.append((section.start, name, kind))
         last_kind = kind
-    return groups
+    return found
+
+
+def _kinds(a: Analysis) -> list[tuple[Section, str | None]]:
+    """Each section, in time order, with what it is called (None for a label that gets no
+    cue).
+
+    The model's intro and outro keep their names. Of the rest: a section with the kick and
+    bass out is a Breakdown, unless nothing full follows it before the end, when it is the
+    Outro. A full section straight after a thin one is a Drop, and the drop runs on through
+    the full sections after it (see `_DROP_RUNS_THROUGH`). Anything else keeps the model's
+    word.
+    """
+    sections = sorted(a.sections, key=lambda s: s.start)
+    weights = _weights(a, sections)
+    last_full = max((i for i, w in enumerate(weights) if w == _FULL), default=-1)
+    named: list[tuple[Section, str | None]] = []
+    drop_label = None  # the model's label for the section the drop we are in began with
+    for i, section in enumerate(sections):
+        kind = KINDS.get(section.label)
+        if kind in (None, INTRO, OUTRO):
+            drop_label = None
+        elif weights[i] == _THIN:
+            kind, drop_label = (OUTRO if i > last_full else BREAKDOWN), None
+        elif weights[i] == _FULL and i > 0 and weights[i - 1] == _THIN:
+            kind, drop_label = DROP, section.label
+        elif weights[i] == _FULL and drop_label is not None and (
+                section.label == drop_label or section.label in _DROP_RUNS_THROUGH):
+            kind = DROP
+        else:
+            drop_label = None
+        named.append((section, kind))
+    return named
+
+
+def _weights(a: Analysis, sections: list[Section]) -> list[str | None]:
+    """For each section: thin (kick and bass out), full (in), or None (in between, too
+    short to say, or a track with no bar levels or no bass to go by)."""
+    nothing: list[str | None] = [None] * len(sections)
+    bars = a.bar_levels or []
+    if len(bars) < 2 * MIN_BARS:
+        return nothing
+    full_level = _percentile([level for _, level, _ in bars], FULL_PERCENTILE)
+    full_bass = _percentile([bass for _, _, bass in bars], FULL_PERCENTILE)
+    if full_level - full_bass > MAX_BASS_UNDER_LEVEL:
+        return nothing
+    weights = list(nothing)
+    for i, section in enumerate(sections):
+        inside = [bass for start, _, bass in bars
+                  if section.start - _EDGE <= start < section.end - _EDGE]
+        if len(inside) < MIN_BARS:
+            continue
+        under = statistics.median(inside) - full_bass
+        if under <= THIN_DB:
+            weights[i] = _THIN
+        elif under >= FULL_DB:
+            weights[i] = _FULL
+    return weights
+
+
+def _percentile(values: list[float], percent: float) -> float:
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * percent / 100.0
+    low = int(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
 def _keep_energy_changes(a: Analysis, keep) -> None:

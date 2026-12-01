@@ -103,11 +103,15 @@ The `<step>` is one of: `reading the file`, `keeping the original`, `making a wo
 ## Cues
 
 The tool stores up to eight cues in each file. Pads 1 to 4, the ones the SB2 has, hold the
-four most useful in time order: normally the start, the first chorus, the first break and
-the way out. Pads 5 to 8 hold the rest, also in time order. Each is named and colored for
-what the section is (Verse, Chorus, Break, Inst, Solo, Outro; a repeat is numbered, as in
-Chorus 2). A track that opens without a beat gets its start cue at the top and a "Beat in"
+four most useful in time order: normally the start, the first drop, the first breakdown
+and the way out. Pads 5 to 8 hold the rest, also in time order. A repeat is numbered, as in
+Drop 2. A track that opens without a beat gets its start cue at the top and a "Beat in"
 cue on the first bar.
+
+A **Breakdown** is a section where the kick and bass are stripped out, and a **Drop** is
+where they come back; both are measured from the audio. Every other section keeps the
+section model's word (Verse, Chorus, Bridge, Inst, Solo, Outro), so a song with no
+breakdown in it reads as a song.
 
 Every section change is checked by two other listeners that know nothing of the section
 model: the plain signal, and the mood model. Where neither hears a change, the cue's name

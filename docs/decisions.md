@@ -323,12 +323,44 @@ Made with Jason in Claude Code, after the first build.
   size and 3 seconds to make. Kept in `previews` beside the database, the 40 most
   recently used. A browser that cannot play Ogg gets the mp3 itself. *If wrong:* delete the
   folder; it is remade on demand.
+- **R82.** Sections are called Breakdown and Drop where the audio says so. Jason: "We
+  should be calling these things the break down and the drop where appropriate", and he
+  asked whether music and DJ theory had been researched. It had not: the names were the
+  section model's, and that model was trained on pop songs (the Harmonix set: intro,
+  verse, chorus, bridge, inst, outro), which does not describe a dance track. What the
+  reading turned up, and what was done with it:
+  - A dance track is built intro, (breakdown), build-up, drop, breakdown, build-up, drop,
+    outro, in blocks of 8, 16 or 32 bars. A breakdown strips the track back, most often
+    by taking the kick and bass out; the drop is where the full track comes back. The drop
+    does the job a chorus does in a song, but the two are not the same thing.
+  - rekordbox does the same split itself: its phrase analysis uses song words (verse,
+    chorus, bridge) for tracks it rates as mid energy and energy words (up, down) for
+    high-energy ones. So "the right words depend on the track" is an established answer.
+  - DJ guides agree on what cues are for: the first beat, the mix-in, the drop, the
+    breakdown and the mix-out (the start of the outro).
+  So: `Analysis.bar_levels` keeps each bar's level and its 30 to 150 Hz level. A section
+  whose median bass is 8 dB or more under the track's full level (the 85th percentile of
+  its bars) is thin; within 4 dB is full. Thin is a Breakdown, or the Outro when nothing
+  full follows it. A full section straight after a thin one is a Drop, and the drop runs
+  on through full sections the model calls chorus, inst or the label the drop started
+  with. The model's intro and outro keep their names. Everything else keeps the model's
+  word, so a song with no stripped section reads Verse, Chorus, Bridge as before. Measured
+  on 129 of his tracks, sections sit in two clear heaps (within about 1 dB of full, or 10
+  to 25 dB under), which is why two fixed thresholds work. Drops and breakdowns come first
+  for pads 1 to 4. *If wrong:* a quiet verse with no bass in a song is called a Breakdown
+  and the chorus after it a Drop (for a remix that is usually right; for a ballad it is
+  not). *Limits:* a build-up is not told apart from the breakdown it ends; a breakdown
+  that keeps the kick (a "percussion break") is not seen; the thresholds were set from
+  the numbers, not checked against Jason's ear; a track with almost no bass band gets no
+  Drop or Breakdown at all. `rewrite-cues --repick` measures bar levels for tracks
+  analysed before they were kept.
 
 Not done yet, agreed or proposed in the same session:
 
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file
   from the review page, which the "never overwrite a cue" rule does not allow today; ask
   Jason before building it.
+- A "Build" cue for the last bars before a drop.
 - A second beat tracker to cross-check the tempo and beat grid (offered, not answered).
 
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).

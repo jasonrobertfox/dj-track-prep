@@ -73,6 +73,35 @@ def energy_score(samples: np.ndarray, sr: int, bpm: float | None = None,
     return int(round(min(10.0, max(1.0, 2 + 7 * (total - _SUM_LOW) / (_SUM_HIGH - _SUM_LOW)))))
 
 
+BASS_HZ = (30.0, 150.0)  # where the kick and the bassline sit
+_FLOOR = 1e-12  # keeps the dB of a silent bar finite
+
+
+def bar_levels(samples: np.ndarray, sr: int, downbeats: list[float]) -> list[tuple[float, float, float]]:
+    """(bar start seconds, level dB, bass dB) for every bar.
+
+    A bar runs from its downbeat to the next one; the last runs to the end of the track.
+    Level is the mean power of the whole signal, bass the mean power of the 30 to 150 Hz
+    band. Only differences between bars of one track mean anything.
+    """
+    from scipy.signal import butter, sosfilt  # here: scipy is slow to import
+
+    starts = sorted(downbeats)
+    if not starts or samples.size == 0:
+        return []
+    bass = sosfilt(butter(4, BASS_HZ, btype="bandpass", fs=sr, output="sos"), samples)
+    levels = []
+    for i, start in enumerate(starts):
+        lo = int(round(start * sr))
+        hi = int(round(starts[i + 1] * sr)) if i + 1 < len(starts) else samples.size
+        if lo >= samples.size or hi <= lo:
+            continue
+        levels.append((float(start),
+                       float(10 * np.log10(np.mean(np.square(samples[lo:hi], dtype=np.float64)) + _FLOOR)),
+                       float(10 * np.log10(np.mean(np.square(bass[lo:hi])) + _FLOOR))))
+    return levels
+
+
 def energy_curve(
     samples: np.ndarray, sr: int, downbeats: list[float], bars_per_block: int = 8
 ) -> list[tuple[float, float]]:

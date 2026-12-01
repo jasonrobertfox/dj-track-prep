@@ -653,7 +653,9 @@ def test_cue_page_carries_the_cues_bars_and_sections(client, track, store):
     analysis = store.get_track(track["id"])["analysis"]
     assert data["bars"] == [round(d, 3) for d in analysis.downbeats]
     assert len(data["beats"]) == len(analysis.beats)
-    assert len(data["sections"]) == len(analysis.sections)
+    from trackprep.cues import groups
+    assert [(s["start"], s["kind"]) for s in data["sections"]] == [
+        (round(start, 3), name) for start, name, _ in groups(analysis)]
     assert data["preview"] == f"/preview/{track['id']}"
 
 

@@ -31,6 +31,10 @@ class Analysis:
     # How well the key fits, 0 to 1 (the correlation with the key's profile); None when
     # there is no key, the owner gave it, or the track was analysed before this was kept.
     key_confidence: float | None = None
+    # (bar start seconds, level dB, bass dB) for every bar: how loud the bar is, and how
+    # loud its kick and bass are (30 to 150 Hz). What tells a breakdown from a drop. None
+    # for a track analysed before this was kept.
+    bar_levels: list[tuple[float, float, float]] | None = None
 
 
 @dataclass(frozen=True)

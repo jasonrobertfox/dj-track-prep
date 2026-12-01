@@ -41,10 +41,14 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
-- Cues are named for the section (Verse, Chorus 2, Outro), up to eight: the best four on
-  pads 1 to 4 in time order (Jason's controller is a 4-pad DDJ-SB2), the rest on 5 to 8.
+- Cues, up to eight: the best four on pads 1 to 4 in time order (Jason's controller is a
+  4-pad DDJ-SB2), the rest on 5 to 8. A section with the kick and bass out is a Breakdown
+  and the return is a Drop, measured from the audio (`Analysis.bar_levels`, R82); other
+  sections keep the section model's pop-song words (Verse, Chorus). Use DJ terms with
+  Jason, and read up before naming or designing anything musical: R82 exists because that
+  was skipped.
   `agreement.py` checks each section change with two other listeners (the plain signal and
-  CLAP); a cue neither hears ends in "?" and the track is flagged. See R75-R79. On the
+  CLAP); a cue neither hears ends in "?" and the track is flagged. See R75-R82. On the
   laptop, Google Drive showed the library as read only in Serato (likely streamed files,
   not confirmed).
 - **Almost nothing has run on real hardware.** Jason loaded the first batch in Serato on

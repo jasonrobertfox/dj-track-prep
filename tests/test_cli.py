@@ -93,6 +93,26 @@ def test_rewrite_cues_repick_flags_the_unsure_cues_and_clears_the_flag_later(
     assert not any(f.startswith(UNSURE_CUES_START) for f in store.get_track(track_id)["flags"])
 
 
+def test_rewrite_cues_repick_measures_bar_levels_for_a_track_that_has_none(
+        settings, processed_track, store, monkeypatch):
+    import json
+    track_id, path = processed_track
+    before = store.get_track(track_id)["analysis"]
+    assert before.bar_levels and len(before.bar_levels) == len(before.downbeats)
+    with store._db:  # as a track analysed before bar levels were kept
+        data = json.loads(store._db.execute(
+            "SELECT analysis FROM tracks WHERE id = ?", (track_id,)).fetchone()["analysis"])
+        del data["bar_levels"]
+        store._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?",
+                          (json.dumps(data), track_id))
+    assert store.get_track(track_id)["analysis"].bar_levels is None
+    monkeypatch.setattr(cli, "_mood_parts", lambda store: (object(), None))
+
+    assert cli.main(["rewrite-cues", str(path), "--repick", "--replace", "--yes"]) == 0
+    after = store.get_track(track_id)["analysis"].bar_levels
+    assert after is not None and len(after) == len(before.downbeats)
+
+
 def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed_track, capsys):
     track_id, path = processed_track
     cues = read_cues(path)
