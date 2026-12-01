@@ -55,6 +55,9 @@ class Cue:
     name: str
     color: str  # "#RRGGBB"
     edited: bool = False  # the owner placed it by hand: choosing cues again leaves it alone
+    # For a cue placed by hand: where the tool's own pick was when he moved it. That pick
+    # is the one this cue stands in for, however far he moved it (R105).
+    origin: float | None = None
 
 
 @dataclass(frozen=True)

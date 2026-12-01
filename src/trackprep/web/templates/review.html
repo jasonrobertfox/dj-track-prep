@@ -565,16 +565,46 @@ function wireDeck(d) {
     } else if (b.classList.contains("cancel")) {
       d.pending = null;
     } else if (b.classList.contains("save") && d.pending !== null) {
-      const id = d.id, src = d.src;
-      change(id, "/tracks/" + id + "/cues/" + d.sel, {seconds: d.pending}).then(() => {
-        if (deck === d && !d.box.isConnected) { deck = null; openDeck(id, src); }  // the row was replaced
-      });
+      saveCue(d);
       return;
     }
     showDeck();
   });
 }
 setInterval(() => { if (deck && deck.box.isConnected) showDeck(); }, 60);
+
+// Save a moved cue. The page says which cue it was showing on that pad (its name and where
+// it was), so the server can refuse if that cue has changed since this row was drawn, and
+// never moves a different one. Saved or refused, the row is drawn again from what is true
+// now, and a move that was refused is dropped, not tried again on whatever is there.
+async function saveCue(d) {
+  const id = d.id, src = d.src;
+  const rowNow = () => document.getElementById("track-" + id);
+  rowNow().classList.add("busy");
+  let note = "";
+  try {
+    const r = await fetch("/tracks/" + id + "/cues/" + d.sel, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({seconds: d.pending, was: d.from, name: d.name})});
+    let html = null;
+    if (r.ok) html = await r.text();
+    else {
+      note = await problem(r);
+      const fresh = await fetch("/tracks/" + id + "/row");
+      if (fresh.ok) html = await fresh.text();
+    }
+    if (html) {
+      const t = document.createElement("template");
+      t.innerHTML = html.trim();
+      if (deck === d) deck = null;  // its box goes with the old row
+      swapRow(rowNow(), t.content.firstElementChild);
+      showPlaying();
+      openDeck(id, src);
+    }
+  } catch (e) { note = NO_SERVER; }
+  const row = rowNow();
+  if (row) { row.classList.remove("busy"); if (note) row.querySelector(".msg").textContent = note; }
+}
 
 // Beat click: a short blip on every beat the tool found, higher on bar lines, placed on the
 // same clock that plays the track, so it lands on the beat's own sample.
@@ -813,22 +843,30 @@ async function working() {
 // When the cue worker has updated a track, fetch its row again so the list shows the new
 // cues without a reload. A track being played or edited here is left until it is not.
 let seenUpdate = null;
+const owed = new Set();  // rows updated while they were open on the deck or busy: redrawn later
 async function refreshUpdated(cues) {
   if (!cues) return;
   const fresh = cues.updated.filter(u => seenUpdate !== null && u[0] > seenUpdate);
   if (cues.updated.length) seenUpdate = Math.max(seenUpdate || 0, ...cues.updated.map(u => u[0]));
   else if (seenUpdate === null) seenUpdate = 0;
-  for (const [, id] of fresh) {
+  for (const [, id] of fresh) owed.add(String(id));
+  for (const id of [...owed]) {
     const row = document.getElementById("track-" + id);
-    if (!row || row.classList.contains("busy") || (deck && deck.id === String(id))) continue;
+    if (!row) { owed.delete(id); continue; }
+    // A track on the deck with a move pending is left alone: Save checks it on the server.
+    if (row.classList.contains("busy") || (deck && deck.id === id && deck.pending !== null)) continue;
+    owed.delete(id);
     try {
       const r = await fetch("/tracks/" + id + "/row");
-      if (!r.ok) continue;
+      if (!r.ok) { owed.add(id); continue; }
       const t = document.createElement("template");
       t.innerHTML = (await r.text()).trim();
+      const reopen = deck && deck.id === id ? deck.src : null;
+      if (reopen) deck = null;
       swapRow(row, t.content.firstElementChild);
       showPlaying();
-    } catch (e) {}
+      if (reopen) openDeck(id, reopen);
+    } catch (e) { owed.add(id); }
   }
 }
 working();

@@ -25,7 +25,7 @@ from mutagen import MutagenError
 from trackprep.artwork import embedded_pictures, generate_cover
 from trackprep import serato
 from trackprep.camelot import from_camelot, to_camelot
-from trackprep.cues import UNSURE
+from trackprep.cues import UNSURE, marks
 from trackprep.flags import (
     FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
     UNSURE_CUES_START, WEAK_KEY_START,
@@ -58,6 +58,8 @@ KEY_UNKNOWN = "That is not a key. Use a Camelot code like 8A, or a key like Am o
 REMOVED = "Removed from the set on the review page"
 NO_SUCH_CUE = "This track has no cue on that pad."
 CUE_OUTSIDE = "A cue has to sit inside the track."
+CUE_NOT_AS_SHOWN = ("This track's cues were updated after the page drew them, so nothing was "
+                    "moved. The cues shown now are the current ones.")
 CUES_CHANGED_ELSEWHERE = ("The cues in this file were changed in other software since trackprep "
                           "wrote them, so it has left them alone.")
 NAME_FLAGS = (FLAG_NO_NAME, FLAG_NAME_GUESSED)
@@ -229,13 +231,16 @@ class Corrections:
             self.store.set_flags(track_id, [f for f in track["flags"]
                                             if f != FLAG_NO_KEY and not f.startswith(WEAK_KEY_START)])
 
-    def move_cue(self, track_id: int, pad: int, seconds: float) -> None:
+    def move_cue(self, track_id: int, pad: int, seconds: float, was: float, name: str) -> None:
         """The owner's own placing of one cue: it moves to `seconds`, in the file and in the
         store, and is marked as placed by hand so choosing cues again never moves it back.
 
         This is the one way the tool changes a cue that exists, and only on the owner's say
-        (R93). It refuses when the cues in the file are no longer the ones the tool wrote:
-        then they were changed in the DJ software, and those edits win.
+        (R93). `was` and `name` say which cue the page was showing on that pad: if the cue
+        there now is a different one (the background worker re-picked the track, or another
+        browser moved it), nothing is written, because the move was not meant for that cue
+        (R105). It also refuses when the cues in the file are no longer the ones the tool
+        wrote: then they were changed in the DJ software, and those edits win.
         """
         with self._lock:
             track, _, _ = self._load(track_id)
@@ -243,16 +248,23 @@ class Corrections:
             if not path.is_file():
                 raise Gone(FILE_GONE)
             saved = self.store.get_cues(track_id)
-            if not any(c.pad == pad for c in saved):
+            shown = next((c for c in saved if c.pad == pad), None)
+            if shown is None:
                 raise NotFound(NO_SUCH_CUE)
+            if (shown.name.removesuffix(UNSURE) != name.removesuffix(UNSURE)
+                    or not math.isfinite(was) or abs(shown.seconds - was) > SAME_CUE_SECONDS):
+                raise Conflict(CUE_NOT_AS_SHOWN)
             if not (math.isfinite(seconds) and 0 <= seconds < track["analysis"].duration):
                 raise Invalid(CUE_OUTSIDE)
             try:
-                if _marks(serato.read_cues(path)) != _marks(saved):
+                if marks(serato.read_cues(path)) != marks(saved):
                     raise Conflict(CUES_CHANGED_ELSEWHERE)
+                # The first move notes where the tool's pick was: that pick is the one this
+                # cue stands in for from now on.
                 moved = [replace(c, seconds=round(seconds, 3), edited=True,
-                                 name=c.name.removesuffix(UNSURE)) if c.pad == pad else c
-                         for c in saved]
+                                 name=c.name.removesuffix(UNSURE),
+                                 origin=c.origin if c.origin is not None else c.seconds)
+                         if c.pad == pad else c for c in saved]
                 serato.write_cues(path, moved, replace=True)
             except CorrectionError:
                 raise
@@ -395,9 +407,8 @@ class Corrections:
         return hashlib.sha256(pictures[0]).hexdigest() == expected
 
 
-def _marks(cues) -> list[tuple[int, float, str]]:
-    """What identifies a set of cues, whoever wrote them: pad, time to the hundredth, name."""
-    return sorted((c.pad, round(c.seconds, 2), c.name) for c in cues)
+# The page shows a cue's time to the thousandth: a cue is "the one shown" within this.
+SAME_CUE_SECONDS = 0.005
 
 
 class Refitter:

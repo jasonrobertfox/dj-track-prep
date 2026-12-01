@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS cues (
     seconds REAL NOT NULL,
     name TEXT NOT NULL,
     color TEXT NOT NULL,
-    edited INTEGER NOT NULL DEFAULT 0
+    edited INTEGER NOT NULL DEFAULT 0,
+    origin REAL
 );
 CREATE TABLE IF NOT EXISTS embeddings (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -150,6 +151,8 @@ class Store:
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(cues)")}
             if "edited" not in columns:  # a database made before cues could be moved by hand
                 self._db.execute("ALTER TABLE cues ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
+            if "origin" not in columns:  # made before a moved cue remembered where it came from
+                self._db.execute("ALTER TABLE cues ADD COLUMN origin REAL")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(playlist_items)")}
             if "thumbnail" not in columns:  # a database made before covers came from the playlist
                 self._db.execute("ALTER TABLE playlist_items ADD COLUMN thumbnail TEXT")
@@ -404,16 +407,17 @@ class Store:
         with self._db:
             self._db.execute("DELETE FROM cues WHERE track_id = ?", (track_id,))
             self._db.executemany(
-                "INSERT INTO cues (track_id, pad, seconds, name, color, edited)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                [(track_id, c.pad, c.seconds, c.name, c.color, int(c.edited)) for c in cues])
+                "INSERT INTO cues (track_id, pad, seconds, name, color, edited, origin)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(track_id, c.pad, c.seconds, c.name, c.color, int(c.edited), c.origin)
+                 for c in cues])
 
     @_locked
     def get_cues(self, track_id: int) -> list[Cue]:
         rows = self._db.execute(
-            "SELECT pad, seconds, name, color, edited FROM cues WHERE track_id = ? ORDER BY pad",
-            (track_id,))
-        return [Cue(r["pad"], r["seconds"], r["name"], r["color"], bool(r["edited"]))
+            "SELECT pad, seconds, name, color, edited, origin FROM cues"
+            " WHERE track_id = ? ORDER BY pad", (track_id,))
+        return [Cue(r["pad"], r["seconds"], r["name"], r["color"], bool(r["edited"]), r["origin"])
                 for r in rows]
 
     # -- embeddings ----------------------------------------------------------

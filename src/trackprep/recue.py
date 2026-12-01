@@ -21,7 +21,7 @@ from collections import deque
 from trackprep import serato
 from trackprep.agreement import checked_cues, unsure_names
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import MODEL_VERSION, with_edited
+from trackprep.cues import MODEL_VERSION, marks, with_edited
 from trackprep.energy import bar_bands, bar_levels
 from trackprep.flags import FLAG_UNSURE_CUES, UNSURE_CUES_START
 from trackprep.store import Store
@@ -31,10 +31,6 @@ log = logging.getLogger(__name__)
 PAUSE_SECONDS = 1.0  # between tracks, so the page and the pipeline always get a turn
 IDLE_SECONDS = 15.0  # how often to look for work when there is none
 RECENT = 40  # how many just-updated tracks the page can ask about
-
-
-def _marks(cues) -> list[tuple[int, float, str]]:
-    return sorted((c.pad, round(c.seconds, 2), c.name) for c in cues)
 
 
 class Recuer:
@@ -92,9 +88,9 @@ class Recuer:
             with self.lock:
                 saved = self.store.get_cues(track_id)  # read again: he may have moved one
                 cues = with_edited(saved, picks, gap)
-                if _marks(serato.read_cues(path)) != _marks(saved):
+                if marks(serato.read_cues(path)) != marks(saved):
                     log.info("%s: its cues were changed in other software; left alone", path.name)
-                elif _marks(cues) != _marks(saved):
+                elif marks(cues) != marks(saved):
                     serato.write_cues(path, cues, replace=True)
                     self.store.save_cues(track_id, cues)
                     flags = [f for f in self.store.get_track(track_id)["flags"]
@@ -103,6 +99,8 @@ class Recuer:
                     if unsure:
                         flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
                     self.store.set_flags(track_id, flags)
+                elif cues != saved:  # nothing in the file changes: only what the store notes
+                    self.store.save_cues(track_id, cues)
                 self.store.set_cue_version(track_id, MODEL_VERSION)
             self._sequence += 1
             self._updated.append((self._sequence, track_id))

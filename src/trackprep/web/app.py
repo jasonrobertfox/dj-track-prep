@@ -78,7 +78,9 @@ class NewKey(BaseModel):
 
 
 class CuePlace(BaseModel):
-    seconds: float
+    seconds: float  # where the cue is to go
+    was: float  # where the page showed it
+    name: str  # what the page called it
 
 
 class PairAnswer(BaseModel):
@@ -230,7 +232,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
 
     @app.post("/tracks/{track_id}/cues/{pad}", response_class=HTMLResponse)
     def move_cue(track_id: int, pad: int, place: CuePlace) -> str:
-        fixes.move_cue(track_id, pad, place.seconds)
+        fixes.move_cue(track_id, pad, place.seconds, place.was, place.name)
         return _row_html(store, track_id)
 
     @app.delete("/tracks/{track_id}")

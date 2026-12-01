@@ -606,6 +606,37 @@ Made with Jason in Claude Code, after the first build.
   Removed from the set through the page, then its Set Bucket file, the note beside it and
   its Originals copy were sent to the Windows Recycle Bin (not erased), and its preview
   and stems were cleared. 129 tracks.
+- **R105.** A hand-placed cue stands in for exactly one pick, and a Save names the cue it
+  means. An audit was run after Jason asked "so little adjustments I've saved won't get
+  overwritten moving forward?": three reviewers each looked for ways a hand-placed cue
+  could be lost (every writer, every way of using the page, timing and crashes), and a
+  skeptic tried to refute each finding with a throwaway test. Seven survived. No path
+  changed or lost his own cue, but two would have damaged what sits around it:
+  1. (high) `with_edited` dropped EVERY pick within four bars of a hand-placed cue, not
+     just the one he moved, and dealt the rest onto the free pads in order. At the next
+     model update, cues near his would have vanished (Start among them on one track) and
+     the pads renumbered. A cue moved more than four bars would also have got a twin at
+     its old spot. Nothing had been damaged: every track was still on the model that chose
+     its cues. Now each hand cue remembers its `origin`, the time of the tool's pick when
+     he moved it, and at a re-pick it stands in for the pick nearest that origin (within
+     four bars). It keeps his time, and takes the pad, name and color the model now gives
+     that pick, so pads keep their layout and no name appears twice when the model
+     renumbers. Every other pick keeps its own pad; none is dropped for being near his.
+     With unchanged picks the track comes back exactly as saved and the worker writes
+     nothing. The 22 cues he had already moved (15 tracks) were given their origins from
+     the same-pad pick on 2026-12-01, all 22 matching by name, before any model change.
+  2. (medium) The page moved a cue by pad number alone. A row drawn before the worker
+     re-picked the track could move, and pin as his, whatever cue was on that pad by then.
+     Save now sends the name and time of the cue the page was showing; the server checks
+     them under the lock and refuses with nothing written if the cue there is a different
+     one; the page then redraws the row from what is true and drops the move. A row the
+     worker updated while it was on the deck or busy is redrawn as soon as it can be.
+  *Not fixed, all low, need an unusual sequence:* a kill between writing the file and
+  saving the store leaves the tool treating its own cues as changed elsewhere; a second
+  trackprep command rewriting a file's tags in the same instant as a Save can put the old
+  cue back; `rewrite-cues` beside a running page plans and writes minutes apart (do not
+  run it beside the page; R97 already says the worker replaces it); a track removed and
+  dropped in again starts fresh; a color changed in the DJ software is not noticed.
 
 Not done yet, agreed or proposed in the same session:
 

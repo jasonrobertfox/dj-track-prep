@@ -402,21 +402,93 @@ def _snap(spot: float, a: Analysis) -> float:
     return min(grid, key=lambda b: abs(b - spot))
 
 
-def with_edited(old: list[Cue], new: list[Cue], min_gap: float) -> list[Cue]:
-    """`new` picks, but keeping every cue in `old` that the owner placed by hand.
+def marks(cues: list[Cue]) -> list[tuple[int, float, str]]:
+    """What identifies the hot cues in a set, whoever wrote them: pad, time to the hundredth
+    and name, in order. This is what is compared between a file and the store."""
+    return sorted((c.pad, round(c.seconds, 2), c.name) for c in cues if c.pad >= 1)
 
-    A hand-placed cue keeps its pad, time and name. The new picks take the pads left over,
-    in their own pad order, and a new pick within `min_gap` seconds of a hand-placed cue is
-    dropped. With nothing hand-placed in `old`, `new` is returned as it is.
+
+def with_edited(old: list[Cue], new: list[Cue], tolerance: float) -> list[Cue]:
+    """The `new` picks, with each cue in `old` that the owner placed by hand standing in
+    for the ONE pick it was moved from (R105).
+
+    His cue keeps the time he gave it and stays marked as his. It takes the pad, name and
+    color the model now gives that pick, so the pads keep their layout and no two cues
+    share a name however the model renumbers. Every other pick keeps exactly the pad the
+    model gave it, and none is dropped for being near his cue. So when the model picks the
+    same cues as before, the track comes back exactly as it was saved.
+
+    Which pick is "the one it was moved from": the pick nearest the cue's `origin` (the
+    pick's own time when he moved it), within `tolerance` seconds (four bars: the model can
+    shift a pick a bar or two between versions). A cue moved before origins were kept is
+    matched by name, then by nearness to where it is now. Start always stands in for Start.
+
+    A cue of his that matches no pick is still kept, on its own pad; a pick whose pad it
+    holds moves to a free pad, or is left out when there is none.
     """
-    mine = [c for c in old if c.edited]
+    mine = sorted((c for c in old if c.edited), key=lambda c: c.pad)
     if not mine:
         return new
-    free = [pad for pad in range(1, MAX_CUES + 1) if pad not in {c.pad for c in mine}]
-    rest = [c for c in sorted(new, key=lambda c: c.pad)
-            if all(abs(c.seconds - m.seconds) >= min_gap for m in mine)]
-    placed = [Cue(pad, c.seconds, c.name, c.color) for pad, c in zip(free, rest)]
-    return sorted(mine + placed, key=lambda c: c.pad)
+    picks = sorted(new, key=lambda c: c.pad)
+    used: set[int] = set()
+    twins: list[int | None] = []
+    for cue in mine:
+        i = _twin(cue, picks, used, tolerance)
+        if i is not None:
+            used.add(i)
+        twins.append(i)
+
+    result: list[Cue] = []
+    held: set[int] = set()
+    for cue, i in zip(mine, twins):
+        if i is None:
+            continue
+        pick = picks[i]
+        result.append(Cue(pick.pad, cue.seconds, pick.name.removesuffix(UNSURE), pick.color,
+                          True, pick.seconds))
+        held.add(pick.pad)
+    for cue, i in zip(mine, twins):  # his cues that stand in for nothing the model picks now
+        if i is not None:
+            continue
+        pad = cue.pad if cue.pad not in held else next(
+            (p for p in range(1, MAX_CUES + 1) if p not in held), None)
+        if pad is None:
+            continue  # more than eight of his own on one track cannot happen through the page
+        result.append(Cue(pad, cue.seconds, cue.name, cue.color, True, cue.origin))
+        held.add(pad)
+    rest = [pick for i, pick in enumerate(picks) if i not in used]
+    for pick in rest:
+        if pick.pad not in held:
+            result.append(pick)
+            held.add(pick.pad)
+    for pick in rest:  # a pick whose pad one of his loose cues holds: another pad, if any
+        if any(c is pick for c in result):
+            continue
+        pad = next((p for p in range(1, MAX_CUES + 1) if p not in held), None)
+        if pad is not None:
+            result.append(Cue(pad, pick.seconds, pick.name, pick.color))
+            held.add(pad)
+    return sorted(result, key=lambda c: c.pad)
+
+
+def _twin(cue: Cue, picks: list[Cue], used: set[int], tolerance: float) -> int | None:
+    """The index in `picks` of the pick the hand-placed `cue` stands in for, or None."""
+    free = [i for i in range(len(picks)) if i not in used]
+    is_start = lambda c: c.name.removesuffix(UNSURE) == START  # noqa: E731
+    if is_start(cue):
+        return next((i for i in free if is_start(picks[i])), None)
+    free = [i for i in free if not is_start(picks[i])]
+    near = tolerance + 1e-6  # so a pick exactly four bars off is not lost to rounding
+    if cue.origin is not None:
+        best = min(free, key=lambda i: abs(picks[i].seconds - cue.origin), default=None)
+        return best if best is not None and abs(picks[best].seconds - cue.origin) <= near else None
+    # Moved before origins were kept: the pick of the same name, else the nearest pick.
+    name = cue.name.removesuffix(UNSURE)
+    named = [i for i in free if picks[i].name.removesuffix(UNSURE) == name]
+    best = min(named or free, key=lambda i: abs(picks[i].seconds - cue.seconds), default=None)
+    if best is None or (not named and abs(picks[best].seconds - cue.seconds) > near):
+        return None
+    return best
 
 
 def _to_cues(kept: list[tuple[float, str, str]]) -> list[Cue]:

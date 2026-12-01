@@ -19,6 +19,25 @@ def marks(cues):
     return [(c.pad, round(c.seconds, 2), c.name) for c in cues]
 
 
+def test_a_track_with_a_moved_cue_is_not_rewritten_when_the_picks_are_the_same(store, processed_track,
+                                                                             monkeypatch):
+    """The no-op the audit asked for: same model, same picks, a hand-placed cue on the
+    track. The worker must leave the file untouched and the store as it is."""
+    import os
+    track_id, path = processed_track
+    picks = store.get_cues(track_id)
+    his = Cue(2, picks[1].seconds + 3.0, picks[1].name, picks[1].color, True, picks[1].seconds)
+    saved = [his if c.pad == 2 else c for c in picks]
+    serato.write_cues(path, saved, replace=True)
+    store.save_cues(track_id, saved)
+    store.set_cue_version(track_id, 0)
+    monkeypatch.setattr(recue, "checked_cues", lambda path, analysis, embedder: list(picks))
+    stamp = os.stat(path).st_mtime_ns
+    assert Recuer(store, threading.Lock(), embedder=object()).step() is True
+    assert os.stat(path).st_mtime_ns == stamp and store.get_cues(track_id) == saved
+    assert store.get_track(track_id)["cue_version"] == MODEL_VERSION
+
+
 @pytest.fixture
 def worker(store, processed_track, monkeypatch):
     """A worker over one processed track whose cues are from an older model."""
@@ -51,12 +70,14 @@ def test_one_step_brings_one_track_up_to_date(worker, store, processed_track):
 def test_a_cue_placed_by_hand_stays_put(worker, store, processed_track):
     track_id, path = processed_track
     cues = store.get_cues(track_id)
-    mine = Cue(2, 70.0, cues[1].name, cues[1].color, edited=True)
+    mine = Cue(2, 70.0, cues[1].name, cues[1].color, edited=True, origin=64.0)  # NEW's Drop
     cues[1] = mine
     serato.write_cues(path, cues, replace=True)
     store.save_cues(track_id, cues)
     worker.step()
-    assert next(c for c in store.get_cues(track_id) if c.pad == 2) == mine
+    his = next(c for c in store.get_cues(track_id) if c.edited)
+    assert (his.seconds, his.name, his.pad) == (70.0, "Drop", 2)  # where he put it, as the model names it
+    assert [c.name for c in store.get_cues(track_id)].count("Drop") == 1
     assert marks(serato.read_cues(path)) == marks(store.get_cues(track_id))
 
 
