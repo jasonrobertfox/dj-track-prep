@@ -113,6 +113,11 @@ Every section change is checked by two other listeners that know nothing of the 
 model: the plain signal, and the mood model. Where neither hears a change, the cue's name
 ends in "?" (as in `Verse 2?`), it is chosen after the others, and the track is flagged on
 the review page. Treat a "?" cue as a guess and check it by ear.
+
+To check them, tap **Cues** on a track's row. The cue page plays a small preview of the
+track, lists each cue with a "Lead-in" button (from 2 bars before it), shows whether each
+cue sits on a phrase line, and draws the track as phrases you can tap to play from. "Beat
+click" plays a blip on every beat the tool found. The page changes nothing.
 A file that already has cues keeps them: the tool never overwrites cues you set.
 
 **Moving to an 8-pad controller later.** Pads 5 to 8 should already be in the files. If

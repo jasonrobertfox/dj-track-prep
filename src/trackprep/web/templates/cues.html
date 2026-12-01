@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cues: {{ data.name }}</title>
+<style>
+  :root { color-scheme: dark; --bg: #121212; --card: #1e1e1e; --line: #3a3a3a; --text: #eee;
+          --muted: #9a9a9a; --on: #3dbe7a; --accent: #4a90a4; --warn: #f0a35e; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 900px; padding: 12px 12px 140px; background: var(--bg);
+         color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); }
+  h1 { font-size: 1.3em; margin: 8px 0 2px; }
+  h2 { font-size: 1.05em; margin: 22px 0 8px; }
+  .facts, .hint { color: var(--muted); margin: 0 0 10px; }
+  button, select { font: inherit; min-height: 40px; padding: 0 12px; border-radius: 20px;
+           border: 1px solid var(--line); background: #2a2a2a; color: var(--text); cursor: pointer;
+           touch-action: manipulation; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 0; }
+  .controls label { color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  #summary { margin: 6px 0 10px; }
+  #summary.good { color: var(--on); } #summary.check { color: var(--warn); }
+
+  #cues { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #cues li { background: var(--card); border-radius: 8px; padding: 8px 10px; display: grid;
+             grid-template-columns: 34px 1fr auto; gap: 4px 10px; align-items: center;
+             border-left: 5px solid var(--c); }
+  #cues li.now { outline: 2px solid var(--on); }
+  .pad { font-weight: 700; font-size: 1.1em; text-align: center; }
+  .what b { margin-right: 8px; } .what span { color: var(--muted); }
+  .where { grid-column: 2; font-size: .9em; }
+  .where.ok { color: var(--on); } .where.off { color: var(--warn); }
+  .plays { grid-row: 1 / span 2; grid-column: 3; display: flex; gap: 6px; flex-wrap: wrap;
+           justify-content: flex-end; }
+  .plays button { min-height: 36px; font-size: .9em; }
+
+  #strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+  .phrase { background: var(--card); border-radius: 8px; padding: 6px 8px 8px; cursor: pointer;
+            border-top: 4px solid var(--c, var(--line)); }
+  .phrase.now { background: #26332b; }
+  .phrase .top { display: flex; justify-content: space-between; font-size: .85em; color: var(--muted); }
+  .phrase .sec { font-size: .9em; min-height: 1.3em; }
+  .bars { display: flex; gap: 2px; margin-top: 4px; }
+  .bar { flex: 1; height: 26px; border-radius: 3px; background: #2c2c2c; font-size: .75em;
+         display: flex; align-items: center; justify-content: center; position: relative; }
+  .bar.cue { background: var(--c); color: #000; font-weight: 700; }
+  .bar.change::before { content: ""; position: absolute; left: -1px; top: -3px; bottom: -3px;
+                        width: 2px; background: var(--s); }
+  .bar.now { outline: 2px solid var(--on); }
+
+  #player { position: fixed; left: 0; right: 0; bottom: 0; background: #1a1a1a;
+            border-top: 1px solid var(--line); padding: 8px 12px; }
+  #player .in { max-width: 900px; margin: 0 auto; display: flex; gap: 10px; align-items: center; }
+  #audio { flex: 1; min-width: 0; height: 40px; }
+  #state { color: var(--muted); font-size: .9em; max-width: 900px; margin: 0 auto 4px; }
+</style>
+</head>
+<body>
+<p><a href="/">&larr; Back to review</a></p>
+<h1>{{ data.name }}</h1>
+<p class="facts">{% if data.bpm %}{{ data.bpm }} BPM{% else %}no tempo{% endif %}{% if data.camelot %} &middot; {{ data.camelot }}{% endif %} &middot; {{ data.cues | length }} cues</p>
+{% if data.missing %}<p class="hint">{{ FILE_GONE }}</p>{% endif %}
+
+<h2>Cues</h2>
+<p id="summary"></p>
+<ul id="cues"></ul>
+
+<h2>Phrases</h2>
+<p class="hint">Each block is one phrase and each cell one bar. Tap a block or a bar to play from there. A coloured cell with a number is a cue on that pad. A thin line before a cell is where the section model heard a new section.</p>
+<div class="controls">
+  <label>Phrase length
+    <select id="size"><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option></select></label>
+  <label>Phrases start <button type="button" id="earlier" aria-label="One bar earlier">&#9664; bar</button><button type="button" id="later" aria-label="One bar later">bar &#9654;</button></label>
+  <label><input type="checkbox" id="click"> Beat click</label>
+</div>
+<div id="strip"></div>
+
+<div id="player">
+  <div id="state">Making the preview&hellip;</div>
+  <div class="in"><audio id="audio" controls preload="auto"></audio></div>
+</div>
+
+<script>
+const D = {{ data | tojson }};
+const audio = document.getElementById("audio");
+const state = document.getElementById("state");
+const strip = document.getElementById("strip");
+const cueList = document.getElementById("cues");
+const summary = document.getElementById("summary");
+const bars = D.bars, beats = D.beats;
+const LEAD_BARS = 2;
+
+const small = audio.canPlayType('audio/ogg; codecs="vorbis"');
+if (!D.missing) audio.src = small ? D.preview : D.full;
+audio.addEventListener("canplay", () => { state.textContent = small ? "Low-quality preview, same timing as the cues." : "Playing the full file."; }, {once: true});
+audio.addEventListener("error", () => { state.textContent = "The preview could not be loaded."; });
+
+// Black or white, whichever reads better on the colour `hex`.
+function ink(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) > 140 ? "#000" : "#fff";
+}
+const clock = t => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+function nearest(list, t) {  // index of the value in sorted `list` closest to t
+  let lo = 0, hi = list.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (list[mid] <= t) lo = mid; else hi = mid; }
+  return Math.abs(list[hi] - t) < Math.abs(list[lo] - t) ? hi : lo;
+}
+function barAt(t) {  // index of the bar playing at t, or -1 before the first
+  if (!bars.length || t < bars[0] - 0.02) return -1;
+  let lo = 0, hi = bars.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (bars[mid] <= t + 0.02) lo = mid; else hi = mid - 1; }
+  return lo;
+}
+function playFrom(t) { audio.currentTime = Math.max(0, t); audio.play(); }
+
+// Where the section model heard a new kind of section.
+const changes = D.sections.filter((s, i) => i > 0 && s.kind !== D.sections[i - 1].kind);
+function sectionAt(t) {
+  let found = null;
+  for (const s of D.sections) if (s.start <= t + 0.5) found = s;
+  return found;
+}
+
+let size = 8, offset = 0;
+function bestOffset() {  // the phrase start that puts the most cues and section changes on a phrase line
+  let best = 0, bestCount = -1;
+  for (let o = 0; o < size; o++) {
+    let count = 0;
+    for (const p of [...changes.map(s => s.start), ...D.cues.map(c => c.seconds)]) {
+      if (!bars.length || p < bars[0] - 0.05) continue;
+      const i = nearest(bars, p);
+      if (Math.abs(bars[i] - p) < 0.08 && ((i - o) % size + size) % size === 0) count++;
+    }
+    if (count > bestCount) { best = o; bestCount = count; }
+  }
+  return best;
+}
+function place(cue) {  // {text, ok} for where a cue sits against the phrases
+  if (!bars.length) return {text: "no bar lines to check against", ok: null};
+  if (cue.seconds < bars[0] - 0.05) return {text: "before the first bar", ok: null};
+  const i = nearest(bars, cue.seconds);
+  if (Math.abs(bars[i] - cue.seconds) >= 0.08) return {text: "on a beat, not on a bar line", ok: false};
+  const into = ((i - offset) % size + size) % size;
+  if (into === 0) return {text: "on a phrase line", ok: true};
+  return {text: into + (into === 1 ? " bar" : " bars") + " into a phrase", ok: false};
+}
+
+function drawCues() {
+  cueList.textContent = "";
+  let onLine = 0, checked = 0;
+  for (const cue of D.cues) {
+    const where = place(cue);
+    if (where.ok !== null) { checked++; if (where.ok) onLine++; }
+    const li = document.createElement("li");
+    li.style.setProperty("--c", cue.color);
+    li.dataset.seconds = cue.seconds;
+    const pad = document.createElement("div"); pad.className = "pad"; pad.textContent = cue.pad;
+    const what = document.createElement("div"); what.className = "what";
+    const name = document.createElement("b"); name.textContent = cue.name;
+    const at = document.createElement("span"); at.textContent = clock(cue.seconds);
+    what.append(name, at);
+    const pos = document.createElement("div");
+    pos.className = "where" + (where.ok === true ? " ok" : where.ok === false ? " off" : "");
+    pos.textContent = where.text + (cue.unsure ? " · nothing else heard a change here" : "");
+    const plays = document.createElement("div"); plays.className = "plays";
+    const lead = document.createElement("button"); lead.type = "button"; lead.textContent = "Lead-in";
+    lead.title = "Play from " + LEAD_BARS + " bars before the cue";
+    lead.addEventListener("click", () => {
+      const i = barAt(cue.seconds);
+      playFrom(i >= LEAD_BARS ? bars[nearest(bars, cue.seconds) - LEAD_BARS] : cue.seconds - 4);
+    });
+    const from = document.createElement("button"); from.type = "button"; from.textContent = "From cue";
+    from.addEventListener("click", () => playFrom(cue.seconds));
+    plays.append(lead, from);
+    li.append(pad, what, plays, pos);
+    cueList.append(li);
+  }
+  if (!checked) { summary.textContent = ""; summary.className = ""; return; }
+  summary.textContent = onLine + " of " + checked + " cues sit on " + (size === 8 ? "an " : "a ") + size + "-bar phrase line.";
+  summary.className = onLine === checked ? "good" : "check";
+}
+
+function drawStrip() {
+  strip.textContent = "";
+  if (!bars.length) { strip.textContent = "No bar lines were found for this track."; return; }
+  const cueOnBar = new Map(), changeOnBar = new Map();
+  for (const c of D.cues) if (c.seconds >= bars[0] - 0.05) cueOnBar.set(nearest(bars, c.seconds), c);
+  for (const s of changes) if (s.start >= bars[0] - 0.05) changeOnBar.set(nearest(bars, s.start), s);
+  const starts = [];
+  if (offset > 0 || bars[0] > 1) starts.push(-1);  // what comes before the first phrase
+  for (let b = offset; b < bars.length; b += size) starts.push(b);
+  let number = 0;
+  for (const b0 of starts) {
+    const first = Math.max(b0, 0), last = b0 < 0 ? offset : Math.min(b0 + size, bars.length);
+    const t0 = b0 < 0 ? 0 : bars[b0];
+    const block = document.createElement("div"); block.className = "phrase";
+    block.dataset.from = first; block.dataset.to = last; block.dataset.lead = b0 < 0 ? "1" : "";
+    const sec = sectionAt(t0);
+    if (sec) block.style.setProperty("--c", sec.color);
+    const top = document.createElement("div"); top.className = "top";
+    const label = document.createElement("span"); label.textContent = b0 < 0 ? "Lead-in" : "Phrase " + (++number);
+    const time = document.createElement("span"); time.textContent = clock(t0);
+    top.append(label, time);
+    const kind = document.createElement("div"); kind.className = "sec"; kind.textContent = sec ? sec.kind : "";
+    const row = document.createElement("div"); row.className = "bars";
+    for (let b = first; b < last; b++) {
+      const cell = document.createElement("div"); cell.className = "bar"; cell.dataset.bar = b;
+      const cue = cueOnBar.get(b), change = changeOnBar.get(b);
+      if (cue) { cell.classList.add("cue"); cell.style.setProperty("--c", cue.color); cell.style.color = ink(cue.color); cell.textContent = cue.pad; cell.title = cue.name; }
+      if (change && b !== b0) { cell.classList.add("change"); cell.style.setProperty("--s", change.color); cell.title = (cell.title ? cell.title + " · " : "") + change.kind + " starts"; }
+      cell.addEventListener("click", ev => { ev.stopPropagation(); playFrom(bars[b]); });
+      row.append(cell);
+    }
+    block.append(top, kind, row);
+    block.addEventListener("click", () => playFrom(t0));
+    strip.append(block);
+  }
+}
+
+function draw() { drawCues(); drawStrip(); showNow(); }
+function showNow() {
+  const b = barAt(audio.currentTime);
+  for (const el of strip.querySelectorAll(".now")) el.classList.remove("now");
+  for (const block of strip.children) {
+    if (!block.dataset) continue;
+    const inLead = block.dataset.lead && (b < +block.dataset.to);
+    if (inLead || (!block.dataset.lead && b >= +block.dataset.from && b < +block.dataset.to)) {
+      block.classList.add("now");
+      const cell = block.querySelector('.bar[data-bar="' + b + '"]');
+      if (cell) cell.classList.add("now");
+      break;
+    }
+  }
+}
+audio.addEventListener("timeupdate", showNow);
+audio.addEventListener("seeked", showNow);
+
+document.getElementById("size").addEventListener("change", ev => { size = +ev.target.value; offset = bestOffset(); draw(); });
+document.getElementById("earlier").addEventListener("click", () => { offset = (offset - 1 + size) % size; draw(); });
+document.getElementById("later").addEventListener("click", () => { offset = (offset + 1) % size; draw(); });
+document.addEventListener("keydown", ev => {
+  if (ev.code !== "Space" || /^(INPUT|SELECT|BUTTON|AUDIO)$/.test(ev.target.tagName)) return;
+  ev.preventDefault();
+  if (audio.paused) audio.play(); else audio.pause();
+});
+
+// Beat click: a short blip on every beat the tool found, higher on bar lines, to hear whether
+// its beat grid sits on the music. Timing is as good as the browser's audio clock allows.
+const clickBox = document.getElementById("click");
+const barSet = new Set(bars.map(b => b.toFixed(3)));
+let ctx = null, nextBeat = 0;
+clickBox.addEventListener("change", () => {
+  if (clickBox.checked && !ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx) ctx.resume();
+  nextBeat = 0;
+});
+for (const ev of ["play", "seeked"]) audio.addEventListener(ev, () => { nextBeat = 0; });
+function blip(delay, strong) {
+  const osc = ctx.createOscillator(), gain = ctx.createGain(), at = ctx.currentTime + Math.max(0, delay);
+  osc.frequency.value = strong ? 1760 : 1100;
+  gain.gain.setValueAtTime(strong ? 0.5 : 0.3, at);
+  gain.gain.exponentialRampToValueAtTime(0.001, at + 0.04);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(at); osc.stop(at + 0.05);
+}
+function tick() {
+  if (ctx && clickBox.checked && !audio.paused) {
+    const now = audio.currentTime;
+    while (nextBeat < beats.length && beats[nextBeat] < now - 0.01) nextBeat++;
+    while (nextBeat < beats.length && beats[nextBeat] - now < 0.12) {
+      blip(beats[nextBeat] - now, barSet.has(beats[nextBeat].toFixed(3)));
+      nextBeat++;
+    }
+  }
+}
+setInterval(tick, 25);
+
+offset = bestOffset();
+draw();
+</script>
+</body>
+</html>

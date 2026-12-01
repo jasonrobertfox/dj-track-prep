@@ -598,6 +598,73 @@ def test_audio_supports_range_requests(client, track):
     assert r.headers["content-range"] == f"bytes 100-199/{len(data)}"
 
 
+# -- cue page and preview ---------------------------------------------------------------
+
+def test_preview_is_a_small_ogg_with_the_same_length_as_the_track(client, track, settings):
+    import io
+    import soundfile as sf
+    from trackprep.analysis import ANALYSIS_SR, load_audio
+    r = client.get(f"/preview/{track['id']}")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/ogg"
+    assert r.headers["accept-ranges"] == "bytes"
+    samples, sr = sf.read(io.BytesIO(r.content))
+    assert sr == ANALYSIS_SR and len(samples) == len(load_audio(track["path"]))
+    assert len(list((settings.db_path.parent / "previews").glob("*.ogg"))) == 1
+
+
+def test_preview_is_made_once_and_then_reused(client, track, monkeypatch):
+    from trackprep import preview
+    first = client.get(f"/preview/{track['id']}").content
+
+    def boom(path, sr=0):
+        raise AssertionError("decoded the track again")
+    monkeypatch.setattr(preview, "load_audio", boom)
+    assert client.get(f"/preview/{track['id']}").content == first
+
+
+def test_only_the_newest_previews_are_kept(tmp_path, track, monkeypatch):
+    import os
+    from trackprep import preview
+    monkeypatch.setattr(preview, "KEEP", 2)
+    for n, name in enumerate(["a", "b", "c"]):
+        made = preview.preview_for(track["path"], name, tmp_path)
+        os.utime(made, (1000 + n, 1000 + n))
+        preview._trim(tmp_path)
+    assert sorted(p.stem for p in tmp_path.glob("*.ogg")) == ["b", "c"]
+    assert not list(tmp_path.glob(".*"))
+
+
+def test_preview_of_a_missing_file_or_track(client, track):
+    track["path"].unlink()
+    assert client.get(f"/preview/{track['id']}").status_code == 410
+    assert client.get("/preview/999").status_code == 404
+
+
+def test_cue_page_carries_the_cues_bars_and_sections(client, track, store):
+    import json
+    import re
+    from trackprep.models import Cue
+    store.save_cues(track["id"], [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 30.0, "Chorus?", "#CC0000")])
+    r = client.get(f"/tracks/{track['id']}/cues")
+    assert r.status_code == 200 and "Artist - Title" in r.text
+    data = json.loads(re.search(r"const D = (\{.*\});", r.text).group(1))
+    assert [(c["pad"], c["name"], c["unsure"]) for c in data["cues"]] == [
+        (1, "Start", False), (2, "Chorus?", True)]
+    analysis = store.get_track(track["id"])["analysis"]
+    assert data["bars"] == [round(d, 3) for d in analysis.downbeats]
+    assert len(data["beats"]) == len(analysis.beats)
+    assert len(data["sections"]) == len(analysis.sections)
+    assert data["preview"] == f"/preview/{track['id']}"
+
+
+def test_cue_page_for_no_such_track(client):
+    assert client.get("/tracks/999/cues").status_code == 404
+
+
+def test_each_row_links_to_its_cue_page(client, track):
+    assert f'href="/tracks/{track["id"]}/cues"' in client.get("/").text
+
+
 def test_no_route_takes_a_file_path(client, track):
     assert client.get(f"/audio/{track['path']}").status_code in (404, 422)
 

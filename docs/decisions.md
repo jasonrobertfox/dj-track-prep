@@ -305,8 +305,31 @@ Made with Jason in Claude Code, after the first build.
   skips the check (it listens to every track). It was run with `--replace` on all 130
   tracks twice on 2026-11-30 (time order, then best four with the check), each time after
   checking that every file still held exactly the cues the tool had saved (none set by hand).
+- **R80.** A cue page per track (`/tracks/<id>/cues`, the "Cues" link on each row), so
+  Jason can check cues and phrasing by ear; he asked to "preview each choice to check
+  phrasing and split the phrases easily ... maybe at a lower quality for speed". It lists
+  each cue with "Lead-in" (plays from 2 bars before) and "From cue", says for each whether
+  it sits on a phrase line, and draws the track as phrases of 4, 8 or 16 bars with one cell
+  per bar to tap. Where phrases start is picked to put the most cues and section changes
+  on a phrase line, and can be moved a bar at a time. "Beat click" plays a blip on every
+  beat the tool found, to hear whether its grid sits on the music. The page only reads: it
+  changes no cue and no file. *Limits:* the click is timed off the browser's audio clock,
+  good for hearing a grid that is half a beat or a bar out, not for a few milliseconds;
+  "on a phrase line" is counted on the section model's own bar lines, so a wrong grid
+  still looks tidy; nothing here says how the cue sits on Serato's own grid.
+- **R81.** The cue page plays a preview, not the mp3 (`preview.py`): mono Ogg Vorbis at the
+  analysis rate, decoded by the same code as the analysis, so its timeline matches the
+  cue times to the sample (checked on a real track: offset 0). About a fifth of the mp3's
+  size and 3 seconds to make. Kept in `previews` beside the database, the 40 most
+  recently used. A browser that cannot play Ogg gets the mp3 itself. *If wrong:* delete the
+  folder; it is remade on demand.
 
 Not done yet, agreed or proposed in the same session:
+
+- Moving, adding or deleting a cue from the cue page. It would write cues into the file
+  from the review page, which the "never overwrite a cue" rule does not allow today; ask
+  Jason before building it.
+- A second beat tracker to cross-check the tempo and beat grid (offered, not answered).
 
 - `Originals` kept only until Jason confirms a track (he was offered this; not answered).
 - The cover the tool draws does not show the Camelot code.

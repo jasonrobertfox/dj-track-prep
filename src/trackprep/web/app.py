@@ -20,7 +20,8 @@ from jinja2 import Environment, PackageLoader
 from mutagen import MutagenError
 from pydantic import BaseModel
 
-from trackprep import playlist, status
+from trackprep import playlist, preview, status
+from trackprep.cues import COLORS, KINDS, UNSURE
 from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
 from trackprep.config import Settings
@@ -238,6 +239,21 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             raise Gone(FILE_GONE)
         return FileResponse(path, media_type="audio/mpeg")  # answers Range requests itself
 
+    @app.get("/preview/{track_id}")
+    def preview_audio(track_id: int) -> FileResponse:
+        """A small copy of the track for the cue page, made the first time it is asked for."""
+        track = _track(store, track_id)
+        if not track["path"].is_file():
+            raise Gone(FILE_GONE)
+        made = preview.preview_for(track["path"], track["file_hash"],
+                                   settings.db_path.parent / preview.FOLDER)
+        return FileResponse(made, media_type=preview.MEDIA_TYPE)
+
+    @app.get("/tracks/{track_id}/cues", response_class=HTMLResponse)
+    def cue_page(track_id: int) -> str:
+        return _templates.get_template("cues.html").render(
+            data=_cue_view(store, _track(store, track_id)))
+
     @app.get("/art/{track_id}")
     def art(track_id: int) -> Response:
         path = _track(store, track_id)["path"]
@@ -303,6 +319,28 @@ def _row(store: Store, track: dict) -> dict:
             "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
             "flags": track["flags"]}
+
+
+def _cue_view(store: Store, track: dict) -> dict:
+    """What the cue page draws: the cues, the bar lines and beats they sit on, and where
+    the section model heard each section start."""
+    a = track["analysis"]
+    sections = []
+    for s in sorted(a.sections, key=lambda s: s.start):
+        kind = KINDS.get(s.label, s.label.title())
+        sections.append({"start": round(s.start, 3), "kind": kind,
+                         "color": COLORS.get(kind, "#777777")})
+    return {
+        "id": track["id"], "name": display_name(track["name"]), "bpm": round(a.bpm),
+        "camelot": to_camelot(a.key), "duration": round(a.duration, 3),
+        "missing": not track["path"].is_file(),
+        "beats": [round(b, 3) for b in a.beats], "bars": [round(d, 3) for d in a.downbeats],
+        "sections": sections,
+        "cues": [{"pad": c.pad, "seconds": round(c.seconds, 3), "name": c.name,
+                  "color": c.color, "unsure": c.name.endswith(UNSURE)}
+                 for c in store.get_cues(track["id"])],
+        "preview": f"/preview/{track['id']}", "full": f"/audio/{track['id']}",
+    }
 
 
 def _row_html(store: Store, track_id: int) -> str:

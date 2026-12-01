@@ -33,6 +33,8 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `run-output.log` and `run-errors.log` beside the database. Restart it after code changes.
 - `progress.py` holds what the pipeline is doing now; `/status` shows it live. `flags.py`
   holds the review flag sentences. The review page edits name and key and removes tracks.
+  Each row links to a cue page (`/tracks/<id>/cues`) that previews cues and phrases and
+  only reads (R80-R81).
 - The mood model is `laion/larger_clap_general`. Do not go back to `larger_clap_music`: that
   published checkpoint is untrained (R69). The tests use a fake embedder, so they cannot
   catch a broken model; check a real track when anything about the model changes.
@@ -82,6 +84,7 @@ Jason before building; do not assume the Serato path stays the primary one.
   - `titles.py`, `tags.py` -- names and ID3 tags. `atomic.py` -- the one safe save.
   - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
   - `agreement.py` -- second and third opinions on where sections change.
+  - `preview.py` -- the small listening copy the cue page plays.
   - `serato.py` -- Serato cue tags and crate.
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.
