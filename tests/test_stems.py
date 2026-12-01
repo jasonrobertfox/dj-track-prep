@@ -31,6 +31,43 @@ def test_stems_are_read_as_power_every_hundredth_of_a_second(tmp_path):
     assert stems["vocals"].max() < 1e-9
 
 
+def test_a_listening_copy_of_each_stem_is_kept_on_the_same_timeline(tmp_path):
+    kept = tmp_path / "kept"
+    _read_stems(write_stems(tmp_path / "demix", loud={"drums": (4.0, 8.0)}), kept)
+    assert sorted(p.name for p in kept.iterdir()) == ["bass.ogg", "drums.ogg", "other.ogg", "vocals.ogg"]
+    drums, rate = sf.read(kept / "drums.ogg", dtype="float32")
+    assert rate == 22050 and abs(len(drums) - 8 * 22050) <= 2  # half the stem's rate, same length
+    first, second = drums[: 4 * 22050 - 2000], drums[4 * 22050 + 2000:]
+    assert np.abs(first).max() < 0.01 and np.sqrt(np.mean(second ** 2)) > 0.2  # it comes in at 4.0 s
+
+
+def test_kept_stems_lists_only_what_is_there(settings, tmp_path):
+    from trackprep.structure import kept_stems, stems_folder
+    folder = stems_folder(settings, "abc")
+    assert folder == settings.db_path.parent / "stems" / "abc" and kept_stems(settings, "abc") == []
+    folder.mkdir(parents=True)
+    (folder / "vocals.ogg").write_bytes(b"x")
+    (folder / "drums.ogg").write_bytes(b"x")
+    assert kept_stems(settings, "abc") == ["drums", "vocals"]
+
+
+def test_the_page_serves_a_kept_stem_and_says_which_exist(settings, store, processed_track):
+    from fastapi.testclient import TestClient
+    from trackprep.moods import MoodModel
+    from trackprep.structure import stems_folder
+    from trackprep.web.app import create_app
+    track_id, _ = processed_track
+    folder = stems_folder(settings, store.get_track(track_id)["file_hash"])
+    folder.mkdir(parents=True)
+    (folder / "drums.ogg").write_bytes(b"OggS-not-really")
+    with TestClient(create_app(settings, store, MoodModel()), base_url="http://localhost") as client:
+        assert client.get(f"/tracks/{track_id}/grid").json()["stems"] == ["drums"]
+        r = client.get(f"/stems/{track_id}/drums")
+        assert r.status_code == 200 and r.headers["content-type"] == "audio/ogg"
+        assert client.get(f"/stems/{track_id}/bass").status_code == 404
+        assert client.get(f"/stems/{track_id}/kazoo").status_code == 422
+
+
 def test_missing_or_broken_stems_are_not_an_error(tmp_path):
     assert _read_stems(tmp_path) is None
     (tmp_path / "htdemucs" / "input").mkdir(parents=True)
@@ -63,9 +100,20 @@ def test_the_stems_command_fills_in_a_track_that_has_none(settings, store, proce
         def stem_levels(self, beats, downbeats):
             return [(d, -10.0, -12.0, -30.0, -20.0) for d in downbeats], [-9.0] * len(beats)
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
-    monkeypatch.setattr(cli, "get_structure_model", lambda settings: Model())
+    model = Model()
+    monkeypatch.setattr(cli, "get_structure_model", lambda settings: model)
     assert cli.main(["stems"]) == 0
     a = store.get_track(track_id)["analysis"]
     assert len(a.bar_stems) == len(a.downbeats) and a.bar_stems[0][1:] == (-10.0, -12.0, -30.0, -20.0)
     assert a.beat_drums == [-9.0] * len(a.beats)
-    assert cli.main(["stems"]) == 0  # nothing left to do
+    # The model was told where to leave this track's listening copies.
+    from trackprep.structure import stems_folder
+    assert model.keep_stems_in == stems_folder(settings, store.get_track(track_id)["file_hash"])
+    # With the levels in but no listening copies, the track is still to do; with them, done.
+    model.ran = None
+    assert cli.main(["stems"]) == 0 and model.ran == path
+    model.keep_stems_in.mkdir(parents=True)
+    for name in ("drums", "bass", "vocals", "other"):
+        (model.keep_stems_in / f"{name}.ogg").write_bytes(b"x")
+    model.ran = None
+    assert cli.main(["stems"]) == 0 and model.ran is None

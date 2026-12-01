@@ -559,9 +559,33 @@ Made with Jason in Claude Code, after the first build.
   deck the close-up waveform has scrolled under a fixed line since R98, so the play
   marker cannot leave the screen; the editor before it (R94) did let it run off, which is
   probably what he saw. *Not checked:* on his phone.
+- **R100.** Stems can be switched on and off while a track plays. Jason: "Can we turn on
+  and off stems while playing the track to preview?" The section model's four stems
+  (drums, bass, vocals, other) are now also kept as small listening copies: mono Ogg at
+  22.05 kHz under `stems/<file hash>/` beside the database, about 3 MB a track for all
+  four (R95 kept only their levels). They are cut from the very audio the beats were found
+  in, and that audio matches what the preview is made from to the sample (checked on six
+  tracks: ffmpeg and libsndfile decode these mp3s with a lag of 0 samples), so the stems
+  sit on the cue timeline exactly. The deck has four switches. The first tap on a track
+  fetches and decodes its four stems, and from then the exact player plays the track as
+  the four stems started at one moment on the audio clock, each through its own volume;
+  a switch fades that volume in or out. A track whose stems have not been separated yet
+  shows the switches greyed out. `trackprep stems` now also counts a track as to-do until
+  its four listening copies exist. *Costs:* four decoded stems are held in memory while a
+  track is on the deck (about 85 MB for four minutes), which may be too much for a long
+  track on a phone; the sum of four lossy stems is a preview, not the master. *Not done:*
+  solo, and removing a track's stems when the track is removed.
 
 Not done yet, agreed or proposed in the same session:
 
+- Synced lyrics in the deck, and saved loops written for Serato (asked 2026-12-01; options
+  put to Jason, not answered). Notes for whoever builds them: `serato_tools` already has
+  `TrackCuesV2.LoopEntry` (index, start, end, color, locked, name) and `serato.py` already
+  keeps existing loops, so writing loops needs no new dependency; saved loops are a Serato
+  DJ Pro feature (eight a track) and Pro's sampler can play a slot from a track's cue or
+  loop; none of the 130 files carries lyrics tags; a lyrics site's timing is for the
+  original recording and will not fit a remix, so timing would have to come from the
+  vocals stem.
 - Using the stems for cues (R95).
 - Adding a cue on an empty pad, deleting one, or renaming one from the page.
 - Running `trackprep covers` by itself when a new track is filed.

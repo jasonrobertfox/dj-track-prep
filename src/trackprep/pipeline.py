@@ -29,6 +29,7 @@ from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.agreement import checked_cues, unsure_names
 from trackprep.cues import MODEL_VERSION
+from trackprep.structure import stems_folder
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
 from trackprep.flags import (
@@ -153,6 +154,8 @@ class Pipeline:
             meta = self._lookup(track)
             name, name_source = self._name(inbox_file.name, track, meta, file_hash)
             step = self._at("audio analysis")
+            if hasattr(self.structure, "keep_stems_in"):  # the section model: keep its stems
+                self.structure.keep_stems_in = stems_folder(self.settings, file_hash)
             analysis = analyze(track, self.structure)
             step = self._at("cue picking")
             cues = checked_cues(track, analysis, self.embedder)

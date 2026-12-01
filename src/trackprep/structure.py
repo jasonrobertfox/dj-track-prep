@@ -29,7 +29,14 @@ INSTALL_HINTS: dict[str, str] = {
 }
 SILENCE_LABELS = ("start", "end")  # all-in-one marks silence before and after the music
 STEM_NAMES = ("drums", "bass", "vocals", "other")  # the order `bar_stems` keeps them in
-STEM_FRAME_SECONDS = 0.01  # each stem is kept only as its power every hundredth of a second
+STEM_FRAME_SECONDS = 0.01  # each stem's level is kept as its power every hundredth of a second
+# A small listening copy of each stem is kept too, so the review page can switch the drums,
+# bass, vocals and the rest on and off while a track plays (R100). Mono Ogg at the analysis
+# rate, like the preview, and on the same timeline to the sample: the stems are cut from the
+# very audio the beats were found in.
+STEMS_FOLDER = "stems"  # beside the database; one folder per track, named by its file hash
+STEM_PREVIEW_SR = 22050
+STEM_PREVIEW_QUALITY = 0.8
 _STEM_FLOOR = 1e-12
 DIRECT_SUFFIXES = (".wav", ".flac")  # what the section model reads without extra packages
 MODEL_SR = 44100
@@ -51,6 +58,8 @@ class AllInOneStructure:
             raise ValueError(f"unknown structure package {package!r}; expected one of {sorted(PACKAGES)}")
         self.package = package
         self._stems: dict[str, np.ndarray] | None = None  # of the track last run
+        # Set this to a folder before `run` to have the stems' listening copies left there.
+        self.keep_stems_in: Path | None = None
 
     def run(self, path: Path) -> tuple[float, list[float], list[float], list[Section]]:
         module = _import(self.package)
@@ -64,7 +73,7 @@ class AllInOneStructure:
                 keep_byproducts=True,
                 multiprocess=False,
             )
-            self._stems = _read_stems(Path(tmp) / "demix")
+            self._stems = _read_stems(Path(tmp) / "demix", self.keep_stems_in)
         sections = [
             Section(float(s.start), float(s.end), s.label.lower())
             for s in result.segments
@@ -97,28 +106,64 @@ class AllInOneStructure:
         return bar_stems, beat_drums
 
 
-def _read_stems(demix_dir: Path) -> dict[str, np.ndarray] | None:
+def _read_stems(demix_dir: Path, keep_in: Path | None = None) -> dict[str, np.ndarray] | None:
     """Each stem the section model wrote under `demix_dir`, as its mean power every
-    hundredth of a second (a whole stem's audio is never held). None if they are not
-    there or cannot be read: the stems are an extra, and never cost the track."""
+    hundredth of a second. With `keep_in`, a small listening copy of each stem is left in
+    that folder as well. None if the stems are not there or cannot be read: they are an
+    extra, and never cost the track."""
     try:
         folder = next(demix_dir.glob("*/*/drums.wav")).parent
         stems = {}
         for name in STEM_NAMES:
             with sf.SoundFile(str(folder / f"{name}.wav")) as f:
-                hop = max(1, int(round(f.samplerate * STEM_FRAME_SECONDS)))
-                frames = []
-                for block in f.blocks(blocksize=hop * 500, dtype="float32", always_2d=True):
-                    mono = block.mean(axis=1)
-                    whole = len(mono) // hop * hop
-                    if whole:
-                        frames.append(np.square(mono[:whole], dtype=np.float64)
-                                      .reshape(-1, hop).mean(axis=1))
-                stems[name] = np.concatenate(frames) if frames else np.zeros(0)
+                rate = f.samplerate
+                mono = f.read(dtype="float32", always_2d=True).mean(axis=1)
+            hop = max(1, int(round(rate * STEM_FRAME_SECONDS)))
+            whole = len(mono) // hop * hop
+            stems[name] = (np.square(mono[:whole], dtype=np.float64).reshape(-1, hop).mean(axis=1)
+                           if whole else np.zeros(0))
+            if keep_in is not None:
+                _keep_stem(mono, rate, keep_in / f"{name}.ogg")
         return stems
     except Exception:
         log.exception("could not read the stems the section model made; carrying on without")
         return None
+
+
+def _keep_stem(mono: np.ndarray, rate: int, out: Path) -> None:
+    """Leave a small mono Ogg of one stem at `out`. A failure is logged and costs nothing
+    else: the levels are still measured."""
+    from math import gcd
+
+    from scipy.signal import resample_poly  # here: scipy is slow to import
+
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if rate != STEM_PREVIEW_SR:
+            g = gcd(STEM_PREVIEW_SR, rate)
+            mono = resample_poly(mono, STEM_PREVIEW_SR // g, rate // g).astype(np.float32)
+        tmp = out.with_name("." + out.name + ".part")
+        try:
+            with sf.SoundFile(str(tmp), "w", samplerate=STEM_PREVIEW_SR, channels=1, format="OGG",
+                              subtype="VORBIS", compression_level=STEM_PREVIEW_QUALITY) as f:
+                for i in range(0, len(mono), STEM_PREVIEW_SR * 10):  # small pieces: see preview.py
+                    f.write(mono[i:i + STEM_PREVIEW_SR * 10])
+            tmp.replace(out)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except Exception:
+        log.exception("could not keep a listening copy of the %s stem", out.stem)
+
+
+def stems_folder(settings: Settings, file_hash: str) -> Path:
+    """Where one track's stem listening copies live."""
+    return settings.db_path.parent / STEMS_FOLDER / file_hash
+
+
+def kept_stems(settings: Settings, file_hash: str) -> list[str]:
+    """The stems of a track that have a listening copy, in `STEM_NAMES` order."""
+    folder = stems_folder(settings, file_hash)
+    return [name for name in STEM_NAMES if (folder / f"{name}.ogg").is_file()]
 
 
 class EnergyStructure:

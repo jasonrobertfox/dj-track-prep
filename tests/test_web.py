@@ -681,6 +681,13 @@ def test_cue_page_for_no_such_track(client):
     assert client.get("/tracks/999/cues").status_code == 404
 
 
+def test_the_deck_can_switch_stems_on_and_off(client, track):
+    page = client.get("/").text
+    for name in ("drums", "bass", "vocals", "other"):
+        assert f'data-stem="{name}"' in page
+    assert "loadStems" in page and "setStem" in page  # the exact player mixes them
+
+
 def test_the_list_can_be_searched_and_can_jump_to_the_current_song(client, track):
     page = client.get("/").text
     assert 'id="find"' in page and 'id="go-current"' in page

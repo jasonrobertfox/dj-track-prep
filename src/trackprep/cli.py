@@ -39,7 +39,7 @@ from trackprep.progress import Progress
 from trackprep.unzip import UnzipRefused, unpack
 from trackprep.store import Store
 from trackprep.tags import write_cover, write_key
-from trackprep.structure import get_structure_model
+from trackprep.structure import STEM_NAMES, get_structure_model, kept_stems, stems_folder
 from trackprep.watcher import Watcher
 
 log = logging.getLogger(__name__)
@@ -342,12 +342,15 @@ def _stems(settings: Settings, args: argparse.Namespace) -> int:
     done = failed = 0
     with Store(settings.db_path, settings.mood_prompts) as store:
         tracks = list(reversed(store.recent_tracks(limit=EVERY_TRACK)))  # oldest first
-        todo = [t for t in tracks if t["analysis"].bar_stems is None and t["analysis"].sections
-                and t["path"].is_file()]
+        # A track is done when it has the levels and a listening copy of all four stems.
+        todo = [t for t in tracks if t["analysis"].sections and t["path"].is_file()
+                and (t["analysis"].bar_stems is None
+                     or len(kept_stems(settings, t["file_hash"])) < len(STEM_NAMES))]
         print(f"{len(todo)} of {len(tracks)} tracks need their stems measured.", flush=True)
         for n, track in enumerate(todo, start=1):
             a, path = track["analysis"], track["path"]
             try:
+                structure.keep_stems_in = stems_folder(settings, track["file_hash"])
                 structure.run(path)
                 bar_stems, beat_drums = structure.stem_levels(a.beats, a.downbeats)
                 if bar_stems is None:

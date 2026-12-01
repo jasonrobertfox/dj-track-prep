@@ -24,6 +24,7 @@ from trackprep import playlist, preview, status
 from trackprep.analysis import ANALYSIS_SR, load_audio
 from trackprep.cues import COLORS, MODEL_VERSION, UNSURE, groups, short_name
 from trackprep.recue import Recuer
+from trackprep.structure import kept_stems, stems_folder
 from trackprep.energy import band_changes, bar_bands
 from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
@@ -189,10 +190,20 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
     @app.get("/tracks/{track_id}/grid")
     def grid(track_id: int) -> JSONResponse:
         """The beats and bar lines of one track, for moving a cue against them."""
-        a = _track(store, track_id)["analysis"]
+        track = _track(store, track_id)
+        a = track["analysis"]
         return JSONResponse({"bpm": a.bpm, "duration": round(a.duration, 3),
                              "beats": [round(b, 3) for b in a.beats],
-                             "bars": [round(d, 3) for d in a.downbeats]})
+                             "bars": [round(d, 3) for d in a.downbeats],
+                             "stems": kept_stems(settings, track["file_hash"])})
+
+    @app.get("/stems/{track_id}/{name}")
+    def stem_audio(track_id: int, name: Literal["drums", "bass", "vocals", "other"]) -> FileResponse:
+        """The small listening copy of one stem of a track, when one was kept."""
+        made = stems_folder(settings, _track(store, track_id)["file_hash"]) / f"{name}.ogg"
+        if not made.is_file():
+            raise NotFound("This track's stems have not been measured yet.")
+        return FileResponse(made, media_type=preview.MEDIA_TYPE)
 
     @app.post("/tracks/{track_id}/cues/{pad}", response_class=HTMLResponse)
     def move_cue(track_id: int, pad: int, place: CuePlace) -> str:

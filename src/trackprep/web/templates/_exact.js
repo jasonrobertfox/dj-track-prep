@@ -2,9 +2,14 @@
 // once, and played from the very sample asked for. An <audio> element cannot promise that:
 // when it seeks it starts from wherever its decoder can, which may be a fraction of a second
 // early, and differs between the first seek on a file and later ones.
+//
+// It can also play a track as its four stems (drums, bass, vocals, other) in step with each
+// other, each through its own volume, so any of them can be switched off while it plays.
 const Exact = (() => {
-  let ctx = null, node = null, buffer = null, loaded = null, pending = null;
+  let ctx = null, nodes = [], buffer = null, loaded = null, pending = null;
   let startedAt = 0, offset = 0, running = false, changed = () => {};
+  let stems = null;          // {name: AudioBuffer} of the loaded track, once asked for
+  let gains = {}, on = {};   // per stem: its volume node, and whether it is switched on
   const OGG = !!document.createElement("audio").canPlayType('audio/ogg; codecs="vorbis"');
 
   function context() {
@@ -14,48 +19,74 @@ const Exact = (() => {
     }
     return ctx;
   }
+  const decode = data => new Promise((ok, no) => context().decodeAudioData(data, ok, no));
+  async function fetched(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(url + " " + r.status);
+    return decode(await r.arrayBuffer());
+  }
   async function load(id) {  // done when track `id` is decoded and is the one in the player
     if (loaded === id && buffer) return;
     if (pending && pending.id === id) return pending.done;
     pause();
-    buffer = null; loaded = null; offset = 0;
+    buffer = null; loaded = null; offset = 0; stems = null; on = {};
     const done = (async () => {
-      const r = await fetch("/preview/" + id + (OGG ? "" : "?format=wav"));
-      if (!r.ok) throw new Error("preview " + r.status);
-      const data = await r.arrayBuffer();
-      const decoded = await new Promise((ok, no) => context().decodeAudioData(data, ok, no));
+      const decoded = await fetched("/preview/" + id + (OGG ? "" : "?format=wav"));
       if (pending && pending.id === id) { buffer = decoded; loaded = id; pending = null; }
     })();
     pending = {id, done};
     try { await done; } catch (e) { if (pending && pending.id === id) pending = null; throw e; }
   }
-  function stopNode() {
-    if (!node) return;
-    const old = node; node = null;
-    try { old.onended = null; old.stop(); } catch (e) {}
+  async function loadStems(id, names) {  // the stems of track `id`, decoded and in use from now on
+    await load(id);
+    if (loaded !== id || stems) return;
+    const got = {};
+    await Promise.all(names.map(async name => { got[name] = await fetched("/stems/" + id + "/" + name); }));
+    if (loaded !== id) return;
+    stems = got;
+    for (const name of names) on[name] = true;
+    if (running) start(time());  // carry on from the same spot, now as stems
+    else changed();
+  }
+  function stopNodes() {
+    const old = nodes; nodes = [];
+    for (const n of old) { try { n.onended = null; n.stop(); } catch (e) {} }
   }
   function start(at) {
-    stopNode();
+    stopNodes();
+    const c = context();
     offset = Math.min(Math.max(0, at), buffer.duration);
-    const mine = node = context().createBufferSource();
-    mine.buffer = buffer;
-    mine.connect(context().destination);
-    mine.onended = () => { if (node === mine) { offset = buffer.duration; running = false; node = null; changed(); } };
-    startedAt = context().currentTime;
-    mine.start(0, offset);
+    // Every source is told to start at the same moment on the audio clock, a hair ahead, so
+    // the stems stay in step with each other to the sample.
+    const when = stems ? c.currentTime + 0.03 : c.currentTime;
+    const parts = stems ? Object.keys(stems).map(name => [stems[name], name]) : [[buffer, null]];
+    const mine = nodes = parts.map(([data, name]) => {
+      const source = c.createBufferSource();
+      source.buffer = data;
+      if (name === null) source.connect(c.destination);
+      else {
+        if (!gains[name]) { gains[name] = c.createGain(); gains[name].connect(c.destination); }
+        gains[name].gain.setValueAtTime(on[name] ? 1 : 0, c.currentTime);
+        source.connect(gains[name]);
+      }
+      return source;
+    });
+    mine[0].onended = () => { if (nodes === mine) { offset = buffer.duration; running = false; nodes = []; changed(); } };
+    startedAt = when;
+    for (const source of mine) source.start(when, offset);
     running = true;
     changed();
   }
   function time() {
     if (!buffer) return 0;
-    return running ? Math.min(buffer.duration, offset + context().currentTime - startedAt) : offset;
+    return running ? Math.min(buffer.duration, Math.max(offset, offset + context().currentTime - startedAt)) : offset;
   }
   function pause() {
     if (!running) return;
-    offset = time(); running = false; stopNode(); changed();
+    offset = time(); running = false; stopNodes(); changed();
   }
   return {
-    load, pause, time,
+    load, loadStems, pause, time,
     // Call from the tap that starts playback, before anything is awaited: a phone only
     // lets sound start from inside a tap.
     unlock() { context().resume(); },
@@ -65,6 +96,15 @@ const Exact = (() => {
       if (!buffer) return;
       if (running) start(at); else { offset = Math.min(Math.max(0, at), buffer.duration); changed(); }
     },
+    // Switch one stem on or off. A very short fade, so it does not click.
+    setStem(name, play) {
+      if (!stems || !(name in stems)) return;
+      on[name] = !!play;
+      if (gains[name]) gains[name].gain.setTargetAtTime(play ? 1 : 0, context().currentTime, 0.008);
+      changed();
+    },
+    stemOn(name) { return !stems || on[name] !== false; },
+    get stemsLoaded() { return !!stems; },
     // The audio clock's own time at which track time `t` is heard, while playing.
     when(t) { return startedAt + (t - offset); },
     get clock() { return context(); },
