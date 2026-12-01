@@ -1,0 +1,128 @@
+"""Bring every track's cues up to the current cue model, in the background, one track at a time.
+
+The way cues are chosen (`cues.MODEL_VERSION`) changes as it is improved. Each track
+records which version chose its cues. While the tool runs, this worker takes the tracks
+that are behind, newest first, chooses their cues again and writes them, one whole track
+at a time, so the review page stays up and every track on it is always in one piece: the
+file, the store and the page agree. Jason asked for exactly this (R97): "The model should
+just be a version and it should be rolling and apply to songs asynchronous from the player
+front end."
+
+It keeps the tool's promises. A cue Jason placed by hand stays where he put it. A file whose
+cues were changed in other software is left alone. A track being worked on from the page is
+never written at the same moment: both take the same lock.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from collections import deque
+
+from trackprep import serato
+from trackprep.agreement import checked_cues, unsure_names
+from trackprep.analysis import ANALYSIS_SR, load_audio
+from trackprep.cues import MODEL_VERSION, with_edited
+from trackprep.energy import bar_bands, bar_levels
+from trackprep.flags import FLAG_UNSURE_CUES, UNSURE_CUES_START
+from trackprep.store import Store
+
+log = logging.getLogger(__name__)
+
+PAUSE_SECONDS = 1.0  # between tracks, so the page and the pipeline always get a turn
+IDLE_SECONDS = 15.0  # how often to look for work when there is none
+RECENT = 40  # how many just-updated tracks the page can ask about
+
+
+def _marks(cues) -> list[tuple[int, float, str]]:
+    return sorted((c.pad, round(c.seconds, 2), c.name) for c in cues)
+
+
+class Recuer:
+    """The background worker. `lock` is the one the review page's corrections hold while
+    they write a file; `embedder` is the mood model, for the agreement check; `busy()`
+    says whether the pipeline is processing a new track right now (new tracks go first)."""
+
+    def __init__(self, store: Store, lock: threading.Lock, embedder, busy=lambda: False) -> None:
+        self.store = store
+        self.lock = lock
+        self.embedder = embedder
+        self.busy = busy
+        self.doing: str | None = None
+        self._skip: set[int] = set()  # failed this run; not tried again until the next start
+        self._updated: deque[tuple[int, int]] = deque(maxlen=RECENT)  # (sequence, track id)
+        self._sequence = 0
+
+    def start(self, stop: threading.Event) -> threading.Thread:
+        thread = threading.Thread(target=self.run_forever, args=(stop,),
+                                  name="trackprep-recue", daemon=True)
+        thread.start()
+        return thread
+
+    def run_forever(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                worked = (not self.busy()) and self.step()
+            except Exception:  # never let the worker die: the page relies on its progress
+                log.exception("the cue worker hit an unexpected error")
+                worked = False
+            stop.wait(PAUSE_SECONDS if worked else IDLE_SECONDS)
+
+    def snapshot(self) -> dict:
+        """What the page shows: the model version, how many tracks are on it, what is being
+        done now, and the tracks updated lately as (sequence, id)."""
+        current, total = self.store.cue_version_counts(MODEL_VERSION)
+        return {"version": MODEL_VERSION, "current": current, "total": total,
+                "doing": self.doing, "updated": list(self._updated)}
+
+    def step(self) -> bool:
+        """Bring one track up to date. False when no track is behind."""
+        track = self.store.next_behind(MODEL_VERSION, skip=self._skip)
+        if track is None:
+            return False
+        track_id, path = track["id"], track["path"]
+        self.doing = path.name
+        try:
+            if not path.is_file():
+                self._skip.add(track_id)  # nothing to write; look again after a restart
+                return True
+            track = self._with_bar_levels(track)
+            picks = checked_cues(path, track["analysis"], self.embedder)  # slow; not locked
+            bpm = track["analysis"].bpm
+            gap = 16 * 60.0 / bpm if bpm > 0 else 4.0
+            with self.lock:
+                saved = self.store.get_cues(track_id)  # read again: he may have moved one
+                cues = with_edited(saved, picks, gap)
+                if _marks(serato.read_cues(path)) != _marks(saved):
+                    log.info("%s: its cues were changed in other software; left alone", path.name)
+                elif _marks(cues) != _marks(saved):
+                    serato.write_cues(path, cues, replace=True)
+                    self.store.save_cues(track_id, cues)
+                    flags = [f for f in self.store.get_track(track_id)["flags"]
+                             if not f.startswith(UNSURE_CUES_START)]
+                    unsure = unsure_names(cues)
+                    if unsure:
+                        flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
+                    self.store.set_flags(track_id, flags)
+                self.store.set_cue_version(track_id, MODEL_VERSION)
+            self._sequence += 1
+            self._updated.append((self._sequence, track_id))
+            return True
+        except Exception:
+            log.exception("%s: could not bring its cues up to date", path.name)
+            self._skip.add(track_id)
+            return True
+        finally:
+            self.doing = None
+
+    def _with_bar_levels(self, track: dict) -> dict:
+        """The track, with the per-bar levels measured first if it was analysed before they
+        were kept."""
+        a = track["analysis"]
+        if a.bar_levels is not None and a.bar_bands is not None:
+            return track
+        samples = load_audio(track["path"])
+        if a.bar_levels is None:
+            self.store.set_bar_levels(track["id"], bar_levels(samples, ANALYSIS_SR, a.downbeats))
+        if a.bar_bands is None:
+            self.store.set_bar_bands(track["id"], bar_bands(samples, ANALYSIS_SR, a.downbeats))
+        return self.store.get_track(track["id"])

@@ -120,6 +120,12 @@ def normalize_word(raw: str) -> str:
 
 
 class Corrections:
+    # `lock` is held while a correction writes a file. The background cue worker takes the
+    # same one, so the two never write one track at the same moment.
+    @property
+    def lock(self) -> threading.Lock:
+        return self._lock
+
     """Every change goes through here, one at a time, so two taps never interleave."""
 
     def __init__(self, store: Store) -> None:

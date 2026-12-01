@@ -22,7 +22,8 @@ from pydantic import BaseModel
 
 from trackprep import playlist, preview, status
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import COLORS, UNSURE, groups, short_name
+from trackprep.cues import COLORS, MODEL_VERSION, UNSURE, groups, short_name
+from trackprep.recue import Recuer
 from trackprep.energy import band_changes, bar_bands
 from trackprep.artwork import embedded_art
 from trackprep.camelot import mixes_with, to_camelot
@@ -97,7 +98,7 @@ def refresh_playlist(settings: Settings, store: Store,
 
 def create_app(settings: Settings, store: Store, mood_model: MoodModel,
                read_playlist: Callable[[str], list] = playlist.fetch,
-               progress: Progress | None = None) -> FastAPI:
+               progress: Progress | None = None, embedder=None) -> FastAPI:
     """The review page on `store`. Corrections refit `mood_model`, the pipeline's own model.
     `read_playlist` reads the playlist for the status page. `progress` is the running
     pipeline's own progress, or None when nothing is being processed (pages only)."""
@@ -107,6 +108,13 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
     app.state.mood_model = mood_model
     fixes = Corrections(store)
     refit = Refitter(store, mood_model)
+    # With the mood model at hand (`trackprep run`), a worker keeps every track's cues on
+    # the current cue model in the background. The caller starts it: `app.state.recuer`.
+    recuer = None
+    if embedder is not None:
+        recuer = Recuer(store, fixes.lock, embedder,
+                        busy=lambda: bool(progress and progress.snapshot()["current"]))
+    app.state.recuer = recuer
 
     @app.middleware("http")
     async def same_site_only(request: Request, call_next):
@@ -159,7 +167,14 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             "finished": len(store.recent_tracks(limit=EVERY_TRACK)),
             "minutes_left": (round(per_track * (len(waiting) + (1 if working else 0)) / 60)
                              if per_track else None),
+            "cues": recuer.snapshot() if recuer is not None else None,
         })
+
+    @app.get("/tracks/{track_id}/row", response_class=HTMLResponse)
+    def one_row(track_id: int) -> str:
+        """One track's row as the list shows it, for the page to refresh after the cue
+        worker has updated it."""
+        return _row_html(store, track_id)
 
     @app.post("/tracks/{track_id}/name", response_class=HTMLResponse)
     def rename_track(track_id: int, new: NewName) -> str:
@@ -344,6 +359,7 @@ def _row(store: Store, track: dict) -> dict:
             "stale": track["file_stale"], "key": track["analysis"].key, "camelot": code,
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
             "flags": track["flags"], "duration": round(track["analysis"].duration, 3),
+            "cues_behind": track["cue_version"] < MODEL_VERSION,
             "wave": _wave(track["analysis"]),
             # In time order, by short code: S, B, D, D2.
             "cues": [{"short": short_name(c.name), "name": c.name, "pad": c.pad,

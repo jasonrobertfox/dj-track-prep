@@ -26,7 +26,7 @@ from trackprep.lookup import make_identify
 from trackprep.models import Cue
 from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
-from trackprep.cues import pick_cues, with_edited
+from trackprep.cues import MODEL_VERSION, pick_cues, with_edited
 from trackprep.energy import bar_bands, bar_levels, energy_score
 from trackprep.agreement import checked_cues
 from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
@@ -237,8 +237,10 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
         target=Watcher(settings.inbox, on_ready, interval=WATCH_INTERVAL).run_forever,
         args=(stop,), name=WATCHER_THREAD, daemon=True)
     with Store(settings.db_path, settings.mood_prompts) as web_store:
-        app = create_app(settings, web_store, pipeline.mood_model, progress=pipeline.progress)
+        app = create_app(settings, web_store, pipeline.mood_model, progress=pipeline.progress,
+                         embedder=pipeline.embedder)
         watcher.start()
+        app.state.recuer.start(stop)  # cues follow the cue model in the background (R97)
         _start_playlist_reader(settings, stop)
         try:
             _run_web_server(app)
@@ -622,6 +624,7 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 plan.append((path, cues))
                 if args.repick and args.yes:
                     store.save_cues(track["id"], cues)
+                    store.set_cue_version(track["id"], MODEL_VERSION)
                     flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
                     store.set_flags(track["id"], flags + cue_flags(cues))
 

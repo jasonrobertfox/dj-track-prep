@@ -28,6 +28,7 @@ from trackprep.analysis import SURE_KEY_CORRELATION, analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
 from trackprep.agreement import checked_cues, unsure_names
+from trackprep.cues import MODEL_VERSION
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
 from trackprep.flags import (
@@ -314,6 +315,7 @@ class Pipeline:
             track_id = self.store.add_track(file_hash, final, name, analysis)
             self.store.set_flags(track_id, flags or [])
             self.store.save_cues(track_id, cues)
+            self.store.set_cue_version(track_id, MODEL_VERSION)
             self.store.save_embedding(track_id, vec)
             self.store.set_tags(track_id, set(moods), analysis.energy, confirmed=False)
             self.store.set_art_source(track_id, art_source, cover_hash)

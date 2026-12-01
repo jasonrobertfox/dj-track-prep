@@ -19,6 +19,14 @@ import statistics
 from trackprep.energy import band_changes
 from trackprep.models import Analysis, Cue, Section
 
+# The version of the way cues are chosen. Raise it by one whenever a change here, in
+# `agreement.py` or in `energy.band_changes` would give a track different cues: every track
+# records the version that chose its cues, and the background worker (`recue.py`) brings
+# the ones behind up to date while the tool runs.
+#   1  R96: the rules as of 2026-12-01 (drop and breakdown from the bass, band changes,
+#      a drop is a return, cues placed by hand kept).
+MODEL_VERSION = 1
+
 MIN_DURATION = 30.0  # seconds; shorter tracks get the start cue only
 MAX_DURATION = 15 * 60.0  # seconds; longer tracks get the start cue only
 MIN_SECTIONS = 2

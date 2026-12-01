@@ -31,6 +31,11 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
 - On that PC the tool runs as a hidden background process started by hand (R67), not through
   the app's preview server, which stops it after about 50 minutes. Its output goes to
   `run-output.log` and `run-errors.log` beside the database. Restart it after code changes.
+- **Cues follow a versioned cue model in the background (R97).** To change how cues are
+  chosen: change the rules, raise `cues.MODEL_VERSION`, restart the tool. The worker in
+  `recue.py` updates every track with the page up. Never stop the page for a batch
+  re-cue, and never run `rewrite-cues --repick` over the library for a model change.
+  Jason was locked out of the page by exactly that and said so.
 - `progress.py` holds what the pipeline is doing now; `/status` shows it live. `flags.py`
   holds the review flag sentences. The review page edits name and key and removes tracks.
   Each row links to a cue page (`/tracks/<id>/cues`) that previews cues and phrases and
@@ -91,6 +96,7 @@ Jason before building; do not assume the Serato path stays the primary one.
   - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
   - `agreement.py` -- second and third opinions on where sections change.
   - `preview.py` -- the small listening copy the cue page plays.
+  - `recue.py` -- the background worker that keeps cues on the current cue model.
   - `covers.py` -- real covers from the playlist's pictures (`trackprep covers`, R85).
   - `serato.py` -- Serato cue tags and crate.
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).

@@ -5,7 +5,7 @@ import functools
 import json
 import sqlite3
 import threading
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from pathlib import Path
 
 import numpy as np
@@ -83,8 +83,13 @@ CREATE TABLE IF NOT EXISTS playlist_pairs (
 """
 
 
+_ANALYSIS_FIELDS = {f.name for f in fields(Analysis)}
+
+
 def _analysis_from_json(text: str) -> Analysis:
-    d = json.loads(text)
+    # A field this code does not know (written by a newer version running beside it) is
+    # dropped, not an error: an older page must still open a newer record.
+    d = {k: v for k, v in json.loads(text).items() if k in _ANALYSIS_FIELDS}
     d["sections"] = [Section(**s) for s in d["sections"]]
     d["energy_curve"] = [tuple(point) for point in d["energy_curve"]]
     for per_bar in ("bar_levels", "bar_bands", "bar_stems"):
@@ -139,6 +144,9 @@ class Store:
                 self._db.execute("ALTER TABLE tracks ADD COLUMN measured_lufs REAL")
             if "flags" not in columns:  # a database made before tracks carried review flags
                 self._db.execute("ALTER TABLE tracks ADD COLUMN flags TEXT")
+            if "cue_version" not in columns:  # a database made before cues had a model version
+                self._db.execute(
+                    "ALTER TABLE tracks ADD COLUMN cue_version INTEGER NOT NULL DEFAULT 0")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(cues)")}
             if "edited" not in columns:  # a database made before cues could be moved by hand
                 self._db.execute("ALTER TABLE cues ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
@@ -202,6 +210,7 @@ class Store:
             "gain_steps": row["gain_steps"],
             "measured_lufs": row["measured_lufs"],
             "flags": json.loads(row["flags"]) if row["flags"] else [],
+            "cue_version": row["cue_version"],
         }
 
     @_locked
@@ -303,6 +312,35 @@ class Store:
         rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ? OFFSET ?",
                                 (limit, offset))
         return [self._row_to_track(r) for r in rows]
+
+    # -- cue model version ---------------------------------------------------
+
+    @_locked
+    def set_cue_version(self, track_id: int, version: int) -> None:
+        """Record which version of the cue model chose the track's cues."""
+        with self._db:
+            cur = self._db.execute("UPDATE tracks SET cue_version = ? WHERE id = ?",
+                                   (int(version), track_id))
+        if cur.rowcount == 0:
+            raise KeyError(track_id)
+
+    @_locked
+    def next_behind(self, version: int, skip: set[int] = frozenset()) -> dict | None:
+        """The newest track whose cues were chosen by an older model than `version`, leaving
+        out the ids in `skip`; None when every track is up to date."""
+        for row in self._db.execute(
+                "SELECT * FROM tracks WHERE cue_version < ? ORDER BY id DESC", (int(version),)):
+            if row["id"] not in skip:
+                return self._row_to_track(row)
+        return None
+
+    @_locked
+    def cue_version_counts(self, version: int) -> tuple[int, int]:
+        """(tracks whose cues are on `version` or newer, all tracks)."""
+        row = self._db.execute(
+            "SELECT COALESCE(SUM(cue_version >= ?), 0), COUNT(*) FROM tracks", (int(version),)
+        ).fetchone()
+        return int(row[0]), int(row[1])
 
     # -- playlist ------------------------------------------------------------
 

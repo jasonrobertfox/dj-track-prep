@@ -512,6 +512,36 @@ Made with Jason in Claude Code, after the first build.
   looks like one; 3 tracks lose their only Drop). *Still missing:* a measure of how big a
   drop is. Ideas not built: how many parts come in at once (from the stems), the length
   of the build before it, and whether the same passage returns later.
+- **R97.** The cue model has a version, and cues follow it in the background with the page
+  up (`cues.MODEL_VERSION`, `recue.py`, the `cue_version` column). Jason, after the page had
+  been taken down several times for batch re-cues: "I can't load it", "I'd like to see the
+  page even if all the songs aren't recued. The model should just be a version and it
+  should be rolling and apply to songs asynchronous from the player front end", "I stopped
+  cause you didn't listen". Each track records the version that chose its cues. While
+  `trackprep run` is up, a worker thread takes the tracks that are behind, newest first,
+  one at a time: it chooses the cues (slow, not locked), then takes the same lock the
+  review page's corrections use, reads the saved cues again, keeps any cue placed by hand,
+  writes the file and the store, and records the version. So the file, the store and the
+  page always agree, and no batch job stops the page. A file whose cues were changed in
+  other software is left alone and marked done. A track that fails is skipped until the
+  next start. New tracks go first: the worker waits while the pipeline is processing.
+  The page shows "Cue model v1: 87 of 130 tracks updated", marks rows still behind as
+  "older cues", and fetches a row again when the worker has updated it. **To change how
+  cues are chosen: change the rules, raise `MODEL_VERSION` by one, restart the tool. Do
+  not run `rewrite-cues --repick` over the library and do not stop the page for it.**
+  `rewrite-cues` stays for the checklist and for repairs. *Also fixed here:* a record
+  with a field the running code does not know no longer breaks the page (an older page
+  process had died reading `bar_stems` written by a newer job).
+- **R98.** The review page has a deck under whatever track is playing (it replaces R94's
+  editor). Jason: "show the waveform zoomed while playing the track as well as full length
+  and have a quantized method for snapping a cue point to the beat". The small waveform
+  is the full length; the deck is the close-up, 2 to 32 bars wide, scrolling under a fixed
+  line as the track plays, with a line on every beat and a marker with its code at every
+  cue. Dragging it moves through the track. To move a cue: tap its code, bring the line to
+  the spot (play to it, drag, or step by beat or bar), press "Set (cue) here". With "Snap
+  to beat" on, the cue lands on the nearest beat; off, exactly where the line is. Save
+  writes it (R93). The big play button plays the full-quality file and the deck follows
+  it; cue codes, the small waveform and the step buttons play through the exact player.
 
 Not done yet, agreed or proposed in the same session:
 
