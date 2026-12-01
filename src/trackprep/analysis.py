@@ -124,6 +124,8 @@ def analyze(path: Path, structure: StructureModel) -> Analysis:
         bpm, beats, downbeats, sections = structure.run(path)
     samples = load_audio(path)
     bpm, beats, downbeats = _clean_grid(bpm, beats, downbeats)
+    stem_levels = getattr(structure, "stem_levels", None)
+    bar_stems, beat_drums = stem_levels(beats, downbeats) if stem_levels and sections else (None, None)
     key, key_fit = estimate_key_scored(samples, ANALYSIS_SR)
     return Analysis(
         duration=samples.size / ANALYSIS_SR,
@@ -137,4 +139,6 @@ def analyze(path: Path, structure: StructureModel) -> Analysis:
         energy_curve=energy_curve(samples, ANALYSIS_SR, downbeats),
         bar_levels=bar_levels(samples, ANALYSIS_SR, downbeats),
         bar_bands=bar_bands(samples, ANALYSIS_SR, downbeats),
+        bar_stems=bar_stems,
+        beat_drums=beat_drums,
     )

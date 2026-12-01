@@ -39,6 +39,13 @@ class Analysis:
     # mixer's EQ splits a track into. What the cue page draws, and where a part of the
     # track comes in or drops out. None for a track analysed before this was kept.
     bar_bands: list[tuple[float, float, float, float]] | None = None
+    # (bar start seconds, drums dB, bass dB, vocals dB, other dB) for every bar, from the
+    # four stems the section model separates the track into; and the drums' level on every
+    # beat of `beats`. Unlike a frequency range, a stem is one instrument: a bass riser is
+    # not drums, a synth is not a vocal. None when the stems were not kept (the energy-only
+    # structure fallback, or a track analysed before R95).
+    bar_stems: list[tuple[float, float, float, float, float]] | None = None
+    beat_drums: list[float] | None = None
 
 
 @dataclass(frozen=True)

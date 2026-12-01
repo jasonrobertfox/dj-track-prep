@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Protocol
 
 import librosa
+import numpy as np
+import soundfile as sf
 
 from trackprep.analysis import ANALYSIS_SR, load_audio
 from trackprep.config import Settings
@@ -26,6 +28,9 @@ INSTALL_HINTS: dict[str, str] = {
     "allin1": "install it with pip install allin1",
 }
 SILENCE_LABELS = ("start", "end")  # all-in-one marks silence before and after the music
+STEM_NAMES = ("drums", "bass", "vocals", "other")  # the order `bar_stems` keeps them in
+STEM_FRAME_SECONDS = 0.01  # each stem is kept only as its power every hundredth of a second
+_STEM_FLOOR = 1e-12
 DIRECT_SUFFIXES = (".wav", ".flac")  # what the section model reads without extra packages
 MODEL_SR = 44100
 BEATS_PER_BAR = 4
@@ -45,6 +50,7 @@ class AllInOneStructure:
         if package not in PACKAGES:
             raise ValueError(f"unknown structure package {package!r}; expected one of {sorted(PACKAGES)}")
         self.package = package
+        self._stems: dict[str, np.ndarray] | None = None  # of the track last run
 
     def run(self, path: Path) -> tuple[float, list[float], list[float], list[Section]]:
         module = _import(self.package)
@@ -54,9 +60,11 @@ class AllInOneStructure:
                 out_dir=None,
                 demix_dir=str(Path(tmp) / "demix"),
                 spec_dir=str(Path(tmp) / "spec"),
-                keep_byproducts=False,
+                # Kept until this folder is removed, so the stems can be measured (R95).
+                keep_byproducts=True,
                 multiprocess=False,
             )
+            self._stems = _read_stems(Path(tmp) / "demix")
         sections = [
             Section(float(s.start), float(s.end), s.label.lower())
             for s in result.segments
@@ -64,6 +72,53 @@ class AllInOneStructure:
         ]
         return (float(result.bpm), [float(b) for b in result.beats],
                 [float(d) for d in result.downbeats], sections)
+
+
+    def stem_levels(self, beats: list[float], downbeats: list[float]):
+        """(`bar_stems`, `beat_drums`) for the track last run, on the given beats and bar
+        lines; (None, None) when its stems could not be read. Lets go of the stems."""
+        stems, self._stems = self._stems, None
+        if not stems or not downbeats:
+            return None, None
+        length = min(len(power) for power in stems.values()) * STEM_FRAME_SECONDS
+
+        def level(power: np.ndarray, start: float, end: float) -> float:
+            lo = int(start / STEM_FRAME_SECONDS)
+            hi = max(lo + 1, int(end / STEM_FRAME_SECONDS))
+            piece = power[lo:hi]
+            return round(float(10 * np.log10(piece.mean() + _STEM_FLOOR)), 2) if piece.size else -120.0
+
+        bars = sorted(downbeats)
+        bar_stems = [(float(start), *(level(stems[name], start, end) for name in STEM_NAMES))
+                     for start, end in zip(bars, bars[1:] + [length])]
+        ticks = sorted(beats)
+        beat_drums = [level(stems["drums"], start, end)
+                      for start, end in zip(ticks, ticks[1:] + [length])]
+        return bar_stems, beat_drums
+
+
+def _read_stems(demix_dir: Path) -> dict[str, np.ndarray] | None:
+    """Each stem the section model wrote under `demix_dir`, as its mean power every
+    hundredth of a second (a whole stem's audio is never held). None if they are not
+    there or cannot be read: the stems are an extra, and never cost the track."""
+    try:
+        folder = next(demix_dir.glob("*/*/drums.wav")).parent
+        stems = {}
+        for name in STEM_NAMES:
+            with sf.SoundFile(str(folder / f"{name}.wav")) as f:
+                hop = max(1, int(round(f.samplerate * STEM_FRAME_SECONDS)))
+                frames = []
+                for block in f.blocks(blocksize=hop * 500, dtype="float32", always_2d=True):
+                    mono = block.mean(axis=1)
+                    whole = len(mono) // hop * hop
+                    if whole:
+                        frames.append(np.square(mono[:whole], dtype=np.float64)
+                                      .reshape(-1, hop).mean(axis=1))
+                stems[name] = np.concatenate(frames) if frames else np.zeros(0)
+        return stems
+    except Exception:
+        log.exception("could not read the stems the section model made; carrying on without")
+        return None
 
 
 class EnergyStructure:

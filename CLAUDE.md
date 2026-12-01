@@ -118,6 +118,8 @@ Settings and the database live in `~/.trackprep/`.
     uv run trackprep playlist     # read the playlist, list songs with no file yet
     uv run trackprep unzip        # open every zip in the intake folder, no models needed
     uv run trackprep process <file.mp3>
+    uv run trackprep covers       # real covers from the playlist's pictures (needs internet)
+    uv run trackprep stems        # measure stems for tracks processed before R95 (slow)
     uv run trackprep rewrite-cues --all
 
 `ffmpeg` must be on the PATH (leveling and several tests use it). Check a test run's exit

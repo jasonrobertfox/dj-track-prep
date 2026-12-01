@@ -471,9 +471,27 @@ Made with Jason in Claude Code, after the first build.
   fixed in the middle. Dragging the waveform moves the cue; it snaps to the nearest beat
   unless "Snap to beat" is off; four buttons step by a beat or a bar; every move plays
   from the new spot; Save writes it and Cancel drops it. Nothing is written until Save.
+- **R95.** The stems are measured and kept. The section model already separates every
+  track into drums, bass, vocals and the rest (Demucs) and used to delete them unread. Now
+  `AllInOneStructure` reads each stem's power every hundredth of a second before the
+  temporary folder goes, and the analysis keeps `bar_stems` (each stem's level per bar)
+  and `beat_drums` (the drums' level per beat). Only numbers are kept, never stem audio.
+  `trackprep stems` fills them in for tracks processed before this: it runs the section
+  model again for its stems only and keeps the track's own beats and bars. It takes about
+  a minute and a half a track on Jason's PC (97 s measured on one), is safe to stop and
+  run again, and touches no music file and no cue. *Not done:* nothing uses the stems
+  yet. The plan is vocals in and out as cues, the kick apart from the bassline, and drop
+  timing from the drums; the rules wait for the numbers from the whole library, as the
+  bass rule did. *Seen on the one track tried (Crave You):* the drum stem ramps in over
+  the two bars before the drop (a roll in the build-up), so drums alone do not mark the
+  drop either; the bass stem does (9 to 11 dB under until the drop, then full), and the
+  drums show the one silent beat just before it. *Also seen:* a second run of the section
+  model moved beats by up to 0.02 s and changed a section or two, so it is not exactly
+  repeatable; the stems are measured on the grid already stored.
 
 Not done yet, agreed or proposed in the same session:
 
+- Using the stems for cues (R95).
 - Adding a cue on an empty pad, deleting one, or renaming one from the page.
 - Running `trackprep covers` by itself when a new track is filed.
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file

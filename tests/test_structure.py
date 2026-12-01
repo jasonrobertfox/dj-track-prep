@@ -81,7 +81,7 @@ def test_all_in_one_byproducts_go_to_a_temporary_directory(monkeypatch, make_mp3
     calls = _fake_allin1(monkeypatch, "allin1", _result(120, [0.5, 1.0], [0.5], []))
     AllInOneStructure("allin1").run(make_mp3(seconds=2))
     kwargs = calls[0][1]
-    assert kwargs["keep_byproducts"] is False
+    assert kwargs["keep_byproducts"] is True  # kept until the temporary folder goes, for the stems
     assert kwargs["out_dir"] is None
     assert Path(kwargs["demix_dir"]).is_absolute() and Path(kwargs["spec_dir"]).is_absolute()
 

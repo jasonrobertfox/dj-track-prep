@@ -109,6 +109,12 @@ def _parser() -> argparse.ArgumentParser:
         "unzip", help="open every zip in the intake folder now; needs no models")
     unzip.set_defaults(handler=_unzip)
 
+    stems = commands.add_parser(
+        "stems",
+        help="separate each processed track into drums, bass, vocals and the rest again, "
+             "and keep how loud each is bar by bar (slow: a minute or two a track)")
+    stems.set_defaults(handler=_stems)
+
     reguess = commands.add_parser(
         "reguess",
         help="guess mood words and missing keys again for tracks already processed "
@@ -317,6 +323,41 @@ def _unzip(settings: Settings, args: argparse.Namespace) -> int:
             print(f"{path.name}: left alone -- could not unpack it ({e}).", flush=True)
         else:
             print(f"{path.name}: unpacked {len(files)} files into the intake folder", flush=True)
+    return 1 if failed else 0
+
+
+def _stems(settings: Settings, args: argparse.Namespace) -> int:
+    """Measure the four stems of every processed track that has no stem levels yet.
+
+    Only the stored analysis gains two fields; no music file and no cue is touched. The
+    track's own beats and bar lines are kept: the section model is run again only for its
+    stems. A track already done is skipped, so this can be stopped and run again.
+    """
+    structure = get_structure_model(settings)
+    if not hasattr(structure, "stem_levels"):
+        print("The section model is not installed, so there are no stems to measure.")
+        return 1
+    done = failed = 0
+    with Store(settings.db_path, settings.mood_prompts) as store:
+        tracks = list(reversed(store.recent_tracks(limit=EVERY_TRACK)))  # oldest first
+        todo = [t for t in tracks if t["analysis"].bar_stems is None and t["analysis"].sections
+                and t["path"].is_file()]
+        print(f"{len(todo)} of {len(tracks)} tracks need their stems measured.", flush=True)
+        for n, track in enumerate(todo, start=1):
+            a, path = track["analysis"], track["path"]
+            try:
+                structure.run(path)
+                bar_stems, beat_drums = structure.stem_levels(a.beats, a.downbeats)
+                if bar_stems is None:
+                    raise RuntimeError("the stems could not be read")
+                store.set_stems(track["id"], bar_stems, beat_drums)
+                done += 1
+                print(f"{n}/{len(todo)} {path.name}: stems measured", flush=True)
+            except Exception as e:
+                log.exception("%s: could not measure its stems", path.name)
+                failed += 1
+                print(f"{n}/{len(todo)} {path.name}: could not measure its stems: {e}", flush=True)
+    print(f"Done. {done} measured, {failed} failed.")
     return 1 if failed else 0
 
 
