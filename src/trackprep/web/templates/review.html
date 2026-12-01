@@ -12,7 +12,7 @@
   <div class="tools">
     <button type="button" class="small edit-name">Edit name</button>
     <button type="button" class="small edit-key" data-key="{{ t.camelot or '' }}">{{ "Change key" if t.camelot else "Set key" }}</button>
-    <a class="small" href="/tracks/{{ t.id }}/cues">Cues</a>
+    <a class="small cues" href="/tracks/{{ t.id }}/cues">Preview cues and phrases</a>
     <button type="button" class="small remove-track" data-name="{{ t.name }}">Remove</button>
   </div>
   <form class="name-form" hidden>
@@ -82,6 +82,7 @@
   a.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted);
             border: 1px solid var(--line); border-radius: 22px; background: #2a2a2a;
             display: inline-flex; align-items: center; text-decoration: none; }
+  a.small.cues { color: var(--text); border-color: var(--accent); }
   .name-form { margin: 10px 0 0; display: grid; gap: 8px; }
   .name-form[hidden] { display: none; }
   .name-form label { display: grid; gap: 2px; font-size: .8em; color: var(--muted); }
