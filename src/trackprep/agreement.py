@@ -96,7 +96,7 @@ def drop_beats(samples: np.ndarray, a: Analysis, at: list[float]) -> dict[float,
 
 def unsure_names(cues: list[Cue]) -> list[str]:
     """The names of the cues marked as unsure, without the mark."""
-    return [c.name[: -len(UNSURE)] for c in cues if c.name.endswith(UNSURE)]
+    return [c.name[: -len(UNSURE)] for c in cues if c.name.endswith(UNSURE) and not c.edited]
 
 
 def votes(path: Path, a: Analysis, at: list[float], embedder) -> dict[float, int | None]:

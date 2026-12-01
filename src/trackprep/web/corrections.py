@@ -31,9 +31,10 @@ from trackprep.cues import (ADDED, CUE, HOT_NAMES, MAX_CUES, SERATO_COLORS, STAR
                             standard_name, stands_in)
 from trackprep.flags import (
     FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
-    UNSURE_CUES_START, WEAK_KEY_START,
+    KEY_SUGGESTED_START, KEYS_DIFFER_START, UNSURE_CUES_START, WEAK_KEY_START,
 )
 from trackprep.models import Cue, Loop, TrackName
+from trackprep.twoway import STALE, adopt
 from trackprep.moods import MoodModel
 from trackprep.store import Store
 from trackprep.tags import (move_into, rename_in_place, write_key, write_moods, write_name,
@@ -217,7 +218,7 @@ class Corrections:
                 if generated and self._cover_is_ours(track):
                     moods = [w for w in self.store.vocabulary() if w in words]
                     cover = generate_cover(name, track["analysis"].energy_curve, moods, energy)
-                write_name(path, name, artwork=cover)
+                write_name(path, name, artwork=cover, key=to_camelot(track["analysis"].key))
             except (OSError, MutagenError) as e:
                 log.warning("%s: could not write the new name: %s", path.name, e)
                 raise Conflict(FILE_LOCKED) from e
@@ -243,13 +244,18 @@ class Corrections:
             if not path.is_file():
                 raise Gone(FILE_GONE)
             try:
-                write_key(path, code)
+                write_key(path, code, track["name"])
             except (OSError, MutagenError) as e:
                 log.warning("%s: could not write the key: %s", path.name, e)
                 raise Conflict(FILE_LOCKED) from e
             self.store.set_key(track_id, from_camelot(code))
+            # He has listened and set it: the key flags go, a second listener's doubt too,
+            # and the second listener does not dispute it again (R114).
+            self.store.set_checks(track_id, {**(track.get("checks") or {}), "key_relation": "set"},
+                                  track["flags"])
             self.store.set_flags(track_id, [f for f in track["flags"]
-                                            if f != FLAG_NO_KEY and not f.startswith(WEAK_KEY_START)])
+                                            if f != FLAG_NO_KEY and not f.startswith(
+                                                (WEAK_KEY_START, KEYS_DIFFER_START, KEY_SUGGESTED_START))])
 
     def move_cue(self, track_id: int, pad: int, seconds: float, was: float, name: str) -> None:
         """The owner's own placing of one cue: it moves to `seconds`, in the file and in the
@@ -267,7 +273,7 @@ class Corrections:
             path = track["path"]
             if not path.is_file():
                 raise Gone(FILE_GONE)
-            saved = self.store.get_cues(track_id)
+            saved = self._take_serato(track_id, path) if pad != START_PAD else self.store.get_cues(track_id)
             shown = next((c for c in saved if c.pad == pad), None)
             if shown is None:
                 raise NotFound(NO_SUCH_CUE)
@@ -292,8 +298,6 @@ class Corrections:
                     # set them.
                     write_start(path, round(seconds, 3))
                 else:
-                    if as_in_file(serato.read_cues(path)) != as_in_file(saved):
-                        raise Conflict(CUES_CHANGED_ELSEWHERE)
                     serato.write_cues(path, moved, replace=True)
             except CorrectionError:
                 raise
@@ -501,7 +505,7 @@ class Corrections:
             if _parts(standard_name(cue.name))[0] == base:
                 return saved  # the name it has already
             name = next_name(base, [c.name for c in saved if c is not cue])
-            mine = self._his(cue, name=name)
+            mine = self._his(cue, name=name, by=None)  # named on the page: colored by name
             if base == CUE or not stands_in(cue):
                 # Named Cue, it is a spot of his own and stands in for no pick: the pick it
                 # was is remembered as deleted, so it does not come back beside it. One that
@@ -554,15 +558,12 @@ class Corrections:
             path = track["path"]
             if not path.is_file():
                 raise Gone(FILE_GONE)
-            saved = self.store.get_cues(track_id)
+            saved = self._take_serato(track_id, path)
             new = paint(sorted(change(track, saved), key=lambda c: c.pad),
                         palette(self.store.cue_colors()))
             if new == saved:
                 return
             try:
-                # Color included: a cue recolored in the DJ software is not undone.
-                if as_in_file(serato.read_cues(path)) != as_in_file(saved):
-                    raise Conflict(CUES_CHANGED_ELSEWHERE)
                 serato.write_cues(path, new, replace=True)
             except CorrectionError:
                 raise
@@ -575,6 +576,27 @@ class Corrections:
             if unsure:
                 flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
             self.store.set_flags(track_id, flags)
+
+    def _take_serato(self, track_id: int, path) -> list[Cue]:
+        """The track's cues, after taking into the record any change made in Serato since
+        (R113). Called under the lock. Raises Conflict when the file cannot be read."""
+        saved = self.store.get_cues(track_id)
+        try:
+            in_file = serato.read_cues(path)
+            if not in_file and serato.has_cues(path):
+                # Its cues are only in Serato's older cue block, which is not read here.
+                raise Conflict(CUES_CHANGED_ELSEWHERE)
+            taken = adopt(saved, in_file, self.store.written_cues(track_id))
+        except CorrectionError:
+            raise
+        except (OSError, MutagenError, ValueError) as e:
+            log.warning("%s: could not read its cues: %s", path.name, e)
+            raise Conflict(FILE_LOCKED) from e
+        if taken is None or taken == STALE:
+            return saved  # an older copy of the tool's own: the edit puts the current ones back
+        cues, gone = taken
+        self.store.save_cues(track_id, cues, removed=gone)
+        return cues
 
     @staticmethod
     def _shown(saved: list[Cue], pad: int, was: float, shown: str) -> Cue:

@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     cover_hash TEXT,
     gain_steps INTEGER NOT NULL DEFAULT 0,
     measured_lufs REAL,
-    flags TEXT
+    flags TEXT,
+    checks TEXT
 );
 CREATE TABLE IF NOT EXISTS cues (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -38,7 +39,8 @@ CREATE TABLE IF NOT EXISTS cues (
     name TEXT NOT NULL,
     color TEXT NOT NULL,
     edited INTEGER NOT NULL DEFAULT 0,
-    origin REAL
+    origin REAL,
+    by TEXT
 );
 CREATE TABLE IF NOT EXISTS lyrics (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -50,6 +52,14 @@ CREATE TABLE IF NOT EXISTS lyrics (
 CREATE TABLE IF NOT EXISTS cue_colors (
     name TEXT PRIMARY KEY,
     color TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cue_writes (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    pad INTEGER NOT NULL,
+    ms INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    UNIQUE (track_id, pad, ms, name, color)
 );
 CREATE TABLE IF NOT EXISTS cue_removals (
     track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -171,11 +181,21 @@ class Store:
             if "cue_version" not in columns:  # a database made before cues had a model version
                 self._db.execute(
                     "ALTER TABLE tracks ADD COLUMN cue_version INTEGER NOT NULL DEFAULT 0")
+            if "checks" not in columns:  # made before the second opinions on key and grid (R114)
+                self._db.execute("ALTER TABLE tracks ADD COLUMN checks TEXT")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(cues)")}
             if "edited" not in columns:  # a database made before cues could be moved by hand
                 self._db.execute("ALTER TABLE cues ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
             if "origin" not in columns:  # made before a moved cue remembered where it came from
                 self._db.execute("ALTER TABLE cues ADD COLUMN origin REAL")
+            if "by" not in columns:  # made before cues set in Serato came back (R113)
+                self._db.execute("ALTER TABLE cues ADD COLUMN by TEXT")
+            if not self._db.execute("SELECT 1 FROM cue_writes LIMIT 1").fetchone():
+                # What the records hold now is what the tool wrote into the files.
+                self._db.execute(
+                    "INSERT OR IGNORE INTO cue_writes (track_id, pad, ms, name, color)"
+                    " SELECT track_id, pad, CAST(ROUND(seconds * 1000) AS INTEGER), name, UPPER(color)"
+                    " FROM cues WHERE pad >= 1")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(lyrics)")}
             if columns and "checked" not in columns:  # made before lyrics were checked
                 self._db.execute("ALTER TABLE lyrics ADD COLUMN checked TEXT")
@@ -240,6 +260,7 @@ class Store:
             "measured_lufs": row["measured_lufs"],
             "flags": json.loads(row["flags"]) if row["flags"] else [],
             "cue_version": row["cue_version"],
+            "checks": json.loads(row["checks"]) if "checks" in row.keys() and row["checks"] else None,
         }
 
     @_locked
@@ -305,6 +326,13 @@ class Store:
         with self._db:
             self._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?",
                              (json.dumps(analysis), track_id))
+
+    @_locked
+    def set_checks(self, track_id: int, result: dict, flags: list[str]) -> None:
+        """The second opinions on the track's key and grid, and its flags, together."""
+        with self._db:
+            self._db.execute("UPDATE tracks SET checks = ?, flags = ? WHERE id = ?",
+                             (json.dumps(result), json.dumps(list(flags)) if flags else None, track_id))
 
     @_locked
     def set_flags(self, track_id: int, flags: list[str]) -> None:
@@ -436,12 +464,18 @@ class Store:
         with self._db:
             self._db.execute("DELETE FROM cues WHERE track_id = ?", (track_id,))
             self._db.executemany(
-                "INSERT INTO cues (track_id, pad, seconds, name, color, edited, origin)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [(track_id, c.pad, c.seconds, c.name, c.color, int(c.edited), c.origin)
+                "INSERT INTO cues (track_id, pad, seconds, name, color, edited, origin, by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [(track_id, c.pad, c.seconds, c.name, c.color, int(c.edited), c.origin, c.by)
                  for c in cues])
             self._db.executemany("INSERT INTO cue_removals (track_id, seconds) VALUES (?, ?)",
                                  [(track_id, round(at, 3)) for at in removed])
+            # Every hot cue the record has ever had, so an older copy of the file coming
+            # back can be told from his edits in Serato (R113).
+            self._db.executemany(
+                "INSERT OR IGNORE INTO cue_writes (track_id, pad, ms, name, color) VALUES (?, ?, ?, ?, ?)",
+                [(track_id, c.pad, round(c.seconds * 1000), c.name, c.color.upper())
+                 for c in cues if c.pad >= 1])
             for old, new in moved:
                 self._db.execute("UPDATE cue_removals SET seconds = ? WHERE track_id = ? AND seconds = ?",
                                  (round(new, 3), track_id, old))
@@ -449,10 +483,10 @@ class Store:
     @_locked
     def get_cues(self, track_id: int) -> list[Cue]:
         rows = self._db.execute(
-            "SELECT pad, seconds, name, color, edited, origin FROM cues"
+            "SELECT pad, seconds, name, color, edited, origin, by FROM cues"
             " WHERE track_id = ? ORDER BY pad", (track_id,))
-        return [Cue(r["pad"], r["seconds"], r["name"], r["color"], bool(r["edited"]), r["origin"])
-                for r in rows]
+        return [Cue(r["pad"], r["seconds"], r["name"], r["color"], bool(r["edited"]), r["origin"],
+                    r["by"]) for r in rows]
 
     # -- cue colors (R109) and the picks he deleted ---------------------------
 
@@ -466,6 +500,12 @@ class Store:
         with self._db:
             self._db.execute("INSERT INTO cue_colors (name, color) VALUES (?, ?)"
                              " ON CONFLICT(name) DO UPDATE SET color = excluded.color", (name, color))
+
+    @_locked
+    def written_cues(self, track_id: int) -> set[tuple[int, int, str, str]]:
+        """Every hot cue the track's record has had: (pad, milliseconds, name, color)."""
+        return {(r["pad"], r["ms"], r["name"], r["color"]) for r in self._db.execute(
+            "SELECT pad, ms, name, color FROM cue_writes WHERE track_id = ?", (track_id,))}
 
     @_locked
     def removed_cues(self, track_id: int) -> list[float]:

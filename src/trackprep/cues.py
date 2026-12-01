@@ -157,9 +157,10 @@ def palette(chosen: dict[str, str]) -> dict[str, str]:
 
 
 def paint(cues: list[Cue], colors: dict[str, str]) -> list[Cue]:
-    """`cues`, each in its name's color. Colors follow names, on every track (R109)."""
-    return [c if c.color.upper() == color_of(c.name, colors) else
-            Cue(c.pad, c.seconds, c.name, color_of(c.name, colors), c.edited, c.origin)
+    """`cues`, each in its name's color. Colors follow names, on every track (R109); a cue
+    he set in Serato keeps the color it has there (R113)."""
+    return [c if c.by or c.color.upper() == color_of(c.name, colors) else
+            Cue(c.pad, c.seconds, c.name, color_of(c.name, colors), c.edited, c.origin, c.by)
             for c in cues]
 
 
@@ -471,7 +472,7 @@ def with_edited(old: list[Cue], new: list[Cue], tolerance: float,
         # against where that pick is now.
         origin = picks[i].seconds if i is not None else cue.origin
         name = standard_name(cue.name).removesuffix(UNSURE)
-        result.append(Cue(cue.pad, cue.seconds, name, cue.color, True, origin))
+        result.append(Cue(cue.pad, cue.seconds, name, cue.color, True, origin, cue.by))
         held.add(cue.pad)
     displaced: list[Cue] = []
     for i, pick in enumerate(picks):

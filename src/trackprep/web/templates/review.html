@@ -5,7 +5,7 @@
     <button type="button" class="play" data-name="{{ t.name }}" aria-label="Play {{ t.name }}"{% if t.missing %} disabled{% endif %}>&#9654;</button>
     <div class="name">{{ t.name }} <span class="badge">Confirmed</span>
       <div class="facts">
-        {%- if t.camelot %}<b class="key">{{ t.camelot }}</b> {{ t.key }} &middot; mixes with {{ t.mixes_with | join(", ") }}{% else %}no key{% endif %}
+        {%- if t.camelot %}<b class="key">{{ t.camelot }}</b> {{ t.key }}{% if t.key2 %} <span class="key2" title="A second key listener hears {{ t.key2 }}">(or {{ t.key2 }}?)</span>{% endif %} &middot; mixes with {{ t.mixes_with | join(", ") }}{% else %}no key{% if t.key2 %} <span class="key2">({{ t.key2 }}?)</span>{% endif %}{% endif %}
         {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}</div>
     </div>
   </div>
@@ -15,7 +15,7 @@
     {%- if c.empty %}
     <button type="button" class="cue empty" data-pad="{{ c.pad }}" title="Pad {{ c.pad }} is empty" aria-label="Pad {{ c.pad }} is empty: add a cue on it"{% if t.missing %} disabled{% endif %}>+</button>
     {%- else %}
-    <button type="button" class="cue{% if c.edited %} mine{% endif %}" data-seconds="{{ c.seconds }}" data-pad="{{ c.pad }}" data-name="{{ c.name }}" data-color="{{ c.color }}" data-short="{{ c.short }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, {{ c.where }}{% if c.edited %}, placed by you{% endif %}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}><b>{{ c.short }}</b><small>{{ c.clock }}</small></button>
+    <button type="button" class="cue{% if c.edited %} mine{% endif %}{% if c.by %} fromdj{% endif %}" data-seconds="{{ c.seconds }}" data-pad="{{ c.pad }}" data-name="{{ c.name }}" data-color="{{ c.color }}" data-short="{{ c.short }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, {{ c.where }}{% if c.by == "serato" %}, set by you in Serato{% elif c.edited %}, placed by you{% endif %}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}><b>{{ c.short }}</b><small>{{ c.clock }}</small></button>
     {%- endif %}
     {%- endfor %}
   </div>
@@ -114,6 +114,7 @@
   button.cue.drop { outline: 2px dashed #fff; outline-offset: 1px; }
   button.cue.on { outline: 2px solid var(--on); outline-offset: 1px; }
   button.cue.mine { box-shadow: inset 0 -3px 0 #fff; }
+  button.cue.fromdj { box-shadow: inset 0 -3px 0 #ffb347; }  /* set by him in Serato (R113) */
   canvas.wave { display: block; width: 100%; height: 40px; margin-top: 6px; border-radius: 4px;
                 background: #161616; cursor: pointer; }
   button.cue.sel { outline: 2px solid #fff; outline-offset: 1px; }
@@ -172,6 +173,7 @@
   #working a { color: var(--accent); }
   .facts { color: var(--muted); font-size: .8em; font-weight: 400; }
   .facts .key { color: var(--text); }
+  .facts .key2 { color: var(--warn); }
   .flags { list-style: none; margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--warn);
            color: var(--warn); font-size: .9em; }
   .badge { display: none; color: var(--on); font-size: .8em; font-weight: 400; }

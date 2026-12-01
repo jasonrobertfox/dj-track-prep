@@ -432,7 +432,7 @@ def _reguess(settings: Settings, args: argparse.Namespace) -> int:
                 if track["analysis"].key is None:
                     key, fit = estimate_key_scored(samples, ANALYSIS_SR)
                     if key is not None:
-                        write_key(track["path"], to_camelot(key))
+                        write_key(track["path"], to_camelot(key), track["name"])
                         store.set_key(track_id, key, fit)
                         keyed += 1
                         flags = [f for f in flags if f != FLAG_NO_KEY]

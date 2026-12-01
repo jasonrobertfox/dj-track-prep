@@ -182,12 +182,14 @@ def test_a_cue_cannot_be_dragged_off_the_pads(client, processed_track, store, to
     assert r.status_code == 422 and path.read_bytes() == data
 
 
-def test_an_edit_on_a_file_changed_in_the_dj_software_is_refused(client, processed_track, store):
+def test_an_edit_on_a_file_changed_in_serato_keeps_seratos_cues(client, processed_track, store):
+    """R113: Serato's cues are taken into the record first; the edit is made on top of them."""
     track_id, path = processed_track
     serato.write_cues(path, [Cue(1, 5.0, "Theirs", "#CC0000")], replace=True)
-    data = path.read_bytes()
     r = client.post(f"/tracks/{track_id}/cues/8/add", json={"seconds": 99.5, "name": "Drop"})
-    assert r.status_code == 409 and path.read_bytes() == data
+    assert r.status_code == 200
+    assert [(c.pad, c.seconds, c.name) for c in serato.read_cues(path)] == [
+        (1, 5.0, "Theirs"), (8, 99.5, "Drop")]
 
 
 # --- colors by name -------------------------------------------------------------------------
@@ -228,12 +230,18 @@ def test_a_cue_recolored_in_the_dj_software_is_left_alone(client, processed_trac
     theirs = [Cue(c.pad, c.seconds, c.name, "#0044CC" if c.pad == 1 else c.color)
               for c in serato.read_cues(path)]
     serato.write_cues(path, theirs, replace=True)
-    data = path.read_bytes()
     client.post("/settings/cue-colors", json={"name": "Chorus", "color": "#CC0088"})
     worker = Recuer(store, threading.Lock(), embedder=object())
-    worker.step()
-    assert path.read_bytes() == data
-    assert worker.step() is False  # and it is not tried again and again
+    for _ in range(20):  # takes his Serato color in, then has nothing to repaint
+        if not worker.step():
+            break
+    # His Serato color on pad 1 is never painted over; the tool's own Chorus cues take the
+    # new Chorus color.
+    in_file = serato.read_cues(path)
+    assert next(c for c in in_file if c.pad == 1).color == "#0044CC"
+    assert all(c.color == "#CC0088" for c in in_file if c.pad != 1 and c.name.startswith("Chorus"))
+    assert next(c for c in store.get_cues(track_id) if c.pad == 1).color == "#0044CC"
+    assert worker.step() is False
 
 
 # --- found in review before it went live ------------------------------------------------------
@@ -293,11 +301,13 @@ def test_a_page_edit_never_undoes_a_color_set_in_the_dj_software(client, process
     track_id, path = processed_track
     theirs = [Cue(c.pad, c.seconds, c.name, "#0044CC" if c.pad == 1 else c.color) for c in serato.read_cues(path)]
     serato.write_cues(path, theirs, replace=True)
-    data = path.read_bytes()
     r = client.post(f"/tracks/{track_id}/cues/2/rename", json={**shown(store, track_id, 2), "to": "Drop"})
-    assert r.status_code == 409 and path.read_bytes() == data
+    assert r.status_code == 200
     r = client.post(f"/tracks/{track_id}/cues/2", json={"seconds": 40.0, **shown(store, track_id, 2)})
-    assert r.status_code == 409 and path.read_bytes() == data
+    assert r.status_code == 200
+    # The edits are made; his Serato color on pad 1 stays, in the file and in the record.
+    assert next(c for c in serato.read_cues(path) if c.pad == 1).color == "#0044CC"
+    assert next(c for c in store.get_cues(track_id) if c.pad == 1).by == "serato"
 
 
 def test_a_deleted_cue_and_its_removal_are_saved_together(client, processed_track, store, monkeypatch):

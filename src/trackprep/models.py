@@ -58,6 +58,9 @@ class Cue:
     # For a cue placed by hand: where the tool's own pick was when he moved it. That pick
     # is the one this cue stands in for, however far he moved it (R105).
     origin: float | None = None
+    # Where he set it, when it was not on the review page: "serato" (R113). A cue set in
+    # Serato keeps its Serato color.
+    by: str | None = None
 
 
 @dataclass(frozen=True)

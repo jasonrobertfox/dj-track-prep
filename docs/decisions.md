@@ -925,6 +925,66 @@ Made with Jason in Claude Code, after the first build.
   round; Out again moves the end. Half a bar joins the counts. A loop set by In and Out is
   named by its length in bars when that is a whole number of half bars, else "Loop". A
   saved loop made longer or shorter is moved in place when saved again (R108).
+- **R113.** The key at the front of the title tag, and two-way saving with Serato. Jason:
+  "add the key to front of title tag, not file name like you suggest, and have two way
+  saving for adjustments, you already have a convention to flag cues that i manualy set,
+  you could do the same for serato".
+  - **Key in the title:** the title tag reads "8A - Song (Remix)", so the key shows wherever
+    Serato shows the title and the list sorts by key. The file name and the record are
+    unchanged (renaming files would break Serato's links to them). A new track gets it when
+    it is tagged; a key corrected on the page changes it; the background worker puts it on
+    tracks done before, one at a time with the page up. A title changed in the DJ software
+    is never touched: only a title that is still the tool's own (with any key, or none) is
+    rewritten. A title read back has the key taken off, so a track dropped in again does not
+    become "8A - 8A - Song". Serato may need its own rescan of the tags to show the change.
+  - **Two-way:** what Serato does to a file's hot cues comes back into the record
+    (`twoway.adopt`), where it used to be only left alone. A cue moved, renamed or recolored
+    there is his (`edited`, `by = "serato"`) and keeps standing in for the pick it did; one
+    added there stands in for none; one taken off is gone, and the tool's pick is
+    remembered as deleted. A Serato color is kept: colors by name never paint over it. The
+    worker looks over the files for this, ten at a time whenever it has nothing else to do,
+    so every file every few minutes; the page also takes Serato's changes in before any edit
+    instead of refusing it. Only the record changes; the file is never written for this.
+    The start marker is the tool's own and is never touched. On the row, a cue set in
+    Serato has an orange line under it ("set by you in Serato"), where a cue placed on the
+    page has a white one.
+  - **An older copy is not an edit.** A file can come back with cues the tool wrote before
+    (a Google Drive sync conflict, or Serato writing back what it remembered from an
+    earlier load). Taken as his edits, that would pin old picks as his and delete newer
+    ones. So the record keeps every hot cue a track has had (`cue_writes`; seeded from the
+    records as they were on 2026-12-01, when every file matched its record), and names
+    from cue models before R106 ("Start" on a pad, "Bridge", "Highs in") count as the
+    tool's own too. A file with nothing new in it and cues the record no longer has is an
+    older copy: the worker puts the current cues back, and a page edit goes ahead over it.
+    Only taking cues off, with the rest as the record has them, counts as his removal. In a
+    file with both his edit and an old cue, only his edit is taken.
+  Reviewed before it went live (two reviewers, a skeptic on each finding): ten findings,
+  none that damaged a file, all fixed: the older copy above (the one that mattered); a file
+  with cues only in Serato's older cue block was edited over (it is refused again); a cue
+  from Serato renamed on the page kept its Serato color (it now takes the name's); a cue's
+  "?" from before it was his kept the track flagged; times off a whole millisecond read as
+  a change on every pass; the title step could write an old key back after a key was set
+  on the page; a page edit could write older flags over the second opinions; a key set by
+  ear was still disputed by the second listener, and the "(or 3B?)" hint stayed after it.
+  *Not two-way yet:* a title or a key changed in Serato is left alone but not taken into
+  the record.
+- **R114.** Second opinions on the key and the beat grid (`checks.py`), from the stems. Jason:
+  "do the second key checker for verification, beat grid check".
+  - **Key:** the first key is from the whole mix with the Krumhansl profiles; the second
+    listens to the bass and "other" stems only (no drums, no voice) and matches Temperley's
+    profiles. Measured on the library: the same key on 64 of 131 tracks, a fifth apart on
+    21, relative major and minor on 8 (those all mix), clearly different on 35, and 3 where
+    only the second found one. A clear difference flags the track with both keys ("2A or
+    3B") and shows "(or 3B?)" beside the key on the row; agreement takes away a weak-key
+    flag; setting the key on the page clears both. The key itself is never changed by it.
+  - **Beat grid:** a second tracker listens to the drums stem alone; the share of its beats
+    within 50 ms of the grid (after its own steady lag) is kept, and under half flags the
+    track to listen with Beat click. It agreed on 101 of 131 tracks; where it does not, it
+    is mostly sparse organic tracks where it follows the hi-hats. A bar-line check (where
+    the bass changes) was tried and dropped: it did not predict any of Jason's own 1 to 3
+    beat cue corrections. No half or double tempo error turned up in the grids.
+  Done by the background worker for every track with its stems kept, once per version of
+  the checks, with the page up.
 
 Not done yet, agreed or proposed in the same session:
 

@@ -128,13 +128,17 @@ def test_a_save_meant_for_another_cue_moves_nothing(client, processed_track, sto
     assert client.post(url, json={"seconds": 33.5, "was": shown.seconds, "name": shown.name + "?"}).status_code == 200
 
 
-def test_cues_changed_in_other_software_are_left_alone(client, processed_track, store):
+def test_cues_changed_in_serato_are_taken_in_before_a_move(client, processed_track, store):
+    """R113: where a file's cues were changed in Serato, the record takes them first. Here
+    every cue but one was taken off there, so the cue the page meant to move is gone."""
     track_id, path = processed_track
     theirs = [Cue(1, 5.0, "Mine", "#CC0000")]
     serato.write_cues(path, theirs, replace=True)  # as if set in Serato
-    r = move(client, store, track_id, 2, 33.5)
-    assert r.status_code == 409 and "other software" in r.json()["detail"]
-    assert marks(serato.read_cues(path)) == marks(theirs)
+    r = client.post(f"/tracks/{track_id}/cues/2", json={"seconds": 33.5, "was": 56.0, "name": "Chorus"})
+    assert r.status_code == 404
+    assert marks(serato.read_cues(path)) == marks(theirs)  # his file is not touched
+    mine = [c for c in store.get_cues(track_id) if c.pad >= 1]
+    assert [(c.pad, c.seconds, c.name, c.by) for c in mine] == [(1, 5.0, "Mine", "serato")]
 
 
 def test_a_cue_cannot_be_put_outside_the_track_or_on_an_empty_pad(client, processed_track, store):

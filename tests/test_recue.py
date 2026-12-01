@@ -137,17 +137,19 @@ def test_a_track_with_no_start_tag_gets_one_and_nothing_else_changes(store, proc
     assert store.get_track(track_id)["cue_version"] == MODEL_VERSION
 
 
-def test_a_file_changed_in_other_software_is_left_alone(worker, store, processed_track):
+def test_cues_changed_in_serato_are_kept_through_a_re_pick(worker, store, processed_track):
+    """R113: his Serato cue is taken in and kept exactly; the cues he took off there do not
+    come back; the new model's own picks fill the other pads."""
     track_id, path = processed_track
     theirs = [Cue(1, 5.0, "Mine", "#CC0000")]
     serato.write_cues(path, theirs, replace=True)
-    before = store.get_cues(track_id)
-    untouched = path.read_bytes()
     assert worker.step() is True
-    assert path.read_bytes() == untouched  # not even the start tag
-    assert marks(serato.read_cues(path)) == marks(theirs)
-    assert store.get_cues(track_id) == before
-    assert store.get_track(track_id)["cue_version"] == MODEL_VERSION  # not tried for ever
+    now = store.get_cues(track_id)
+    mine = next(c for c in now if c.pad == 1)
+    assert (mine.seconds, mine.name, mine.color, mine.by) == (5.0, "Mine", "#CC0000", "serato")
+    assert marks(serato.read_cues(path)) == marks(now)
+    assert not any(abs(c.seconds - 28.0) < 0.5 for c in now if c.pad >= 1)  # his deletions stand
+    assert store.get_track(track_id)["cue_version"] == MODEL_VERSION
 
 
 def test_a_track_that_fails_is_skipped_not_retried_for_ever(worker, store, processed_track, monkeypatch):

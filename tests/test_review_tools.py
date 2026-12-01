@@ -138,7 +138,10 @@ def test_a_new_name_goes_into_the_tags_the_file_name_and_the_store(client, store
     assert now["path"].is_file() and not track["path"].exists()
     tags = ID3(now["path"])
     assert tags["TPE1"].text[0] == "Nina Nesbitt"
-    assert tags["TIT2"].text[0] == "Somebody Special (Leon Lour Remix - Instrumental)"
+    from trackprep.camelot import to_camelot
+    key = to_camelot(now["analysis"].key)
+    title = "Somebody Special (Leon Lour Remix - Instrumental)"
+    assert tags["TIT2"].text[0] == (f"{key} - {title}" if key else title)  # key in front (R113)
     assert now["flags"] == [flags.FLAG_NO_MOODS]  # only the name flag is cleared
 
 

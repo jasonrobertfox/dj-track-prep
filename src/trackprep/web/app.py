@@ -156,7 +156,7 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
     # the current cue model in the background. The caller starts it: `app.state.recuer`.
     recuer = None
     if embedder is not None:
-        recuer = Recuer(store, fixes.lock, embedder,
+        recuer = Recuer(store, fixes.lock, embedder, settings=settings,
                         busy=lambda: bool(progress and progress.snapshot()["current"]))
     app.state.recuer = recuer
     # Every track's preview and waveform outline are made ahead of time in the background
@@ -511,7 +511,20 @@ def _row(store: Store, track: dict) -> dict:
             "flags": track["flags"], "duration": round(track["analysis"].duration, 3),
             "cues_behind": track["cue_version"] < MODEL_VERSION,
             "wave": _wave(track["analysis"]),
+            # What the second key listener heard, when it clearly differs (R114).
+            "key2": _second_key(track, code),
             "cues": _pads(store.get_cues(track["id"]))}
+
+
+def _second_key(track: dict, code: str | None) -> str | None:
+    """What the second key listener heard, when it clearly differs from the key the track
+    has now and he has not set the key by ear (R114)."""
+    from trackprep.checks import relation
+    done = track.get("checks") or {}
+    theirs = done.get("key")
+    if not theirs or done.get("key_relation") == "set":
+        return None
+    return theirs if relation(code, theirs) in ("other", "none") else None
 
 
 def _pads(cues) -> list[dict]:
@@ -528,7 +541,7 @@ def _pads(cues) -> list[dict]:
             continue
         shown.append({"short": short_name(c.name), "name": standard_name(c.name), "pad": c.pad,
                       "where": "not on a pad" if c.pad == START_PAD else f"pad {c.pad}",
-                      "edited": c.edited, "empty": False,
+                      "edited": c.edited, "empty": False, "by": c.by,
                       "seconds": round(c.seconds, 3), "clock": _clock(c.seconds),
                       "color": c.color, "ink": _ink(c.color)})
     return shown

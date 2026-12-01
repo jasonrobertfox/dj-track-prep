@@ -106,6 +106,8 @@ Jason before building; do not assume the Serato path stays the primary one.
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
   - `lyrics.py`, `lyrics_check.py` -- lyrics from each vocals stem with Whisper, checked
     against LRCLIB; kept in the record only (R111).
+  - `twoway.py` -- cues changed in Serato come back into the record (R113).
+  - `checks.py` -- second opinions on the key and the beat grid, from the stems (R114).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.
   - `artwork.py`, `lookup.py` -- cover image; optional online lookup.
   - `store.py`, `config.py`, `models.py`, `cli.py`.
@@ -146,11 +148,14 @@ Each of these was a bug or a near miss during the build.
   the real name in one step.
 - **Leveling keeps a change only if every check passes**, and only ever touches the pipeline's
   private working copy. A refusal leaves the track at its own level; it never fails the track.
+- **The title tag starts with the key** ("8A - Song", R113); the file name does not. A title
+  changed in the DJ software is never rewritten.
 - **Never overwrite a cue that exists.** Auto cues fill empty pads only. `rewrite-cues` needs
   `--replace` to do otherwise. The one exception is what Jason does himself on the review page:
   move, add, rename, delete, or drag to another pad (R93, R109). That is saved and marked
   `edited`, and no later cue model changes its time, pad or name; a deleted pick never comes
   back. Colors follow names (settings page); a color set in Serato is never undone.
+  What Jason changes in Serato comes back into the record as his (`by = "serato"`, R113).
 - **Never replace artwork the tool did not make**, and never revert edits made in the DJ
   software. Review-page corrections write only mood words, the energy comment and the tool's
   own cover, plus the artist, title or key when Jason types a new one there (R63), the

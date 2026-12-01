@@ -44,13 +44,48 @@ _STEP_DB = 1.5  # one global_gain step, as in loudness.STEP_DB
 log = logging.getLogger(__name__)
 
 
+# The key at the front of the title tag (R113): "8A - Song (Remix)". Serato hides the key
+# column in places, so the key shows wherever the title does, and sorting by title sorts by
+# key. Only the title tag carries it; the file name and the record do not.
+_KEY_IN_TITLE = re.compile(r"^(1[0-2]|[1-9])[AB] - ")
+_CAMELOT = re.compile(r"(1[0-2]|[1-9])[AB]")
+
+
+def title_text(name: TrackName, key: str | None = None) -> str:
+    """The title tag for `name`: "Title (Version)", with the Camelot `key` in front when
+    there is one: "8A - Title (Version)"."""
+    title = f"{name.title} ({name.version})" if name.version else name.title
+    return f"{key} - {title}" if key and _CAMELOT.fullmatch(key) else title
+
+
+def without_key(title: str | None) -> str | None:
+    """A title tag without the key the tool put in front of it."""
+    return _KEY_IN_TITLE.sub("", title, count=1) if title else title
+
+
 def read_basic_tags(path: Path) -> tuple[str | None, str | None]:
-    """(artist, title) from the file's ID3 tag; None for a missing or blank value."""
+    """(artist, title) from the file's ID3 tag, the title without a key in front; None for
+    a missing or blank value."""
     try:
         tags = ID3(path)
     except ID3NoHeaderError:
         return None, None
-    return _first_text(tags, "TPE1"), _first_text(tags, "TIT2")
+    return _first_text(tags, "TPE1"), without_key(_first_text(tags, "TIT2"))
+
+
+def read_title(path: Path) -> str | None:
+    """The title tag as the file holds it."""
+    try:
+        return _first_text(ID3(path), "TIT2")
+    except ID3NoHeaderError:
+        return None
+
+
+def write_title(path: Path, title: str) -> None:
+    """Write only the title tag, through `atomic.save_atomically`."""
+    tags, version = _load_keeping_version(path)
+    tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
 def write_tags(
@@ -81,7 +116,7 @@ def write_tags(
     except ID3NoHeaderError:
         tags = ID3()
 
-    title = f"{name.title} ({name.version})" if name.version else name.title
+    title = title_text(name, key)
     tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
     tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
     _set_moods(tags, moods, energy, artwork)
@@ -164,11 +199,13 @@ def write_cover(path: Path, artwork: bytes) -> None:
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
-def write_name(path: Path, name: TrackName, artwork: bytes | None = None) -> None:
+def write_name(path: Path, name: TrackName, artwork: bytes | None = None,
+               key: str | None = None) -> None:
     """Write only the artist and title (and, when `artwork` is given, the front cover),
-    through `atomic.save_atomically`. For a name the owner corrected on the review page."""
+    through `atomic.save_atomically`. For a name the owner corrected on the review page.
+    The title gets the Camelot `key` in front when there is one (R113)."""
     tags, version = _load_keeping_version(path)
-    title = f"{name.title} ({name.version})" if name.version else name.title
+    title = title_text(name, key)
     tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
     tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
     if artwork is not None:
@@ -176,10 +213,16 @@ def write_name(path: Path, name: TrackName, artwork: bytes | None = None) -> Non
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
-def write_key(path: Path, key: str) -> None:
-    """Write only the key tag, through `atomic.save_atomically`."""
+def write_key(path: Path, key: str, name: TrackName | None = None) -> None:
+    """Write the key tag, through `atomic.save_atomically`. With the track's `name`, the
+    title tag gets the new key in front too, but only when it holds the tool's own title
+    (with any key, or none): a title changed in the DJ software is left as it is (R113)."""
     tags, version = _load_keeping_version(path)
     tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
+    if name is not None:
+        now = _first_text(tags, "TIT2")
+        if now is not None and without_key(now) == title_text(name):
+            tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title_text(name, key)])])
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
