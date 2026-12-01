@@ -25,7 +25,7 @@ from mutagen import MutagenError
 from trackprep.artwork import embedded_pictures, generate_cover
 from trackprep import serato
 from trackprep.camelot import from_camelot, to_camelot
-from trackprep.cues import UNSURE, marks
+from trackprep.cues import START_PAD, UNSURE, marks, standard_name
 from trackprep.flags import (
     FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
     UNSURE_CUES_START, WEAK_KEY_START,
@@ -251,21 +251,26 @@ class Corrections:
             shown = next((c for c in saved if c.pad == pad), None)
             if shown is None:
                 raise NotFound(NO_SUCH_CUE)
-            if (shown.name.removesuffix(UNSURE) != name.removesuffix(UNSURE)
+            # The page shows a name saved before R106 under its new word, so both sides
+            # are compared that way; the time still says which cue is meant.
+            if (standard_name(shown.name).removesuffix(UNSURE)
+                    != standard_name(name).removesuffix(UNSURE)
                     or not math.isfinite(was) or abs(shown.seconds - was) > SAME_CUE_SECONDS):
                 raise Conflict(CUE_NOT_AS_SHOWN)
             if not (math.isfinite(seconds) and 0 <= seconds < track["analysis"].duration):
                 raise Invalid(CUE_OUTSIDE)
+            # The first move notes where the tool's pick was: that pick is the one this cue
+            # stands in for from now on.
+            moved = [replace(c, seconds=round(seconds, 3), edited=True,
+                             name=c.name.removesuffix(UNSURE),
+                             origin=c.origin if c.origin is not None else c.seconds)
+                     if c.pad == pad else c for c in saved]
             try:
-                if marks(serato.read_cues(path)) != marks(saved):
-                    raise Conflict(CUES_CHANGED_ELSEWHERE)
-                # The first move notes where the tool's pick was: that pick is the one this
-                # cue stands in for from now on.
-                moved = [replace(c, seconds=round(seconds, 3), edited=True,
-                                 name=c.name.removesuffix(UNSURE),
-                                 origin=c.origin if c.origin is not None else c.seconds)
-                         if c.pad == pad else c for c in saved]
-                serato.write_cues(path, moved, replace=True)
+                # The start marker is not in the file (R106): moving it writes the store only.
+                if pad != START_PAD:
+                    if marks(serato.read_cues(path)) != marks(saved):
+                        raise Conflict(CUES_CHANGED_ELSEWHERE)
+                    serato.write_cues(path, moved, replace=True)
             except CorrectionError:
                 raise
             except (OSError, MutagenError, ValueError) as e:

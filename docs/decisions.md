@@ -637,16 +637,88 @@ Made with Jason in Claude Code, after the first build.
   cue back; `rewrite-cues` beside a running page plans and writes minutes apart (do not
   run it beside the page; R97 already says the worker replaces it); a track removed and
   dropped in again starts fresh; a color changed in the DJ software is not noticed.
+- **R106.** Cue model 2: the start is off the hot cues, one standard set of names, and the
+  band-change shift is gone. Jason, 2026-12-01: "start should always just be a cue point
+  for starting and not take up a hot cue slot right?", then "Well yeah take it off the hot
+  cue and we need to standardize the set of cue names available. It's too many things."
+  1. **Start is a marker, not a hot cue.** It is kept in the track's record as pad 0
+     (`cues.START_PAD`) and is never written into the file; `cues.hot_cues` is what goes
+     to the file, pads 1 to 8. The page shows it first (S) and it can be dragged like any
+     cue; moving it saves the record only and does not touch the file. All four pads of
+     the SB2 now hold real cues. *What it costs:* Serato has no saved start point apart
+     from hot cues, so in Serato the start does nothing: a track loads at the top of the
+     file, or at hot cue 1 with "play from first cue point" on, and hot cue 1 is now the
+     first real cue (often the first drop), not the start. Leave that option off. The
+     start marker is what a rekordbox memory cue would be made from later.
+  2. **Eight names, no others** (`cues.NAMES`): Start, Beat in, Verse, Chorus, Drop,
+     Breakdown, Outro, Cue. Drop and Breakdown are still measured from the bass (R82,
+     R96). The section model's other words fold in: its bridge and break are a Breakdown,
+     its inst and solo are a Verse, and an "intro" it hears later in a track gets no cue.
+     With no sections to go on, the biggest rise in level is a Drop and the biggest fall
+     after it a Breakdown (were "Energy up" and "Energy down"). "Cue" is a spot Jason
+     marks that is none of the others; the tool never picks it. A name saved before this
+     is shown under its new word (`cues.standard_name`) until the worker reaches the track.
+     Codes: S, BI, V, C, D, B, O, Q. The model's bridge or break is a Breakdown only when
+     the kick and bass are not measured in: with them in, nothing is stripped, and it reads
+     as a Verse (so it cannot take the Breakdown name and a main pad from the real one). An
+     instrumental or solo that is the very first thing in a track is its intro, so the
+     verse after it is still "Verse". An Outro that is not the last section still gets a
+     cue. *If wrong:* a bridge in a song with no breakdown reads as "Verse 3", which is
+     plain but not what a musician would call it; there is no other word in the set.
+  3. **Band changes no longer move a section start or get cues of their own** (R89, R92
+     withdrawn). Evidence from Jason's own corrections: of the 7 band-shifted cues he
+     moved, he put 5 back on the section model's bar and kept none where the shift had put
+     them. The "Lows in", "Highs out" cues were the bulk of "too many things". A change in
+     the bands is still one of the three listeners that vote on a section change.
+  4. **Hand-placed cues through the change.** Each keeps the exact time he gave it and
+     stands in for the same pick as before (R105), under that pick's new pad and name. A
+     moved Start becomes the start marker. A band-change cue he had moved has no pick to
+     stand in for: it is kept as "Cue" (numbered when there are two) and never takes over
+     a section cue that happens to be near. A cue of his with no pick to stand in for
+     takes a pad no pick is on (its own if that is one); with all eight in use it takes
+     the last pad, so the pick it costs is the last of the second row and never one of
+     the best four. This replaces R105's "on its own pad": the pads all moved down one
+     when Start left, so his old pad number meant nothing. Dry run over the 129 tracks
+     before the version was raised: 22 of 22 hand-placed cues at his exact time, no pad or
+     name twice, every name in the set, no file left alone.
+  5. **The Beat in cue is not dropped for being near the start marker.** The marker is on
+     no pad, so with a beat that comes in 4 s to four bars in, Beat in is the only pad
+     that starts the beat.
+  **Review before rollout.** Four reviewers (hand cues, file against record, the page, the
+  picking rules), each finding then put to a skeptic who had to reproduce it: 17 findings,
+  all confirmed, nine distinct. None lost or moved a hand-placed cue (one reviewer ran
+  200,000 random cases through `with_edited` looking for that). Fixed before the version
+  was raised:
+  - (medium) The row showed and sent the new word for an old name ("Breakdown" for a
+    stored "Break") and the Save guard compared it with the stored word, so every Save on
+    such a cue was refused until the worker reached the track. Both sides are now compared
+    in the standard names; the time still says which cue is meant.
+  - (medium) A bridge or break with the beat in was a Breakdown by name alone: it merged
+    with a real breakdown after it and put the cue a section early, or took "Breakdown"
+    and pad 2 while the real one became "Breakdown 2" on pad 6. See 2.
+  - (low) An Outro that was not the last section got no cue; a track opening on an
+    instrumental lost its first verse; Beat in was dropped near the start. See 2 and 5.
+  - (low) A hand cue with no pick could land on pad 1 and push the first pick to the back
+    or out. See 4.
+  - (low) Hand cues were matched to picks in pad order, so one whose pick was gone could
+    take its neighbour's pick. They are now matched nearest origin first, across all of
+    them.
+  - (low) The worker, finding a file that already holds exactly the cues it is about to
+    write over a record that is still the old one (its own write, stopped before the
+    record was saved), now saves the record instead of calling the cues someone else's.
+    This closes the first of R105's "not fixed" items.
+  - (low) A record with no hot cues over a file whose only cues are in Serato's older cue
+    block could have had them replaced; such a file is now left alone.
+  - (low) `rewrite-cues --repick --yes` without `--replace` filled empty pads with newly
+    chosen cues and saved nothing, leaving file and record apart. It now refuses.
+  - (low) The cue page showed the old stored names beside the new codes.
+  *Left as it is:* until the worker reaches a track, its row can show two chips with the
+  same word (a stored "Breakdown" and a stored "Bridge" both read Breakdown). It clears
+  itself as the tracks are re-picked.
+  Rolled out by the background worker with the page up (R97).
 
 Not done yet, agreed or proposed in the same session:
 
-- Start as a marker of its own, outside the eight hot cues (Jason: "start should always
-  just be a cue point for starting and not take up a hot cue slot right?"). Put to him,
-  not answered. What was found: Serato has no saved start point apart from the hot cues;
-  its "play from first cue point" option loads a track at its first hot cue; rekordbox and
-  the XDJ do have a separate memory cue. So off the hot cues, Start does nothing in Serato
-  but frees a pad (one of four on the SB2). This is a cue model change: raise
-  `MODEL_VERSION`.
 - Synced lyrics in the deck, and saved loops written for Serato (asked 2026-12-01; options
   put to Jason, not answered). Notes for whoever builds them: `serato_tools` already has
   `TrackCuesV2.LoopEntry` (index, start, end, color, locked, name) and `serato.py` already
@@ -656,7 +728,9 @@ Not done yet, agreed or proposed in the same session:
   original recording and will not fit a remix, so timing would have to come from the
   vocals stem.
 - Using the stems for cues (R95).
-- Adding a cue on an empty pad, deleting one, or renaming one from the page.
+- Adding a cue on an empty pad, deleting one, or renaming one from the page. The names to
+  offer are `cues.NAMES` (R106); a deleted pick needs remembering so the next model does
+  not put it back.
 - Running `trackprep covers` by itself when a new track is filed.
 - Moving, adding or deleting a cue from the cue page. It would write cues into the file
   from the review page, which the "never overwrite a cue" rule does not allow today; ask

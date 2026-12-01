@@ -23,6 +23,7 @@ from serato_tools.track_cues_v2 import TrackCuesV2
 
 from trackprep.atomic import save_atomically
 from trackprep.config import Settings
+from trackprep.cues import hot_cues
 from trackprep.models import Cue
 
 CRATE_NAME = "Set Bucket"
@@ -68,7 +69,7 @@ def empty_pads(path: Path, saved: list[Cue]) -> list[Cue]:
     if not current and old_slots:
         raise OldMarkersOnly(f"{Path(path).name}: its cues are only in Serato's older cue block")
     taken = {e.index + 1 for e in current} | {slot + 1 for slot in old_slots}
-    return [c for c in saved if c.pad not in taken]
+    return [c for c in hot_cues(saved) if c.pad not in taken]
 
 
 def fill_empty_pads(path: Path, saved: list[Cue]) -> list[int]:
@@ -79,6 +80,7 @@ def fill_empty_pads(path: Path, saved: list[Cue]) -> list[int]:
     Nothing is written when no pad needs filling ([] is returned). Raises OldMarkersOnly
     when the file's cues are only in the older frame.
     """
+    saved = hot_cues(saved)
     _validate(saved)
     missing = empty_pads(path, saved)
     if not missing:
@@ -98,6 +100,7 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     returned. With replace=True, existing hot cues (in both marker frames) are removed first.
     Saved loops, the track color, BPM lock and every other frame are kept.
     """
+    cues = hot_cues(cues)  # the start marker is not a hot cue and is not written (R106)
     _validate(cues)
     mp3 = _load_for_writing(path)
     v2 = TrackCuesV2(mp3)

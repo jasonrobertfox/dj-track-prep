@@ -1,22 +1,21 @@
-"""Pick up to eight cue points from a track analysis.
+"""Pick a start point and up to eight hot cues from a track analysis.
 
-Pads 1 to 4 are what a 4-pad controller shows, so they hold the four most useful cues, in
-time order: normally the start, the first drop, the first breakdown and the way out. Pads
-5 to 8 hold the rest, also in time order. A repeat is numbered (Drop 2).
+The start is a marker of its own: where the track begins. It is not a hot cue and takes no
+pad (R106), so all eight pads are for places in the music. Pads 1 to 4 are what a 4-pad
+controller shows, so they hold the four most useful cues, in time order: normally the first
+drop, the first breakdown, the way out and one more. Pads 5 to 8 hold the rest, also in
+time order. A repeat is numbered (Drop 2).
 
-Names come from two places (R82). Where the kick and bass go is measured from the audio: a
-section with them stripped out is a Breakdown, and the section where they come back is a
-Drop. Every other section keeps the section model's own word (Verse, Chorus, Bridge, ...),
-which is what fits a song with no breakdown in it. The first version gave each pad a fixed
-job (2 Drop, 3 Break, 4 Outro, 5 Build, ...) and named sections for things they were not;
-see R75 and R78 in docs/decisions.md.
+There is one short, fixed set of names (`NAMES`, R106). Where the kick and bass go is
+measured from the audio: a section with them stripped out is a Breakdown, and the section
+where they come back is a Drop. Other sections are a Verse (the regular part of the track,
+sung or not) or a Chorus (the hook), from the section model.
 """
 from __future__ import annotations
 
 import re
 import statistics
 
-from trackprep.energy import band_changes
 from trackprep.models import Analysis, Cue, Section
 
 # The version of the way cues are chosen. Raise it by one whenever a change here, in
@@ -25,7 +24,11 @@ from trackprep.models import Analysis, Cue, Section
 # the ones behind up to date while the tool runs.
 #   1  R96: the rules as of 2026-12-01 (drop and breakdown from the bass, band changes,
 #      a drop is a return, cues placed by hand kept).
-MODEL_VERSION = 1
+#   2  R106: Start is a marker, not a hot cue. One fixed set of eight names. Section starts
+#      are no longer shifted to a nearby band change, and band changes no longer get cues
+#      of their own: of the 7 shifted cues Jason corrected, he put 5 back on the section
+#      model's own bar and kept none.
+MODEL_VERSION = 2
 
 MIN_DURATION = 30.0  # seconds; shorter tracks get the start cue only
 MAX_DURATION = 15 * 60.0  # seconds; longer tracks get the start cue only
@@ -42,42 +45,36 @@ LATE_FIRST_BEAT = 4.0  # seconds
 
 START, BEAT_IN = "Start", "Beat in"
 UNSURE = "?"  # ends the name of a cue no second listener agreed with
-ENERGY_UP, ENERGY_DOWN = "Energy up", "Energy down"
+VERSE, CHORUS, DROP, BREAKDOWN, OUTRO, CUE = "Verse", "Chorus", "Drop", "Breakdown", "Outro", "Cue"
+INTRO = "Intro"  # the opening, inside this module only: the start marker stands for it
+START_PAD = 0  # the start marker's "pad": it is on none of the eight
 
-DROP, BREAKDOWN, INTRO, OUTRO = "Drop", "Breakdown", "Intro", "Outro"
-# A change in one range of the track that no section starts at (R89): the lows, mids or
-# highs coming in or dropping out.
-BAND_CUES = {("low", True): "Lows in", ("low", False): "Lows out",
-             ("mid", True): "Mids in", ("mid", False): "Mids out",
-             ("high", True): "Highs in", ("high", False): "Highs out"}
-# The short code shown for a cue where there is no room for its name: S, B, D, D2.
-SHORT = {"Start": "S", "Beat in": "BI", "Intro": "IN", "Verse": "V", "Chorus": "C",
-         "Drop": "D", "Breakdown": "B", "Break": "BK", "Bridge": "BR", "Inst": "I",
-         "Solo": "SO", "Outro": "O", "Energy up": "E+", "Energy down": "E-",
-         "Lows in": "L+", "Lows out": "L-", "Mids in": "M+", "Mids out": "M-",
-         "Highs in": "H+", "Highs out": "H-"}
-# A section's start is moved to the bar where the bands actually change, when that is
-# within this many bars of where the section model put it.
-REFINE_BARS = 2
-
-# Section label from the structure model -> the kind of cue it becomes when the audio does
-# not say Drop or Breakdown.
-KINDS: dict[str, str] = {
-    "intro": INTRO, "verse": "Verse", "chorus": "Chorus", "break": "Break",
-    "bridge": "Bridge", "inst": "Inst", "solo": "Solo", "outro": OUTRO,
-}
+# Every name a cue can have (R106), in the order a menu would list them. Jason asked for one
+# standard set: "It's too many things." Cue is for a spot he marks that is none of the rest.
+NAMES = (START, BEAT_IN, VERSE, CHORUS, DROP, BREAKDOWN, OUTRO, CUE)
+# The short code shown where there is no room for the name: S, B, D, D2.
+SHORT = {START: "S", BEAT_IN: "BI", VERSE: "V", CHORUS: "C", DROP: "D", BREAKDOWN: "B",
+         OUTRO: "O", CUE: "Q"}
 COLORS: dict[str, str] = {
-    START: "#CCCCCC", BEAT_IN: "#8800CC", INTRO: "#CCCCCC", "Verse": "#0000CC",
-    DROP: "#CC0000", BREAKDOWN: "#00CCCC", "Chorus": "#CC00CC", "Break": "#0088CC",
-    "Bridge": "#0088CC", "Inst": "#CC8800", "Solo": "#CCCC00", OUTRO: "#00CC00",
-    ENERGY_UP: "#CC0000", ENERGY_DOWN: "#00CCCC",
-    "Lows in": "#AA4444", "Lows out": "#AA4444", "Mids in": "#44AA44", "Mids out": "#44AA44",
-    "Highs in": "#4466CC", "Highs out": "#4466CC",
+    START: "#CCCCCC", BEAT_IN: "#8800CC", VERSE: "#0000CC", CHORUS: "#CC00CC",
+    DROP: "#CC0000", BREAKDOWN: "#00CCCC", OUTRO: "#00CC00", CUE: "#FFFFFF", INTRO: "#CCCCCC",
+}
+# Names from before the standard set, for a cue Jason placed by hand under one of them and
+# for showing a track the background worker has not reached yet: what each is called now.
+OLD_NAMES = {"Intro": VERSE, "Inst": VERSE, "Solo": VERSE, "Break": BREAKDOWN, "Bridge": BREAKDOWN,
+             "Energy up": DROP, "Energy down": BREAKDOWN,
+             "Lows in": CUE, "Lows out": CUE, "Mids in": CUE, "Mids out": CUE,
+             "Highs in": CUE, "Highs out": CUE}
+# Section label from the structure model -> the kind of cue it becomes when the audio does
+# not say Drop or Breakdown. An instrumental passage or a solo is a Verse: the regular part
+# of the track. A bridge or a break is the song's breakdown.
+KINDS: dict[str, str] = {
+    "intro": INTRO, "verse": VERSE, "chorus": CHORUS, "break": BREAKDOWN,
+    "bridge": BREAKDOWN, "inst": VERSE, "solo": VERSE, "outro": OUTRO,
 }
 # When a track has more sections than pads, the first of each kind is kept before the
 # second of any, and within a round the kinds are taken in this order.
-_PRIORITY = (DROP, BREAKDOWN, "Chorus", "Verse", "Bridge", "Break", "Inst", "Solo", INTRO,
-             OUTRO)
+_PRIORITY = (DROP, BREAKDOWN, CHORUS, VERSE, OUTRO)
 
 # Telling a breakdown from a drop (R82). A section's bass is the median of its bars' bass
 # level, set against the track's own full level (the 85th percentile of all its bars).
@@ -100,13 +97,37 @@ _DROP_RUNS_THROUGH = ("chorus", "inst")
 # a first one that nothing full came before, and loudness cannot rank them (every section
 # of a modern master sits within a decibel).
 _FIRST_ENTRY_IS_A_DROP = ("chorus", "inst")
+# When the model's instrumental or solo is the very first thing in the track, with no
+# intro before it, it is the intro: the start marker stands for it, and the verse after it
+# is the first Verse.
+_OPENS_AS_INTRO = ("inst", "solo")
+
+
+def _parts(name: str) -> tuple[str, str, bool]:
+    """(the name itself, its number or "", whether it is marked unsure): "Drop 2?" is
+    ("Drop", "2", True)."""
+    unsure = name.endswith(UNSURE)
+    base, number = re.fullmatch(r"(.*?)(?: (\d+))?", name[:-1] if unsure else name).groups()
+    return base, number or "", unsure
+
+
+def standard_name(name: str) -> str:
+    """`name` in the standard set: a name from before it is given its new word, with its
+    number and "?" kept. A name already in the set comes back as it is."""
+    base, number, unsure = _parts(name)
+    base = OLD_NAMES.get(base, base)
+    return base + (f" {number}" if number else "") + (UNSURE if unsure else "")
+
+
+def color_of(name: str) -> str:
+    """The color a cue of this name is given."""
+    return COLORS.get(_parts(standard_name(name))[0], COLORS[CUE])
 
 
 def short_name(name: str) -> str:
     """The short code for a cue name: "Drop 2" is D2, "Breakdown?" is B?."""
-    unsure = name.endswith(UNSURE)
-    base, number = re.fullmatch(r"(.*?)(?: (\d+))?", name[:-1] if unsure else name).groups()
-    return SHORT.get(base, base[:2].upper()) + (number or "") + (UNSURE if unsure else "")
+    base, number, unsure = _parts(standard_name(name))
+    return SHORT.get(base, base[:2].upper()) + number + (UNSURE if unsure else "")
 
 
 def spots(a: Analysis) -> list[float]:
@@ -127,8 +148,8 @@ def drop_spots(a: Analysis) -> list[float]:
 
 def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
               moved: dict[float, float] | None = None) -> list[Cue]:
-    """Choose cue points for `a`, at most eight: the best four on pads 1 to 4 in time
-    order, the rest on pads 5 to 8 in time order.
+    """Choose the start marker (pad 0, not a hot cue) and at most eight hot cues for `a`:
+    the best four on pads 1 to 4 in time order, the rest on pads 5 to 8 in time order.
 
     `votes` is what `agreement.votes` heard at each of `spots(a)`. A section change that
     got 0 votes is only the section model's word: it is chosen after every other one, and
@@ -140,12 +161,12 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
     votes = votes or {}
     moved = moved or {}
     start, beat_in = _start(a)
-    kept: list[tuple[float, str, str]] = [(start, START, START)]  # (seconds, name, kind)
+    kept: list[tuple[float, str, str]] = []  # the hot cues: (seconds, name, kind)
 
     if a.bpm <= 0:  # no tempo: no bar lengths to space or snap cues with
-        return _to_cues(kept)
+        return _to_cues(start, kept)
     if a.duration < MIN_DURATION or a.duration > MAX_DURATION:
-        return _to_cues(kept)
+        return _to_cues(start, kept)
 
     min_gap = MIN_GAP_BARS * BEATS_PER_BAR * 60.0 / a.bpm
 
@@ -156,6 +177,10 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
         if kind == DROP:
             seconds = moved.get(seconds, seconds)
         if seconds > a.duration - min_gap:  # too near the end to mix from
+            return
+        # The start marker is already there. The Beat in cue is let through: the marker is
+        # on no pad, so without it nothing playable would mark the first beat.
+        if kind != BEAT_IN and abs(seconds - start) < min_gap:
             return
         if any(abs(seconds - other) < min_gap for other, _, _ in kept):
             return
@@ -169,7 +194,7 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
 
     if len(a.sections) < MIN_SECTIONS:
         _keep_energy_changes(a, keep)
-        return _to_cues(kept)
+        return _to_cues(start, kept)
 
     later = groups(a)[1:]  # the first group is where the start cue already is
     if later:
@@ -184,27 +209,7 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
              for kind in _PRIORITY if n < len(rounds.get(kind, ()))]
     for group in sorted(order, key=lambda g: unsure(g[0])):  # stable: the unsure ones last
         keep(*group)
-    for extra in _band_cues(a, later, min_gap):  # last: changes no section starts at
-        keep(*extra)
-    return _to_cues(kept)
-
-
-def _band_cues(a: Analysis, taken: list[tuple[float, str, str]],
-               min_gap: float) -> list[tuple[float, str, str]]:
-    """(seconds, name, kind) for each bar where the lows, mids or highs come in or drop out
-    and no section starts within four bars, biggest change first."""
-    bars = a.bar_bands or []
-    found, seen = [], {}
-    for bar, band, db in sorted(band_changes(bars), key=lambda c: -abs(c[2])):
-        seconds = bars[bar][0]
-        if any(abs(seconds - start) < min_gap for start, _, _ in taken):
-            continue
-        if any(abs(seconds - other) < min_gap for other, _, _ in found):
-            continue
-        kind = BAND_CUES[(band, db > 0)]
-        seen[kind] = seen.get(kind, 0) + 1
-        found.append((seconds, kind if seen[kind] == 1 else f"{kind} {seen[kind]}", kind))
-    return found
+    return _to_cues(start, kept)
 
 
 def _start(a: Analysis) -> tuple[float, float | None]:
@@ -235,50 +240,22 @@ def groups(a: Analysis) -> list[tuple[float, str, str]]:
     found: list[tuple[float, str, str]] = []
     seen: dict[str, int] = {}
     last_kind = None
+    opening = True  # no section with a name yet
     for section, kind in _kinds(a):
+        if opening and kind == VERSE and section.label in _OPENS_AS_INTRO:
+            kind = INTRO  # an instrumental that opens the track is its intro, not a verse
+        elif kind is not None:
+            opening = False
         if kind is None or kind == last_kind:
             last_kind = kind if kind is not None else last_kind
             continue
+        last_kind = kind
+        if kind == INTRO and found:
+            continue  # an "intro" the model hears later on is no cue; it still ends a run
         seen[kind] = seen.get(kind, 0) + 1
         name = kind if seen[kind] == 1 else f"{kind} {seen[kind]}"
         found.append((section.start, name, kind))
-        last_kind = kind
-    return _refined(a, found)
-
-
-def _refined(a: Analysis, found: list[tuple[float, str, str]]) -> list[tuple[float, str, str]]:
-    """`found` with each start after the first moved to the bar where the bands change,
-    when the section model put it a bar or two off (R89).
-
-    A start that already has a band change on its own bar stays. Otherwise the biggest
-    change within `REFINE_BARS` bars is taken; for a drop that is the lows coming in, and
-    for a breakdown or outro the lows going out, when there is one. A move never crosses
-    the start before or the start after.
-
-    A drop is never moved earlier (R92). What comes just before a drop is the build-up, and
-    a bass riser in it reads as "the lows coming in" a bar or two before the drop itself:
-    on Crave You (Adventure Club Remix) that put the cue two bars early, on the riser.
-    """
-    bars = a.bar_bands or []
-    changes = band_changes(bars)
-    if not changes:
-        return found
-    times = [bar[0] for bar in bars]
-    wanted = {DROP: ("low", True), BREAKDOWN: ("low", False), OUTRO: ("low", False)}
-    moved = list(found[:1])
-    for n, (start, name, kind) in enumerate(found[1:], start=1):
-        i = min(range(len(times)), key=lambda k: abs(times[k] - start))
-        near = [c for c in changes if abs(c[0] - i) <= REFINE_BARS
-                and not (kind == DROP and c[0] < i)]
-        if near and not any(c[0] == i for c in near):
-            best = [c for c in near if (c[1], c[2] > 0) == wanted.get(kind)] or near
-            new = times[max(best, key=lambda c: abs(c[2]))[0]]
-            before = moved[-1][0]
-            after = found[n + 1][0] if n + 1 < len(found) else float("inf")
-            if before < new < after:
-                start = new
-        moved.append((start, name, kind))
-    return moved
+    return found
 
 
 def _kinds(a: Analysis) -> list[tuple[Section, str | None]]:
@@ -323,6 +300,10 @@ def _kinds(a: Analysis) -> list[tuple[Section, str | None]]:
             kind = DROP
         else:
             drop_label = None
+        if kind == BREAKDOWN and weights[i] == _FULL:
+            # The model's "bridge" or "break" with the kick and bass measured in: nothing
+            # is stripped, so it is not a Breakdown (R82). It reads as a verse.
+            kind = VERSE
         named.append((section, kind))
     return named
 
@@ -361,16 +342,16 @@ def _percentile(values: list[float], percent: float) -> float:
 
 
 def _keep_energy_changes(a: Analysis, keep) -> None:
-    """With no sections to go on: a cue at the biggest rise in level, and one at the
-    biggest fall after it."""
+    """With no sections to go on: a Drop at the biggest rise in level, and a Breakdown at
+    the biggest fall after it."""
     curve = sorted(a.energy_curve)
     rise = _biggest_change(curve, rising=True, after=float("-inf"))
     if rise is None:
         return
-    keep(curve[rise][0], ENERGY_UP, ENERGY_UP)
+    keep(curve[rise][0], DROP, DROP)
     fall = _biggest_change(curve, rising=False, after=curve[rise][0])
     if fall is not None:
-        keep(curve[fall][0], ENERGY_DOWN, ENERGY_DOWN)
+        keep(curve[fall][0], BREAKDOWN, BREAKDOWN)
 
 
 def _biggest_change(curve: list[tuple[float, float]], rising: bool, after: float) -> int | None:
@@ -423,77 +404,137 @@ def with_edited(old: list[Cue], new: list[Cue], tolerance: float) -> list[Cue]:
     shift a pick a bar or two between versions). A cue moved before origins were kept is
     matched by name, then by nearness to where it is now. Start always stands in for Start.
 
-    A cue of his that matches no pick is still kept, on its own pad; a pick whose pad it
-    holds moves to a free pad, or is left out when there is none.
+    A cue of his that matches no pick is still kept, on its own pad, under its own name put
+    into the standard set (`standard_name`) and numbered so no name appears twice; a pick
+    whose pad it holds moves to a free pad, or is left out when there is none. A cue he
+    made out of one of the old band-change cues ("Highs in" and the like) never stands in
+    for a section: those marked no section, and he moved them to mark a spot of his own.
     """
     mine = sorted((c for c in old if c.edited), key=lambda c: c.pad)
     if not mine:
         return new
     picks = sorted(new, key=lambda c: c.pad)
-    used: set[int] = set()
-    twins: list[int | None] = []
-    for cue in mine:
-        i = _twin(cue, picks, used, tolerance)
-        if i is not None:
-            used.add(i)
-        twins.append(i)
+    twins = _twins(mine, picks, tolerance)
+    used = {i for i in twins if i is not None}
 
     result: list[Cue] = []
     held: set[int] = set()
-    for cue, i in zip(mine, twins):
+    for cue, i in zip(mine, twins):  # his cues that stand in for a pick
         if i is None:
             continue
         pick = picks[i]
         result.append(Cue(pick.pad, cue.seconds, pick.name.removesuffix(UNSURE), pick.color,
                           True, pick.seconds))
         held.add(pick.pad)
-    for cue, i in zip(mine, twins):  # his cues that stand in for nothing the model picks now
+    # His cues that stand in for nothing the model picks now. Each takes a pad no pick
+    # sits on (its own, if that is one); with none left, the last pad not his already, so
+    # the pick it costs is the least useful one and never one of the best four.
+    pick_pads = {pick.pad for i, pick in enumerate(picks) if i not in used}
+    loose: list[Cue] = []
+    for cue, i in zip(mine, twins):
         if i is not None:
             continue
-        pad = cue.pad if cue.pad not in held else next(
-            (p for p in range(1, MAX_CUES + 1) if p not in held), None)
+        open_pads = [p for p in range(1, MAX_CUES + 1) if p not in held and p not in pick_pads]
+        if cue.pad in open_pads:
+            pad = cue.pad
+        elif open_pads:
+            pad = open_pads[0]
+        else:
+            pad = next((p for p in range(MAX_CUES, 0, -1) if p not in held), None)
         if pad is None:
             continue  # more than eight of his own on one track cannot happen through the page
-        result.append(Cue(pad, cue.seconds, cue.name, cue.color, True, cue.origin))
+        name = standard_name(cue.name).removesuffix(UNSURE)
+        if _parts(name)[0] in (CUE, START):
+            name = CUE  # "Lows in 2" is not the second of anything now: numbered afresh below
+        loose.append(Cue(pad, cue.seconds, name, color_of(name), True, cue.origin))
         held.add(pad)
-    rest = [pick for i, pick in enumerate(picks) if i not in used]
-    for pick in rest:
-        if pick.pad not in held:
+    displaced: list[Cue] = []
+    for i, pick in enumerate(picks):
+        if i in used:
+            continue
+        if pick.pad in held:
+            displaced.append(pick)  # one of his loose cues holds its pad
+        else:
             result.append(pick)
             held.add(pick.pad)
-    for pick in rest:  # a pick whose pad one of his loose cues holds: another pad, if any
-        if any(c is pick for c in result):
-            continue
+    for pick in displaced:
         pad = next((p for p in range(1, MAX_CUES + 1) if p not in held), None)
         if pad is not None:
             result.append(Cue(pad, pick.seconds, pick.name, pick.color))
             held.add(pad)
+    taken = {c.name.removesuffix(UNSURE) for c in result}
+    for cue in loose:  # no name twice: his loose cue takes the next free number
+        base, name, n = _parts(cue.name)[0], cue.name, 1
+        while name in taken:
+            n += 1
+            name = f"{base} {n}"
+        taken.add(name)
+        result.append(Cue(cue.pad, cue.seconds, name, cue.color, True, cue.origin))
     return sorted(result, key=lambda c: c.pad)
 
 
-def _twin(cue: Cue, picks: list[Cue], used: set[int], tolerance: float) -> int | None:
-    """The index in `picks` of the pick the hand-placed `cue` stands in for, or None."""
-    free = [i for i in range(len(picks)) if i not in used]
-    is_start = lambda c: c.name.removesuffix(UNSURE) == START  # noqa: E731
-    if is_start(cue):
-        return next((i for i in free if is_start(picks[i])), None)
-    free = [i for i in free if not is_start(picks[i])]
+def _twins(mine: list[Cue], picks: list[Cue], tolerance: float) -> list[int | None]:
+    """For each hand-placed cue in `mine`, the index in `picks` of the pick it stands in
+    for, or None. No pick is given to two cues.
+
+    Start stands in for Start. A cue of his own (one named Cue, or made from an old
+    band-change cue) stands in for nothing: it marks no section. Of the rest, the cues
+    that remember their origin are matched nearest first, so each pick goes to the cue
+    that was moved from it, and a cue whose own pick is gone cannot take a neighbour's.
+    A cue moved before origins were kept is matched last: by name, else by nearness to
+    where it is now.
+    """
+    twins: list[int | None] = [None] * len(mine)
+    used: set[int] = set()
     near = tolerance + 1e-6  # so a pick exactly four bars off is not lost to rounding
-    if cue.origin is not None:
-        best = min(free, key=lambda i: abs(picks[i].seconds - cue.origin), default=None)
-        return best if best is not None and abs(picks[best].seconds - cue.origin) <= near else None
-    # Moved before origins were kept: the pick of the same name, else the nearest pick.
-    name = cue.name.removesuffix(UNSURE)
-    named = [i for i in free if picks[i].name.removesuffix(UNSURE) == name]
-    best = min(named or free, key=lambda i: abs(picks[i].seconds - cue.seconds), default=None)
-    if best is None or (not named and abs(picks[best].seconds - cue.seconds) > near):
-        return None
-    return best
+
+    def is_start(c: Cue) -> bool:
+        return c.name.removesuffix(UNSURE) == START
+
+    def his_own(c: Cue) -> bool:
+        return _parts(standard_name(c.name))[0] == CUE
+
+    def free() -> list[int]:
+        return [i for i in range(len(picks)) if i not in used and not is_start(picks[i])]
+
+    def give(k: int, i: int) -> None:
+        twins[k] = i
+        used.add(i)
+
+    for k, cue in enumerate(mine):
+        if is_start(cue):
+            i = next((i for i in range(len(picks)) if i not in used and is_start(picks[i])), None)
+            if i is not None:
+                give(k, i)
+    section = [k for k, cue in enumerate(mine) if not is_start(cue) and not his_own(cue)]
+    pairs = sorted((abs(picks[i].seconds - mine[k].origin), mine[k].pad, k, i)
+                   for k in section if mine[k].origin is not None
+                   for i in free() if abs(picks[i].seconds - mine[k].origin) <= near)
+    for _, _, k, i in pairs:
+        if twins[k] is None and i not in used:
+            give(k, i)
+    for k in section:
+        cue = mine[k]
+        if cue.origin is not None:
+            continue
+        name = cue.name.removesuffix(UNSURE)
+        named = [i for i in free() if picks[i].name.removesuffix(UNSURE) == name]
+        best = min(named or free(), key=lambda i: abs(picks[i].seconds - cue.seconds), default=None)
+        if best is not None and (named or abs(picks[best].seconds - cue.seconds) <= near):
+            give(k, best)
+    return twins
 
 
-def _to_cues(kept: list[tuple[float, str, str]]) -> list[Cue]:
-    """`kept` is in the order the cues were chosen, most useful first: the first four go
-    on pads 1 to 4 and the rest on the pads after, each set in time order."""
+def _to_cues(start: float, kept: list[tuple[float, str, str]]) -> list[Cue]:
+    """The start marker, then the hot cues. `kept` is in the order the cues were chosen,
+    most useful first: the first four go on pads 1 to 4 and the rest on the pads after,
+    each set in time order."""
     ordered = sorted(kept[:MAIN_PADS]) + sorted(kept[MAIN_PADS:])
-    return [Cue(pad, seconds, name, COLORS[kind])
-            for pad, (seconds, name, kind) in enumerate(ordered, start=1)]
+    return [Cue(START_PAD, start, START, COLORS[START])] + [
+        Cue(pad, seconds, name, COLORS[kind])
+        for pad, (seconds, name, kind) in enumerate(ordered, start=1)]
+
+
+def hot_cues(cues: list[Cue]) -> list[Cue]:
+    """The cues that sit on a pad: all but the start marker. What goes into the file."""
+    return [c for c in cues if c.pad != START_PAD]

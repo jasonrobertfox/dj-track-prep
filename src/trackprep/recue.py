@@ -88,10 +88,17 @@ class Recuer:
             with self.lock:
                 saved = self.store.get_cues(track_id)  # read again: he may have moved one
                 cues = with_edited(saved, picks, gap)
-                if marks(serato.read_cues(path)) != marks(saved):
+                in_file = marks(serato.read_cues(path))
+                # A record with no hot cues over a file whose only cues are in Serato's
+                # older cue block, which is not read here: those are not the tool's.
+                foreign = not marks(saved) and not in_file and serato.has_cues(path)
+                if foreign or (in_file != marks(saved) and in_file != marks(cues)):
                     log.info("%s: its cues were changed in other software; left alone", path.name)
                 elif marks(cues) != marks(saved):
-                    serato.write_cues(path, cues, replace=True)
+                    # A file that already holds exactly these cues is this worker's own
+                    # write from a run that stopped before the record was saved: finish it.
+                    if in_file != marks(cues):
+                        serato.write_cues(path, cues, replace=True)
                     self.store.save_cues(track_id, cues)
                     flags = [f for f in self.store.get_track(track_id)["flags"]
                              if not f.startswith(UNSURE_CUES_START)]

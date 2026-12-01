@@ -156,7 +156,14 @@ def test_non_ascii_names_round_trip(make_mp3):
     assert read_cues(p) == cues
 
 
-@pytest.mark.parametrize("bad", [Cue(0, 1.0, "x", "#CC0000"), Cue(9, 1.0, "x", "#CC0000"),
+def test_the_start_marker_is_not_written_as_a_hot_cue(make_mp3):
+    """Pad 0 is the start marker (R106): it lives in the record and never takes a pad."""
+    p = make_mp3(seconds=60)
+    write_cues(p, [Cue(0, 0.5, "Start", "#CCCCCC"), Cue(1, 16.0, "Drop", "#CC0000")])
+    assert read_cues(p) == [Cue(1, 16.0, "Drop", "#CC0000")]
+
+
+@pytest.mark.parametrize("bad", [Cue(-1, 1.0, "x", "#CC0000"), Cue(9, 1.0, "x", "#CC0000"),
                                  Cue(1, 1.0, "x", "CC0000"), Cue(1, -1.0, "x", "#CC0000")])
 def test_invalid_cues_are_rejected_without_writing(make_mp3, bad):
     p = make_mp3(seconds=60)

@@ -44,17 +44,17 @@ def _no_em_dash(text):
 
 # --- rewrite-cues ----------------------------------------------------------------------
 
-def test_rewrite_cues_restores_all_eight(settings, processed_track, capsys):
+def test_rewrite_cues_restores_every_hot_cue(settings, processed_track, capsys):
     track_id, path = processed_track
     cues = read_cues(path)
-    assert len(cues) == 8
-    write_cues(path, cues[:4], replace=True)  # strip cues 5-8
+    assert [c.pad for c in cues] == [1, 2, 3, 4, 5, 6, 7]  # the start marker is not in the file
+    write_cues(path, cues[:4], replace=True)  # strip the cues after pad 4
     assert len(read_cues(path)) == 4
 
     assert cli.main(["rewrite-cues", str(path), "--yes"]) == 0
     assert read_cues(path) == cues
     out = capsys.readouterr().out
-    assert path.name in out and "filled pads 5, 6, 7 and 8" in out
+    assert path.name in out and "filled pads 5, 6 and 7" in out
     _no_em_dash(out)
 
 
@@ -62,17 +62,18 @@ def test_rewrite_cues_repick_chooses_again_and_replaces(settings, processed_trac
                                                         monkeypatch, capsys):
     from trackprep.models import Cue
     track_id, path = processed_track
-    before = read_cues(path)
-    fresh = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Chorus", "#CC0000")]
+    before, record = read_cues(path), store.get_cues(track_id)
+    fresh = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 64.0, "Chorus", "#CC0000")]
     monkeypatch.setattr(cli, "pick_cues", lambda analysis: fresh)
     monkeypatch.setattr(cli, "checked_cues", lambda path, analysis, embedder: fresh)
     monkeypatch.setattr(cli, "_mood_parts", lambda store: (object(), None))
 
     assert cli.main(["rewrite-cues", str(path), "--repick", "--replace"]) == 1  # no --yes
-    assert read_cues(path) == before and store.get_cues(track_id) == before
+    assert read_cues(path) == before and store.get_cues(track_id) == record
 
     assert cli.main(["rewrite-cues", str(path), "--repick", "--replace", "--yes"]) == 0
-    assert read_cues(path) == fresh and store.get_cues(track_id) == fresh
+    # The file gets the hot cue; the start marker is kept in the record only (R106).
+    assert read_cues(path) == fresh[1:] and store.get_cues(track_id) == fresh
 
 
 def test_rewrite_cues_repick_flags_the_unsure_cues_and_clears_the_flag_later(
@@ -113,6 +114,16 @@ def test_rewrite_cues_repick_measures_bar_levels_for_a_track_that_has_none(
     assert after is not None and len(after) == len(before.downbeats)
 
 
+def test_rewrite_cues_repick_writes_nothing_without_replace(settings, processed_track, store,
+                                                            monkeypatch, capsys):
+    """Filling empty pads with newly chosen cues would leave the file and the record apart."""
+    track_id, path = processed_track
+    before, record = path.read_bytes(), store.get_cues(track_id)
+    assert cli.main(["rewrite-cues", str(path), "--repick", "--yes"]) == 1
+    assert path.read_bytes() == before and store.get_cues(track_id) == record
+    assert "--replace" in capsys.readouterr().out
+
+
 def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed_track, capsys):
     track_id, path = processed_track
     cues = read_cues(path)
@@ -122,7 +133,7 @@ def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed
     assert cli.main(["rewrite-cues", str(path)]) != 0
     assert path.read_bytes() == before
     out = capsys.readouterr().out
-    assert path.name in out and "would fill pads 5, 6, 7 and 8" in out
+    assert path.name in out and "would fill pads 5, 6 and 7" in out
     assert "--yes" in out and "--replace" not in out
     _no_em_dash(out)
 
@@ -142,7 +153,7 @@ def test_rewrite_cues_all_covers_every_track(settings, store, processed_track, s
     assert read_cues(path) == cues
     assert read_cues(other) == cues[:5]
     out = capsys.readouterr().out
-    assert "filled pads 3, 4, 5, 6, 7 and 8" in out and "filled pads 1, 2, 3, 4 and 5" in out
+    assert "filled pads 3, 4, 5, 6 and 7" in out and "filled pads 1, 2, 3, 4 and 5" in out
 
 
 def test_rewrite_cues_for_one_file_leaves_the_others_alone(settings, store, processed_track,
@@ -240,7 +251,7 @@ def test_rewrite_cues_replace_reports_a_write_failure_and_carries_on(
 # --- rewrite-cues: only empty pads unless --replace ---------------------------------------
 
 def _hand_set_cue_on_pad_2(path):
-    """The owner moved pad 2 by hand in Serato; pads 5 to 8 were lost."""
+    """The owner moved pad 2 by hand in Serato; the pads after 4 were lost."""
     saved = read_cues(path)
     mine = Cue(2, 42.0, "My drop", "#0000CC")
     write_cues(path, [saved[0], mine, saved[2], saved[3]], replace=True)
@@ -255,17 +266,17 @@ def test_rewrite_cues_keeps_a_hand_set_cue_and_fills_the_rest(settings, processe
     assert cli.main(["rewrite-cues", "--all", "--yes"]) == 0
     assert read_cues(path) == [saved[0], mine, *saved[2:]]
     out = capsys.readouterr().out
-    assert "filled pads 1, 3, 4, 5, 6, 7 and 8" in out
+    assert "filled pads 1, 3, 4, 5, 6 and 7" in out
     _no_em_dash(out)
 
 
-def test_rewrite_cues_replace_puts_back_all_eight_saved_cues(settings, processed_track, capsys):
+def test_rewrite_cues_replace_puts_back_every_saved_hot_cue(settings, processed_track, capsys):
     track_id, path = processed_track
     saved, mine = _hand_set_cue_on_pad_2(path)
     assert cli.main(["rewrite-cues", "--all", "--replace", "--yes"]) == 0
     assert read_cues(path) == saved
     out = capsys.readouterr().out
-    assert "wrote 8 cues" in out
+    assert "wrote 7 cues" in out
 
 
 def test_rewrite_cues_dry_run_names_the_pads_it_would_fill(settings, processed_track, capsys):
@@ -275,7 +286,7 @@ def test_rewrite_cues_dry_run_names_the_pads_it_would_fill(settings, processed_t
     assert cli.main(["rewrite-cues", "--all"]) != 0
     assert path.read_bytes() == before
     out = capsys.readouterr().out
-    assert f"{path.name}: would fill pads 5, 6, 7 and 8" in out
+    assert f"{path.name}: would fill pads 5, 6 and 7" in out
     assert "Nothing changed" in out and "--yes" in out
 
 
@@ -287,7 +298,7 @@ def test_rewrite_cues_replace_dry_run_names_the_cues_that_would_be_lost(settings
     assert cli.main(["rewrite-cues", "--all", "--replace"]) != 0
     assert path.read_bytes() == before
     out = capsys.readouterr().out
-    assert "would replace its cues with the 8 cues trackprep saved" in out
+    assert "would replace its cues with the 7 cues trackprep saved" in out
     assert "cues now on pads 1, 2, 3 and 4 would be lost" in out
     assert "--replace --yes" in out
     _no_em_dash(out)

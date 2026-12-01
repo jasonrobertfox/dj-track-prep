@@ -11,12 +11,13 @@ from trackprep.moods import MoodModel
 from trackprep.recue import Recuer
 from trackprep.web.app import create_app
 
-NEW = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Drop", "#CC0000"),
-       Cue(3, 120.0, "Breakdown?", "#00CCCC")]
+NEW = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 64.0, "Drop", "#CC0000"),
+       Cue(2, 120.0, "Breakdown?", "#00CCCC")]
 
 
 def marks(cues):
-    return [(c.pad, round(c.seconds, 2), c.name) for c in cues]
+    """The hot cues only: the start marker (pad 0) is in the record, not in the file."""
+    return [(c.pad, round(c.seconds, 2), c.name) for c in cues if c.pad]
 
 
 def test_a_track_with_a_moved_cue_is_not_rewritten_when_the_picks_are_the_same(store, processed_track,
@@ -26,7 +27,8 @@ def test_a_track_with_a_moved_cue_is_not_rewritten_when_the_picks_are_the_same(s
     import os
     track_id, path = processed_track
     picks = store.get_cues(track_id)
-    his = Cue(2, picks[1].seconds + 3.0, picks[1].name, picks[1].color, True, picks[1].seconds)
+    pick = next(c for c in picks if c.pad == 2)
+    his = Cue(2, pick.seconds + 3.0, pick.name, pick.color, True, pick.seconds)
     saved = [his if c.pad == 2 else c for c in picks]
     serato.write_cues(path, saved, replace=True)
     store.save_cues(track_id, saved)
@@ -70,15 +72,47 @@ def test_one_step_brings_one_track_up_to_date(worker, store, processed_track):
 def test_a_cue_placed_by_hand_stays_put(worker, store, processed_track):
     track_id, path = processed_track
     cues = store.get_cues(track_id)
-    mine = Cue(2, 70.0, cues[1].name, cues[1].color, edited=True, origin=64.0)  # NEW's Drop
+    assert cues[1].pad == 1
+    mine = Cue(1, 70.0, cues[1].name, cues[1].color, edited=True, origin=64.0)  # NEW's Drop
     cues[1] = mine
     serato.write_cues(path, cues, replace=True)
     store.save_cues(track_id, cues)
     worker.step()
     his = next(c for c in store.get_cues(track_id) if c.edited)
-    assert (his.seconds, his.name, his.pad) == (70.0, "Drop", 2)  # where he put it, as the model names it
+    assert (his.seconds, his.name, his.pad) == (70.0, "Drop", 1)  # where he put it, as the model names it
     assert [c.name for c in store.get_cues(track_id)].count("Drop") == 1
     assert marks(serato.read_cues(path)) == marks(store.get_cues(track_id))
+
+
+def test_a_track_from_the_model_with_start_on_pad_one_loses_only_that_pad(store, processed_track,
+                                                                         monkeypatch):
+    """The move to cue model 2: a track saved with Start as hot cue 1 comes out with the
+    start as its own marker, the same cues one pad down, and nothing else changed."""
+    track_id, path = processed_track
+    v2 = store.get_cues(track_id)
+    v1 = [Cue(c.pad + 1, c.seconds, c.name, c.color) for c in v2]
+    serato.write_cues(path, v1, replace=True)
+    store.save_cues(track_id, v1)
+    store.set_cue_version(track_id, MODEL_VERSION - 1)
+    monkeypatch.setattr(recue, "checked_cues", lambda path, analysis, embedder: list(v2))
+    assert Recuer(store, threading.Lock(), embedder=object()).step() is True
+    assert store.get_cues(track_id) == v2
+    assert marks(serato.read_cues(path)) == marks(v2)
+    assert "Start" not in [c.name for c in serato.read_cues(path)]
+
+
+def test_a_write_that_stopped_before_the_record_was_saved_is_finished(worker, store, processed_track):
+    """The file already holds exactly the cues the worker is about to write, and the record
+    is still the old one: that is its own write from a run that was stopped. It saves the
+    record and does not call its own cues someone else's."""
+    import os
+    track_id, path = processed_track
+    serato.write_cues(path, NEW, replace=True)
+    stamp = os.stat(path).st_mtime_ns
+    assert worker.step() is True
+    assert store.get_cues(track_id) == [
+        Cue(c.pad, c.seconds, c.name, c.color) for c in NEW]
+    assert os.stat(path).st_mtime_ns == stamp  # nothing to write again
 
 
 def test_a_file_changed_in_other_software_is_left_alone(worker, store, processed_track):

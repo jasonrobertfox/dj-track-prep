@@ -23,7 +23,8 @@ from pydantic import BaseModel
 
 from trackprep import playlist, preview, status
 from trackprep.analysis import ANALYSIS_SR, load_audio
-from trackprep.cues import COLORS, MODEL_VERSION, UNSURE, groups, short_name
+from trackprep.cues import (COLORS, MODEL_VERSION, START_PAD, UNSURE, groups, short_name,
+                            standard_name)
 from trackprep.recue import Recuer
 from trackprep.structure import kept_stems, stems_folder
 from trackprep.energy import band_changes, bar_bands
@@ -398,7 +399,8 @@ def _row(store: Store, track: dict) -> dict:
             "cues_behind": track["cue_version"] < MODEL_VERSION,
             "wave": _wave(track["analysis"]),
             # In time order, by short code: S, B, D, D2.
-            "cues": [{"short": short_name(c.name), "name": c.name, "pad": c.pad,
+            "cues": [{"short": short_name(c.name), "name": standard_name(c.name), "pad": c.pad,
+                      "where": "not on a pad" if c.pad == START_PAD else f"pad {c.pad}",
                       "edited": c.edited,
                       "seconds": round(c.seconds, 3), "clock": _clock(c.seconds),
                       "color": c.color, "ink": _ink(c.color)}
@@ -453,7 +455,9 @@ def _cue_view(store: Store, track: dict) -> dict:
         "beats": [round(b, 3) for b in a.beats], "bars": [round(d, 3) for d in a.downbeats],
         "sections": sections,
         "cues": [{"pad": c.pad, "letter": short_name(c.name), "seconds": round(c.seconds, 3),
-                  "name": c.name, "color": c.color, "unsure": c.name.endswith(UNSURE)}
+                  "where": "not on a pad" if c.pad == START_PAD else f"pad {c.pad}",
+                  "name": standard_name(c.name), "color": c.color,
+                  "unsure": c.name.endswith(UNSURE)}
                  for c in store.get_cues(track["id"])],
         "bands": _band_shades(a.bar_bands or []),
         "band_changes": [{"bar": bar, "band": band, "db": db}

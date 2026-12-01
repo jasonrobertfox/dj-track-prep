@@ -192,7 +192,7 @@ function drawCues() {
     const pad = document.createElement("div"); pad.className = "pad"; pad.textContent = cue.letter;
     const what = document.createElement("div"); what.className = "what";
     const name = document.createElement("b");
-    const at = document.createElement("span"); at.textContent = cue.name + " at " + clock(cue.seconds) + ", pad " + cue.pad;
+    const at = document.createElement("span"); at.textContent = cue.name + " at " + clock(cue.seconds) + ", " + cue.where;
     what.append(name, at);
     const pos = document.createElement("div");
     pos.className = "where" + (where.ok === true ? " ok" : where.ok === false ? " off" : "");

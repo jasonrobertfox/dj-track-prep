@@ -55,13 +55,27 @@ def test_moving_an_unsure_cue_confirms_it(client, processed_track, store):
     from trackprep.flags import FLAG_UNSURE_CUES, UNSURE_CUES_START
     track_id, path = processed_track
     cues = store.get_cues(track_id)
-    cues[1] = Cue(2, cues[1].seconds, cues[1].name + "?", cues[1].color)
+    i = next(i for i, c in enumerate(cues) if c.pad == 2)
+    cues[i] = Cue(2, cues[i].seconds, cues[i].name + "?", cues[i].color)
     serato.write_cues(path, cues, replace=True)
     store.save_cues(track_id, cues)
-    store.set_flags(track_id, [FLAG_UNSURE_CUES.format(names=cues[1].name[:-1])])
+    store.set_flags(track_id, [FLAG_UNSURE_CUES.format(names=cues[i].name[:-1])])
     assert move(client, store, track_id, 2, 40.0).status_code == 200
-    assert not store.get_cues(track_id)[1].name.endswith("?")
+    assert not store.get_cues(track_id)[i].name.endswith("?")
     assert not any(f.startswith(UNSURE_CUES_START) for f in store.get_track(track_id)["flags"])
+
+
+def test_moving_the_start_saves_it_without_touching_the_file(client, processed_track, store):
+    """The start is a marker of its own, not a hot cue (R106): it is not in the file, so
+    moving it writes the record only. The hot cues stay exactly as they were."""
+    track_id, path = processed_track
+    before, bytes_before = store.get_cues(track_id), path.read_bytes()
+    assert before[0].pad == 0 and before[0].name == "Start"
+    assert all(c.pad >= 1 for c in serato.read_cues(path))  # the file never held it
+    assert move(client, store, track_id, 0, 1.5).status_code == 200
+    after = store.get_cues(track_id)
+    assert (after[0].pad, after[0].seconds, after[0].edited) == (0, 1.5, True)
+    assert after[1:] == before[1:] and path.read_bytes() == bytes_before
 
 
 def test_a_save_meant_for_another_cue_moves_nothing(client, processed_track, store):
@@ -182,9 +196,10 @@ def test_his_cue_is_kept_when_the_model_no_longer_picks_anything_there():
     new = [c for c in PICKS if c.pad != 7][:6] + [Cue(7, 100.0, "Drop", "#CC0000")]
     again = with_edited(saved, new, GAP)
     his = next(c for c in again if c.edited)
-    assert (his.pad, his.name, his.seconds) == (7, "Bridge", 141.0)
-    # The pick the model gave pad 7 is not lost: it moves to the free pad.
-    assert next(c for c in again if c.name == "Drop").pad == 8
+    # Kept at his time, under the standard word for what it was called. The model has a
+    # pick for his old pad now, so he gets the pad no pick is on and the pick stays put.
+    assert (his.pad, his.name, his.seconds) == (8, "Breakdown", 141.0)
+    assert next(c for c in again if c.name == "Drop").pad == 7
     assert len({c.pad for c in again}) == len(again)
 
 
@@ -194,6 +209,77 @@ def test_a_moved_start_stands_in_for_start_wherever_the_model_puts_it():
     again = with_edited(saved, new, GAP)
     starts = [c for c in again if c.name == "Start"]
     assert len(starts) == 1 and (starts[0].pad, starts[0].seconds, starts[0].edited) == (0, 54.0, True)
+
+
+V2 = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 28.0, "Verse", "#0000CC"),
+      Cue(2, 56.0, "Chorus", "#CC00CC"), Cue(3, 84.0, "Breakdown", "#00CCCC"),
+      Cue(4, 196.0, "Outro", "#00CC00"), Cue(5, 112.0, "Chorus 2", "#CC00CC"),
+      Cue(6, 140.0, "Breakdown 2", "#00CCCC"), Cue(7, 168.0, "Verse 2", "#0000CC")]
+
+
+@pytest.mark.parametrize("pad", range(1, 9))
+def test_a_cue_moved_under_the_first_model_keeps_its_time_under_the_second(pad):
+    """Cue model 1 to 2 (R106): the start leaves the pads and the names change, so every
+    pad and several names move. A cue he placed keeps the time he gave it whichever it was."""
+    saved = moved(PICKS, pad, PICKS[pad - 1].seconds + 2.5)
+    again = with_edited(saved, list(V2), GAP)
+    his = [c for c in again if c.edited]
+    twin = next(c for c in V2 if c.seconds == PICKS[pad - 1].seconds)
+    assert [(c.pad, c.name, c.seconds) for c in his] == [(twin.pad, twin.name, twin.seconds + 2.5)]
+    assert [(c.pad, c.name) for c in again] == [(c.pad, c.name) for c in V2]
+
+
+def test_a_band_change_cue_he_moved_stays_as_a_cue_of_his_own():
+    """The old "Highs in" and "Lows out" cues are gone from the model. One he moved by hand
+    is his: it keeps its time and pad under the plain name Cue, numbered afresh, and never
+    stands in for a section cue that happens to be near."""
+    old = PICKS[:5] + [Cue(6, 30.0, "Lows in 2", "#4466CC", True, 26.0),
+                       Cue(7, 120.0, "Highs in", "#4466CC", True, 110.0),
+                       Cue(8, 150.0, "Lows out", "#4466CC")]  # not his: this one goes
+    again = with_edited(old, list(V2), GAP)
+    his = [(c.pad, c.name, c.seconds) for c in again if c.edited]
+    # Seven picks and two of his make nine for eight pads. The first of his takes the pad
+    # no pick is on; the second takes the last pad, so the one pick lost is the last of the
+    # second row and the best four are never touched.
+    assert his == [(7, "Cue 2", 120.0), (8, "Cue", 30.0)]
+    assert not any(c.seconds == 150.0 for c in again)
+    names = [c.name for c in again]
+    assert len(set(names)) == len(names) and len({c.pad for c in again}) == len(again)
+    assert [(c.pad, c.name) for c in again if c.pad <= 6] == [(c.pad, c.name) for c in V2 if c.pad <= 6]
+    assert {c.seconds for c in V2} - {c.seconds for c in again} == {168.0}
+
+
+def test_each_pick_goes_to_the_cue_that_was_moved_from_it():
+    """Two cues of his close together, and the pick one of them was moved from is gone.
+    It does not take the other one's pick: that stays with the cue moved from it."""
+    old = [Cue(1, 0.0, "Start", "#CCCCCC"),
+           Cue(3, 196.0, "Inst", "#0000CC", True, 195.0),     # its pick is gone in the new model
+           Cue(4, 203.0, "Chorus", "#CC00CC", True, 202.5)]
+    new = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 202.5, "Chorus", "#CC00CC"),
+           Cue(2, 260.0, "Outro", "#00CC00")]
+    again = with_edited(old, new, GAP)
+    his = {c.seconds: (c.name, c.origin) for c in again if c.edited}
+    assert his == {203.0: ("Chorus", 202.5), 196.0: ("Verse", 195.0)}
+
+
+def test_a_save_from_a_row_showing_the_new_word_for_an_old_name_goes_through(client, processed_track,
+                                                                           store):
+    """A track not yet on cue model 2 holds "Break"; the row shows and sends "Breakdown"."""
+    import re
+    track_id, path = processed_track
+    cues = store.get_cues(track_id)
+    i = next(i for i, c in enumerate(cues) if c.pad == 3)
+    cues[i] = Cue(3, cues[i].seconds, "Break", cues[i].color)
+    serato.write_cues(path, cues, replace=True)
+    store.save_cues(track_id, cues)
+    row = client.get(f"/tracks/{track_id}/row").text
+    chip = next(m for m in re.findall(r"<button[^>]*class=\"cue[^>]*>", row) if 'data-pad="3"' in m)
+    name = re.search(r'data-name="([^"]*)"', chip).group(1)
+    assert name == "Breakdown"
+    r = client.post(f"/tracks/{track_id}/cues/3",
+                    json={"seconds": 90.0, "was": round(cues[i].seconds, 3), "name": name})
+    assert r.status_code == 200
+    assert next(c for c in store.get_cues(track_id) if c.pad == 3).seconds == 90.0
 
 
 def test_a_cue_moved_before_origins_were_kept_is_matched_by_name():

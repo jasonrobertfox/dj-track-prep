@@ -12,7 +12,7 @@
   {%- if t.cues %}
   <div class="cuerow{% if t.cues_behind %} behind{% endif %}"{% if t.cues_behind %} title="These cues are from an older version of the cue model. They are being updated in the background."{% endif %}>
     {%- for c in t.cues %}
-    <button type="button" class="cue{% if c.edited %} mine{% endif %}" data-seconds="{{ c.seconds }}" data-pad="{{ c.pad }}" data-name="{{ c.name }}" data-color="{{ c.color }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, pad {{ c.pad }}{% if c.edited %}, placed by you{% endif %}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}>{{ c.short }}</button>
+    <button type="button" class="cue{% if c.edited %} mine{% endif %}" data-seconds="{{ c.seconds }}" data-pad="{{ c.pad }}" data-name="{{ c.name }}" data-color="{{ c.color }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, {{ c.where }}{% if c.edited %}, placed by you{% endif %}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}>{{ c.short }}</button>
     {%- endfor %}
   </div>
   {%- endif %}

@@ -46,16 +46,18 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
-- Cues, up to eight: the best four on pads 1 to 4 in time order (Jason's controller is a
-  4-pad DDJ-SB2), the rest on 5 to 8. A section with the kick and bass out is a Breakdown
-  and the return is a Drop, measured from the audio (`Analysis.bar_levels`, R82); other
-  sections keep the section model's pop-song words (Verse, Chorus). Use DJ terms with
-  Jason, and read up before naming or designing anything musical: R82 exists because that
-  was skipped.
+- Cues, up to eight hot cues: the best four on pads 1 to 4 in time order (Jason's
+  controller is a 4-pad DDJ-SB2), the rest on 5 to 8. The Start is a marker of its own
+  (pad 0 in the record, never written to the file, R106). Names come from one set of
+  eight (`cues.NAMES`): Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro, Cue. Do not
+  add a name without asking Jason: he cut the list down ("It's too many things"). A
+  section with the kick and bass out is a Breakdown and the return is a Drop, measured
+  from the audio (`Analysis.bar_levels`, R82). Use DJ terms with Jason, and read up before
+  naming or designing anything musical: R82 exists because that was skipped.
   `agreement.py` checks each section change with three other listeners (the plain signal,
   CLAP, and a change in the low, mid or high band); a cue none hears ends in "?" and the
-  track is flagged. Section starts move to where the bands change, and cues show as short
-  codes (S, B, D, D2). See R75-R90. On the
+  track is flagged. Cues sit on the section model's own bar (the band-change shift was
+  withdrawn, R106) and show as short codes (S, B, D, D2). See R75-R106. On the
   laptop, Google Drive showed the library as read only in Serato (likely streamed files,
   not confirmed).
 - **Almost nothing has run on real hardware.** Jason loaded the first batch in Serato on

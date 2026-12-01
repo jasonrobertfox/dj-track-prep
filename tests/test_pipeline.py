@@ -64,7 +64,9 @@ def test_store_gets_the_whole_record(pipeline, settings, store, make_mp3):
     assert track["path"] == r.final_path
     assert (track["name"].artist, track["name"].title) == ("A", "B")
     assert track["analysis"].bpm == 120.0
-    assert [c.pad for c in store.get_cues(r.track_id)] == [c.pad for c in read_cues(r.final_path)]
+    saved = store.get_cues(r.track_id)
+    assert (saved[0].pad, saved[0].name) == (0, "Start")  # the start marker: in the record only
+    assert [c.pad for c in saved[1:]] == [c.pad for c in read_cues(r.final_path)]
     assert store.get_embedding(r.track_id).shape[0] > 0
     words, energy, confirmed = store.get_tags(r.track_id)
     assert words == {"chill"} and confirmed is False
@@ -592,7 +594,7 @@ def test_leveled_file_keeps_its_cues_tags_and_cover(pipeline, settings, store, m
     r = pipeline.process(_to_inbox(settings, _loud(make_tone)))
     assert r.ok and store.get_track(r.track_id)["gain_steps"] != 0
     assert has_cues(r.final_path)
-    assert read_cues(r.final_path) == store.get_cues(r.track_id)
+    assert read_cues(r.final_path) == store.get_cues(r.track_id)[1:]  # all but the start marker
     tags = ID3(r.final_path)
     assert tags["TCON"].text == ["chill"]
     assert tags["COMM::eng"].text[0].startswith("E")

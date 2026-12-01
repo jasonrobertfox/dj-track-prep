@@ -102,16 +102,21 @@ The `<step>` is one of: `reading the file`, `keeping the original`, `making a wo
 
 ## Cues
 
-The tool stores up to eight cues in each file. Pads 1 to 4, the ones the SB2 has, hold the
-four most useful in time order: normally the start, the first drop, the first breakdown
-and the way out. Pads 5 to 8 hold the rest, also in time order. A repeat is numbered, as in
-Drop 2. A track that opens without a beat gets its start cue at the top and a "Beat in"
-cue on the first bar.
+The tool stores up to eight hot cues in each file. Pads 1 to 4, the ones the SB2 has, hold
+the four most useful in time order: normally the first drop, the first breakdown, a chorus
+or second drop, and the way out. Pads 5 to 8 hold the rest, also in time order. A repeat is
+numbered, as in Drop 2.
 
-A **Breakdown** is a section where the kick and bass are stripped out, and a **Drop** is
-where they come back; both are measured from the audio. Every other section keeps the
-section model's word (Verse, Chorus, Bridge, Inst, Solo, Outro), so a song with no
-breakdown in it reads as a song.
+The **Start** is not a hot cue and takes no pad. It is a marker the tool keeps and the
+review page shows (S); it is not written into the file, so in Serato a track loads at the
+top. Leave Serato's "play from first cue point" off, or it will load at hot cue 1, which is
+now the first real cue. A track that opens without a beat gets a "Beat in" cue on the first
+bar.
+
+Every cue has one of eight names: Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro,
+or Cue (a spot you mark yourself). A **Breakdown** is a section where the kick and bass are
+stripped out, and a **Drop** is where they come back; both are measured from the audio. A
+bridge or break is also called a Breakdown, and an instrumental or solo a Verse.
 
 Every section change is checked by two other listeners that know nothing of the section
 model: the plain signal, and the mood model. Where neither hears a change, the cue's name

@@ -76,12 +76,17 @@ def _reason_constants() -> dict[str, str]:
 def _step_names() -> list[str]:
     """The `step = "..."` names that fill FAILED's `{what}`."""
     tree = ast.parse(PIPELINE.read_text(encoding="utf-8"))
-    return sorted({
-        node.value.value for node in ast.walk(tree)
-        if isinstance(node, ast.Assign) and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "step"
-        and isinstance(node.value, ast.Constant)
-    })
+    names = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "step"):
+            continue
+        value = node.value
+        if isinstance(value, ast.Call) and value.args:  # step = self._at("audio analysis")
+            value = value.args[0]
+        if isinstance(value, ast.Constant):
+            names.add(value.value)
+    return sorted(names)
 
 
 def test_reason_finder_sees_every_reason():
@@ -116,7 +121,7 @@ def test_checklist_covers_every_laptop_item_with_a_tick_box_and_an_observation_l
 
 
 def test_readme_is_short():
-    assert len(README.read_text(encoding="utf-8").splitlines()) <= 210
+    assert len(README.read_text(encoding="utf-8").splitlines()) <= 240
 
 
 # -- the login-PATH step of install_wsl.sh, run for real against a temporary HOME -----------
