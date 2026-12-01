@@ -5,11 +5,16 @@
 //
 // It can also play a track as its four stems (drums, bass, vocals, other) in step with each
 // other, each through its own volume, so any of them can be switched off while it plays.
+//
+// And it can play a stretch of the track round and round, joined sample to sample, to hear
+// whether a loop is worth saving.
 const Exact = (() => {
   let ctx = null, nodes = [], buffer = null, loaded = null, pending = null;
   let startedAt = 0, offset = 0, running = false, changed = () => {};
   let stems = null;          // {name: AudioBuffer} of the loaded track, once asked for
   let gains = {}, on = {};   // per stem: its volume node, and whether it is switched on
+  let loop = null;           // {a, b} seconds: the stretch going round, while one is set
+  let looped = false;        // whether the sources now playing were started inside it
   const OGG = !!document.createElement("audio").canPlayType('audio/ogg; codecs="vorbis"');
 
   function context() {
@@ -29,7 +34,7 @@ const Exact = (() => {
     if (loaded === id && buffer) return;
     if (pending && pending.id === id) return pending.done;
     pause();
-    buffer = null; loaded = null; offset = 0; stems = null; on = {};
+    buffer = null; loaded = null; offset = 0; stems = null; on = {}; loop = null;
     const done = (async () => {
       const decoded = await fetched("/preview/" + id + (OGG ? "" : "?format=wav"));
       if (pending && pending.id === id) { buffer = decoded; loaded = id; pending = null; }
@@ -56,6 +61,9 @@ const Exact = (() => {
     stopNodes();
     const c = context();
     offset = Math.min(Math.max(0, at), buffer.duration);
+    // Playing from anywhere outside the loop lets go of it.
+    if (loop && (offset < loop.a - 0.001 || offset >= loop.b)) loop = null;
+    looped = !!loop;
     // Every source is told to start at the same moment on the audio clock, a hair ahead, so
     // the stems stay in step with each other to the sample.
     const when = stems ? c.currentTime + 0.03 : c.currentTime;
@@ -63,6 +71,7 @@ const Exact = (() => {
     const mine = nodes = parts.map(([data, name]) => {
       const source = c.createBufferSource();
       source.buffer = data;
+      if (looped) { source.loop = true; source.loopStart = loop.a; source.loopEnd = loop.b; }
       if (name === null) source.connect(c.destination);
       else {
         if (!gains[name]) { gains[name] = c.createGain(); gains[name].connect(c.destination); }
@@ -79,7 +88,10 @@ const Exact = (() => {
   }
   function time() {
     if (!buffer) return 0;
-    return running ? Math.min(buffer.duration, Math.max(offset, offset + context().currentTime - startedAt)) : offset;
+    if (!running) return offset;
+    let t = Math.max(offset, offset + context().currentTime - startedAt);
+    if (looped && loop && t >= loop.b) t = loop.a + (t - loop.a) % (loop.b - loop.a);
+    return Math.min(buffer.duration, t);
   }
   function pause() {
     if (!running) return;
@@ -105,6 +117,20 @@ const Exact = (() => {
     },
     stemOn(name) { return !stems || on[name] !== false; },
     get stemsLoaded() { return !!stems; },
+    // Play the stretch from `a` to `b` seconds round and round, from its start.
+    setLoop(a, b) {
+      if (!buffer || !(b > a)) return;
+      loop = {a: Math.max(0, a), b: Math.min(buffer.duration, b)};
+      start(loop.a);
+    },
+    // Let go of the loop: the track plays on from where it is.
+    clearLoop() {
+      if (!loop) return;
+      const t = time();
+      loop = null;
+      if (running) start(t); else { looped = false; changed(); }
+    },
+    get loop() { return loop; },
     // The audio clock's own time at which track time `t` is heard, while playing.
     when(t) { return startedAt + (t - offset); },
     get clock() { return context(); },

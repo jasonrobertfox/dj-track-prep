@@ -31,7 +31,7 @@ from trackprep.flags import (
     FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
     UNSURE_CUES_START, WEAK_KEY_START,
 )
-from trackprep.models import TrackName
+from trackprep.models import Loop, TrackName
 from trackprep.moods import MoodModel
 from trackprep.store import Store
 from trackprep.tags import (move_into, rename_in_place, write_key, write_moods, write_name,
@@ -60,6 +60,18 @@ KEY_UNKNOWN = "That is not a key. Use a Camelot code like 8A, or a key like Am o
 REMOVED = "Removed from the set on the review page"
 NO_SUCH_CUE = "This track has no cue on that pad."
 CUE_OUTSIDE = "A cue has to sit inside the track."
+LOOP_BAD = "A loop has to sit inside the track and be between a beat and two minutes long."
+LOOP_BARS_BAD = "A loop is 1 to 64 bars long."
+LOOPS_FULL = "All eight loop slots in this file are in use. Delete one first."
+LOOP_ALREADY = "That loop is already saved."
+NO_SUCH_LOOP = "This track has no loop of the tool's in that slot."
+LOOP_CHANGED_ELSEWHERE = ("That loop was changed in your DJ software, so it was left as it "
+                          "is there. Save this one as a new loop instead.")
+LOOP_REFUSED = ("This file's Serato cue data holds something the tool cannot rewrite safely, "
+                "so loops cannot be saved or deleted here. Set the loop in your DJ software.")
+MIN_LOOP_SECONDS = 0.2
+MAX_LOOP_SECONDS = 120.0
+MAX_LOOP_BARS = 64
 CUE_NOT_AS_SHOWN = ("This track's cues were updated after the page drew them, so nothing was "
                     "moved. The cues shown now are the current ones.")
 CUES_CHANGED_ELSEWHERE = ("The cues in this file were changed in other software since trackprep "
@@ -295,6 +307,167 @@ class Corrections:
             if unsure:
                 flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
             self.store.set_flags(track_id, flags)
+
+    # -- saved loops (R108) -------------------------------------------------------------
+    # Jason sets these by hand; the tool never picks one. What a track's file holds is the
+    # truth: a loop made or changed in the DJ software shows here too, and is never written
+    # over or removed. The record only says which of the file's loops the tool wrote.
+
+    def loops(self, track_id: int, wait: float = -1) -> list[dict]:
+        """The saved loops in the track's file, each marked as the tool's own or not. Read
+        under the lock, so a read never has the file open while a save swaps it in.
+
+        `wait` is how many seconds to wait for the lock (for ever by default). Opening a
+        deck passes a short one: a long write elsewhere must not hold every deck up, so
+        after that the read goes ahead without it."""
+        held = self._lock.acquire(timeout=wait)
+        try:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if not path.is_file():
+                return []
+            try:
+                in_file = serato.read_loops(path)
+            except Exception as e:  # a read only: an unreadable frame just lists no loops
+                log.warning("%s: could not read its loops: %s", path.name, e)
+                return []
+            record = self.store.get_loops(track_id)
+            return [{"slot": l.slot, "start": round(l.start, 3), "end": round(l.end, 3),
+                     "name": l.name, "mine": any(l.same_as(r) for r in record)}
+                    for l in in_file]
+        finally:
+            if held:
+                self._lock.release()
+
+    def add_loop(self, track_id: int, start: float, end: float, bars: int) -> None:
+        """Save a loop from `start` to `end` seconds into the first free slot of the file."""
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            if not 1 <= bars <= MAX_LOOP_BARS:
+                raise Invalid(LOOP_BARS_BAD)
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end
+                    and end <= track["analysis"].duration + 0.05
+                    and MIN_LOOP_SECONDS <= end - start <= MAX_LOOP_SECONDS):
+                raise Invalid(LOOP_BAD)
+            try:
+                in_file = serato.read_loops(path)
+                # A loop of the tool's that is gone from the file was removed in the DJ
+                # software: the tool forgets it too, and its slot is free again.
+                record = [r for r in self.store.get_loops(track_id)
+                          if any(r.same_as(l) for l in in_file)]
+                used = set(serato.loop_slots(path))
+                slot = next((n for n in serato.LOOP_SLOTS if n not in used), None)
+                if slot is None:
+                    raise Conflict(LOOPS_FULL)
+                loop = Loop(slot, round(start, 3), round(end, 3),
+                            "1 bar" if bars == 1 else f"{bars} bars")
+                if any(round(l.start * 1000) == round(loop.start * 1000)
+                       and round(l.end * 1000) == round(loop.end * 1000) for l in in_file):
+                    raise Conflict(LOOP_ALREADY)
+            except CorrectionError:
+                raise
+            except (OSError, MutagenError) as e:
+                log.warning("%s: could not read its loops: %s", path.name, e)
+                raise Conflict(FILE_LOCKED) from e
+            except ValueError as e:
+                log.warning("%s: its Serato cue data cannot be rewritten: %s", path.name, e)
+                raise Conflict(LOOP_REFUSED) from e
+            # The record first, the file second. A record of a loop that never reached the
+            # file is harmless and is dropped the next time loops are looked at; a loop in
+            # the file with no record would be one the tool could never delete again.
+            self.store.save_loops(track_id, record + [loop])
+            try:
+                serato.add_loop(path, loop)
+            except Exception as e:
+                with contextlib.suppress(Exception):
+                    self.store.save_loops(track_id, record)
+                log.warning("%s: could not write the loop: %s", path.name, e)
+                if isinstance(e, (OSError, MutagenError)):
+                    raise Conflict(FILE_LOCKED) from e
+                if isinstance(e, ValueError):
+                    raise Conflict(LOOP_REFUSED) from e
+                raise
+
+    def _check_loop(self, track: dict, start: float, end: float, bars: int) -> None:
+        if not 1 <= bars <= MAX_LOOP_BARS:
+            raise Invalid(LOOP_BARS_BAD)
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end
+                and end <= track["analysis"].duration + 0.05
+                and MIN_LOOP_SECONDS <= end - start <= MAX_LOOP_SECONDS):
+            raise Invalid(LOOP_BAD)
+
+    def move_loop(self, track_id: int, slot: int, was: float, start: float, end: float,
+                  bars: int) -> None:
+        """Move a loop the tool saved to `start`..`end`, keeping its slot. `was` is where the
+        page showed it, so a tap on a stale row cannot move another loop."""
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            self._check_loop(track, start, end, bars)
+            record = self.store.get_loops(track_id)
+            mine = next((r for r in record if r.slot == slot and math.isfinite(was)
+                         and abs(r.start - was) <= SAME_CUE_SECONDS), None)
+            if mine is None:
+                raise NotFound(NO_SUCH_LOOP)
+            moved = Loop(slot, round(start, 3), round(end, 3),
+                         "1 bar" if bars == 1 else f"{bars} bars")
+            others = [r for r in record if r is not mine]
+            try:
+                in_file = serato.read_loops(path)
+            except (OSError, MutagenError) as e:
+                raise Conflict(FILE_LOCKED) from e
+            except ValueError as e:
+                raise Conflict(LOOP_REFUSED) from e
+            if any(l.slot != slot and round(l.start * 1000) == round(moved.start * 1000)
+                   and round(l.end * 1000) == round(moved.end * 1000) for l in in_file):
+                raise Conflict(LOOP_ALREADY)
+            self.store.save_loops(track_id, others + [moved])  # the record first, as in add_loop
+            try:
+                done = serato.move_loop(path, mine, moved)
+            except Exception as e:
+                with contextlib.suppress(Exception):
+                    self.store.save_loops(track_id, record)
+                log.warning("%s: could not move the loop: %s", path.name, e)
+                if isinstance(e, (OSError, MutagenError)):
+                    raise Conflict(FILE_LOCKED) from e
+                if isinstance(e, ValueError):
+                    raise Conflict(LOOP_REFUSED) from e
+                raise
+            if not done:
+                # The slot no longer holds his loop as saved: it was changed in the DJ
+                # software. That stays; the tool forgets its own.
+                self.store.save_loops(track_id, others)
+                raise Conflict(LOOP_CHANGED_ELSEWHERE)
+
+    def remove_loop(self, track_id: int, slot: int, start: float) -> None:
+        """Delete a loop the tool saved. `start` is where the page showed it, so a tap on a
+        stale row cannot delete another loop. A loop in that slot that is no longer the
+        tool's (changed in the DJ software) stays in the file; the tool just forgets its
+        own."""
+        with self._lock:
+            track, _, _ = self._load(track_id)
+            path = track["path"]
+            if not path.is_file():
+                raise Gone(FILE_GONE)
+            record = self.store.get_loops(track_id)
+            mine = next((r for r in record if r.slot == slot and math.isfinite(start)
+                         and abs(r.start - start) <= SAME_CUE_SECONDS), None)
+            if mine is None:
+                raise NotFound(NO_SUCH_LOOP)
+            try:
+                serato.remove_loop(path, mine)
+            except (OSError, MutagenError) as e:
+                log.warning("%s: could not remove the loop: %s", path.name, e)
+                raise Conflict(FILE_LOCKED) from e
+            except ValueError as e:
+                log.warning("%s: its Serato cue data cannot be rewritten: %s", path.name, e)
+                raise Conflict(LOOP_REFUSED) from e
+            self.store.save_loops(track_id, [r for r in record if r is not mine])
 
     def remove(self, track_id: int, folder) -> None:
         """Take a track out of the set: its file moves to `folder` (Needs attention) with a

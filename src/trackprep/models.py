@@ -61,6 +61,21 @@ class Cue:
 
 
 @dataclass(frozen=True)
+class Loop:
+    """A saved loop: a stretch of the track that plays round and round. Jason sets these by
+    hand on the review page; the tool never picks one (R108)."""
+    slot: int  # Serato saved-loop slot 1..8
+    start: float  # seconds
+    end: float  # seconds
+    name: str
+
+    def same_as(self, other: "Loop") -> bool:
+        """The same loop in the same slot, to the millisecond a file can hold."""
+        return (self.slot == other.slot and round(self.start * 1000) == round(other.start * 1000)
+                and round(self.end * 1000) == round(other.end * 1000))
+
+
+@dataclass(frozen=True)
 class Metadata:
     """Result of the optional fingerprint lookup."""
 

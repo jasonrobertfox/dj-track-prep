@@ -101,7 +101,8 @@ Jason before building; do not assume the Serato path stays the primary one.
   - `preview.py` -- the small listening copy the cue page plays.
   - `recue.py` -- the background worker that keeps cues on the current cue model.
   - `covers.py` -- real covers from the playlist's pictures (`trackprep covers`, R85).
-  - `serato.py` -- Serato cue tags and crate.
+  - `serato.py` -- Serato cue tags, saved loops and crate. Use its `_Markers2`, never
+    serato-tools' `TrackCuesV2` directly: the library cannot read back a long frame (R108).
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.
   - `artwork.py`, `lookup.py` -- cover image; optional online lookup.
@@ -148,8 +149,11 @@ Each of these was a bug or a near miss during the build.
   (R93): that is saved, marked `edited`, and never moved again by the tool.
 - **Never replace artwork the tool did not make**, and never revert edits made in the DJ
   software. Review-page corrections write only mood words, the energy comment and the tool's
-  own cover, plus the artist, title or key when Jason types a new one there (R63), and
-  the start marker's own tag when he moves the Start (R107).
+  own cover, plus the artist, title or key when Jason types a new one there (R63), the
+  start marker's own tag when he moves the Start (R107), and a saved loop he sets or
+  deletes on the deck (R108).
+- **The tool never picks a loop, and never writes over or removes one it did not write.**
+  Jason was offered automatic mix-in and mix-out loops and chose "Only ones I set" (R108).
 - **Works offline.** Models load from the local cache only. The online lookup is optional and
   off without a key.
 - **The playlist only adds.** Nothing in the library is ever removed or changed because of the

@@ -84,6 +84,23 @@ class CuePlace(BaseModel):
     name: str  # what the page called it
 
 
+class NewLoop(BaseModel):
+    start: float  # seconds
+    end: float  # seconds
+    bars: int  # how long he asked for, for its name
+
+
+class ShownLoop(BaseModel):
+    start: float  # where the page showed the loop it means
+
+
+class MovedLoop(BaseModel):
+    was: float  # where the page showed the loop it means
+    start: float
+    end: float
+    bars: int
+
+
 class PairAnswer(BaseModel):
     key: str  # the playlist entry
     file: str  # the file as the status page names it
@@ -209,7 +226,27 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
                              # The stretch the beats were actually heard in; outside it
                              # the grid is carried on at the same tempo.
                              "heard": [round(a.beats[0], 3), round(a.beats[-1], 3)] if a.beats else None,
-                             "stems": kept_stems(settings, track["file_hash"])})
+                             "stems": kept_stems(settings, track["file_hash"]),
+                             # A short wait only: a long write elsewhere must not hold
+                             # up a deck that is opening.
+                             "loops": fixes.loops(track_id, wait=0.25)})
+
+    @app.post("/tracks/{track_id}/loops")
+    def add_loop(track_id: int, loop: NewLoop) -> JSONResponse:
+        """Save a loop Jason set on the deck into the file, as a Serato saved loop."""
+        fixes.add_loop(track_id, loop.start, loop.end, loop.bars)
+        return JSONResponse({"loops": fixes.loops(track_id)})
+
+    @app.post("/tracks/{track_id}/loops/{slot}/move")
+    def move_loop(track_id: int, slot: int, moved: MovedLoop) -> JSONResponse:
+        """A saved loop shifted on the deck: it keeps its slot."""
+        fixes.move_loop(track_id, slot, moved.was, moved.start, moved.end, moved.bars)
+        return JSONResponse({"loops": fixes.loops(track_id)})
+
+    @app.post("/tracks/{track_id}/loops/{slot}/remove")
+    def remove_loop(track_id: int, slot: int, shown: ShownLoop) -> JSONResponse:
+        fixes.remove_loop(track_id, slot, shown.start)
+        return JSONResponse({"loops": fixes.loops(track_id)})
 
     @app.get("/peaks/{track_id}")
     def peaks(track_id: int) -> FileResponse:

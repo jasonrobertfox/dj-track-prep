@@ -750,13 +750,78 @@ Made with Jason in Claude Code, after the first build.
   leaves alone, because its hot cues were changed in the DJ software, gets the tag only
   when Jason moves its Start.
   *If wrong:* a tag nothing reads costs a few bytes; the record stays the working copy.
+- **R108.** Saved loops, set by hand. Jason asked for "sample and loop markers that can get
+  brought in to Serato"; he runs Serato DJ Lite, which has no saved loops, and wants them
+  saved anyway ("we can still save them cause future hardware unlock gets us pro").
+  Offered: mix-in and mix-out loops picked by the tool, loops he sets himself, or both.
+  He chose: "Only ones I set". So the tool never picks a loop.
+  - **On the deck:** a bar count (1, 2, 4, 8, 16) starts that many bars going round, from
+    the cue being worked on, or from the line when no cue is chosen (on the nearest beat
+    with Snap on). The length is that many bars of the track's own beats (four beats to
+    the bar is assumed). It plays on the exact player, joined sample to sample, stems and
+    beat click included. Save loop writes it; Stop loop lets the track play on. Saved
+    loops are listed under it to play again or delete, and shaded on the close-up.
+  - **Shifting a loop.** Jason: "once i create a loop, give me the beat shift forward or
+    back controls". While a loop goes round, "beat" buttons move it one beat earlier or
+    later, the same length, and it keeps going round. A saved loop of his that is shifted
+    and saved again is moved in place: it keeps its slot (`serato.move_loop`, one save),
+    and only while the file still holds that loop as he saved it.
+  - **Stem names.** Same request: "use the same stem labels that the rx3 would use". The
+    deck's stem buttons read VOCAL, INST, BASS, DRUMS, in that order, as rekordbox names
+    its four stems (rekordbox FAQ, "stems 7"). INST is everything that is not vocal, bass
+    or drums (the separator's "other"). Not checked on an XDJ-RX3 itself: what the unit
+    shows when it runs rekordbox was not found in Pioneer's own documents.
+  - **In the file:** a Serato saved loop (a LOOP entry in "Serato Markers2"), in the first
+    slot free in both of Serato's cue frames, eight at most, named "8 bars". A slot that
+    holds a loop is never written over. Hot cues, the start tag and the audio are not
+    touched; choosing cues again keeps the loops.
+  - **The older frame.** A file Serato has saved also carries "Serato Markers_", and the
+    published format notes (Holzhaus serato-tags, Mixxx's reader) say Serato goes by that
+    frame where the two differ. So when a file has it, a loop is set there too in the same
+    save, and unset there when deleted, by editing that one entry's bytes and reading the
+    result back. A file without the frame is not given one. None of the 129 files had it
+    on 2026-12-01, so this path has only run on test files.
+  - **Whose loop it is:** what the file holds is the truth and is what the page lists, so
+    a loop made in the DJ software shows too and can be played. The record (`loops`
+    table) only says which ones the tool wrote: only those can be deleted from the page,
+    and only while the file still holds that very loop. One changed in the DJ software
+    stays; the tool forgets its own.
+  - **Samples:** Serato's sampler has no marker of its own in a track; it plays a slot
+    from a track's cue or saved loop. So a saved loop is the "sample marker".
+  - **A fault found on the way, in the cue writer itself:** serato-tools 2.4.0 pads the
+    Markers2 frame to 470 bytes with zero bytes and finds the end of its text by the first
+    one. A longer frame got none, and serato-tools could then not read back what it had
+    written: seven cues and four loops made every cue in the file unreadable to the tool.
+    Hot cues alone never reach 470 bytes, so no file was affected. `serato._Markers2` now
+    ends a long frame with one zero byte, reads a frame that has none, and refuses to save
+    a frame that does not read back as it was meant.
+  **Review before it was switched on.** Three reviewers (the bytes in the file, the record
+  and the lock, the page script), a skeptic on each finding: 14 findings, 12 distinct, none
+  that damaged a file. Fixed: the older frame (above, the one that mattered); a damaged
+  cue frame made opening a deck fail, now it lists no loops and says why a loop cannot be
+  saved; the record is now saved before the file, so a failed write can never leave a
+  loop in the file that the tool cannot delete; a file the tool refuses to rewrite (a
+  Serato Flip in it) no longer says "close it in your DJ software"; opening a deck waits
+  a quarter of a second at most for a write elsewhere; a loop from the top of a track came
+  out short where the grid's first beat had been pulled in to 0:00; a loop kept going
+  round with no way to stop it after the deck was closed or its row redrawn; the ordinary
+  player and the loop; the beat click's first beat with stems on; a track with no beats.
+  *Left, and worth a look in Serato:* serato-tools ends the frame's inner list with no,
+  one or two zero bytes depending on its length, where the format notes show one. Mixxx's
+  reader refuses the two-byte case. The cue writer has always done this, and Serato on the
+  laptop showed the first batch's cues, so it was left as it is rather than changed
+  untested; if a track's cues or loops ever fail to show in Serato, look here first.
+  *Not checked, and cannot be on Lite:* that Serato DJ Pro shows these loops. The bytes
+  follow the published description of the format and read back through serato-tools; no
+  copy of Pro has opened one. Check the first time Pro is available.
+  *Not done:* a file that comes in with loops already in it keeps them, but they are not
+  the tool's to delete; loops are not put back by `rewrite-cues`; a loop cannot be moved
+  or renamed, only deleted and set again.
 
 Not done yet, agreed or proposed in the same session:
 
-- Synced lyrics in the deck, and saved loops written for Serato (asked 2026-12-01). Jason
-  runs Serato DJ Lite, which cannot use saved loops, and wants them saved anyway for when
-  hardware unlocks Pro ("we can still save them cause future hardware unlock gets us
-  pro"). Which loops, and where, is not decided; lyrics not answered. Notes for whoever builds them: `serato_tools` already has
+- Synced lyrics in the deck (asked 2026-12-01; whether to download a speech model for it
+  was put to Jason twice and not answered). Notes for whoever builds them: `serato_tools` already has
   `TrackCuesV2.LoopEntry` (index, start, end, color, locked, name) and `serato.py` already
   keeps existing loops, so writing loops needs no new dependency; saved loops are a Serato
   DJ Pro feature (eight a track) and Pro's sampler can play a slot from a track's cue or

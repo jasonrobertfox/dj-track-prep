@@ -112,9 +112,15 @@
   .deck .stem { border-color: var(--accent); background: var(--accent); color: #000; font-weight: 600; }
   .deck .stem.off { background: #2a2a2a; color: var(--muted); border-color: var(--line); text-decoration: line-through; }
   .deck .stemnote { color: var(--muted); font-size: .85em; }
+  .deck .loopnote { color: var(--muted); font-size: .85em; flex-basis: 100%; }
+  .deck .looprow .unit { color: var(--muted); font-size: .9em; }
+  .deck .loopsave { background: var(--on); border-color: var(--on); color: #000; }
+  .deck .loopplay.on { border-color: var(--accent); color: var(--accent); }
+  .deck .looplist .theirs { color: var(--muted); font-size: .85em; }
   canvas.zoom { display: block; width: 100%; height: 96px; border-radius: 4px; background: #161616;
                 touch-action: pan-y; cursor: grab; }
   .deck .moves { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+  .deck .moves[hidden] { display: none; }  /* display: flex above would show a hidden row */
   .deck .moves button { min-height: 40px; min-width: 0; padding: 0 12px; font-size: .9em; }
   .deck .save { margin-left: auto; background: var(--on); border-color: var(--on); color: #000; }
   .deck label { color: var(--muted); font-size: .9em; display: flex; align-items: center; gap: 6px; }
@@ -232,7 +238,7 @@ const NO_SERVER = "Could not reach trackprep -- is it still running?";
 let playing = null;  // id of the track in the player
 const stopCue = document.getElementById("stop-cue");
 function loadTrack(id, name) {  // the whole song, in the ordinary player
-  Exact.pause();
+  Exact.pause(); Exact.clearLoop();  // the ordinary player plays straight through
   playing = id;
   audio.src = "/audio/" + id;
   audio.hidden = false; stopCue.hidden = true;
@@ -257,8 +263,9 @@ function playCue(id, button) {
 }
 stopCue.addEventListener("click", () => Exact.pause());
 let nextBeat = 0;  // for the beat click: the next beat not yet sounded
+const clicked = new Map();  // while a loop goes round: beat -> when its click was last placed
 Exact.onchange = () => {
-  nextBeat = 0;
+  nextBeat = 0; clicked.clear();
   if (!Exact.playing) for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
 };
 function playAt(id, row, seconds, what) {  // from any spot in a track, through the exact player
@@ -313,7 +320,8 @@ addEventListener("resize", () => { for (const c of document.querySelectorAll("ca
 // track. To move a cue: tap its code, get the line where the cue belongs (play to it, drag
 // to it, or step by beat or bar), and press Set here. With Snap on, the cue lands on the
 // nearest beat. Save writes it into the file.
-let deck = null;  // {id, row, box, grid, src, sel, name, color, from, pending, zoom, scrub, per}
+let deck = null;  // {id, row, box, grid, src, sel, name, color, from, pending, zoom, scrub, per, loop}
+let carried = null;  // {id, loop}: the loop of a deck whose row is being drawn again
 const grids = new Map();
 const outlines = new Map();  // track id -> its waveform outline: (lowest, highest) byte pairs
 const PEAKS_PER_SECOND = 105;
@@ -335,9 +343,19 @@ const DECK_HTML =
   '<label title="A blip on every beat the tool found, higher on bar lines, to hear whether its beats sit on the music"><input type="checkbox" class="click"> Beat click</label>' +
   '<button type="button" class="shut">Close</button></div>' +
   '<div class="moves stemrow"><b>Stems</b>' +
-  '<button type="button" class="stem" data-stem="drums">Drums</button><button type="button" class="stem" data-stem="bass">Bass</button>' +
-  '<button type="button" class="stem" data-stem="vocals">Vocals</button><button type="button" class="stem" data-stem="other">Other</button>' +
+  // Named as rekordbox names its four stems, in its order, so they read the same on the
+  // XDJ-RX3 when it runs rekordbox. INST is everything that is not vocal, bass or drums.
+  '<button type="button" class="stem" data-stem="vocals">VOCAL</button><button type="button" class="stem" data-stem="other">INST</button>' +
+  '<button type="button" class="stem" data-stem="bass">BASS</button><button type="button" class="stem" data-stem="drums">DRUMS</button>' +
   '<span class="stemnote"></span></div>' +
+  '<div class="moves looprow"><b>Loop</b><span class="unit loopfrom"></span>' +
+  '<button type="button" data-loop="1">1</button><button type="button" data-loop="2">2</button><button type="button" data-loop="4">4</button>' +
+  '<button type="button" data-loop="8">8</button><button type="button" data-loop="16">16</button><span class="unit">bars</span>' +
+  '<button type="button" class="loopshift" data-shift="-1" hidden aria-label="Move the loop one beat back">&#9664; beat</button>' +
+  '<button type="button" class="loopshift" data-shift="1" hidden aria-label="Move the loop one beat forward">beat &#9654;</button>' +
+  '<button type="button" class="loopsave" hidden>Save loop</button><button type="button" class="loopoff" hidden>Stop loop</button>' +
+  '<span class="loopnote"></span></div>' +
+  '<div class="moves looplist" hidden></div>' +
   '<div class="moves cuebar" hidden><span class="what"></span>' +
   '<button type="button" data-step="-bar">&#9664;&#9664; bar</button><button type="button" data-step="-beat">&#9664; beat</button>' +
   '<button type="button" data-step="beat">beat &#9654;</button><button type="button" data-step="bar">bar &#9654;&#9654;</button>' +
@@ -352,6 +370,7 @@ function deckPlaying() { return deck.src === "audio" ? !audio.paused && playing 
 function nearestIn(list, t) { let best = t, gap = Infinity; for (const v of list) { const d = Math.abs(v - t); if (d < gap) { gap = d; best = v; } } return best; }
 function closeDeck() {
   if (!deck) return;
+  if (Exact.loaded === deck.id) Exact.clearLoop();  // the loop goes with the deck; the track plays on
   const row = deck.row;
   deck.box.remove(); deck = null;
   for (const c of row.querySelectorAll("button.cue.sel")) c.classList.remove("sel");
@@ -366,7 +385,10 @@ async function openDeck(id, src, button) {
     const box = document.createElement("div");
     box.className = "deck"; box.innerHTML = DECK_HTML;
     (row.querySelector("canvas.wave") || row.querySelector(".cuerow") || row.querySelector(".head")).after(box);
-    deck = {id, row, box, grid: null, src, sel: null, name: "", color: "#fff", from: 0, pending: null, zoom: 8, scrub: null, per: 0.02};
+    // A loop going round when the row was drawn again carries on in the new deck.
+    const loop = carried && carried.id === String(id) ? carried.loop : null;
+    carried = null;
+    deck = {id, row, box, grid: null, src, sel: null, name: "", color: "#fff", from: 0, pending: null, zoom: 8, scrub: null, per: 0.02, loop, listed: ""};
     wireDeck(deck);
   }
   const mine = deck;
@@ -405,6 +427,40 @@ function showDeck() {
   for (const b of box.querySelectorAll("button.stem")) {
     b.disabled = !have.includes(b.dataset.stem);
     b.classList.toggle("off", !b.disabled && mine && !Exact.stemOn(b.dataset.stem));
+  }
+  // The loop going round stops being one as soon as the track is played from anywhere else.
+  // The deck and the player always agree about it: a loop no deck holds is let go too.
+  const live = Exact.loaded === d.id && Exact.loop;
+  if (d.loop && !live) d.loop = null;
+  else if (live && !d.loop) Exact.clearLoop();
+  box.querySelector(".loopfrom").textContent = d.sel !== null ? "from " + d.name + ":" : "from the line:";
+  box.querySelector(".loopsave").hidden = !d.loop || d.loop.slot !== null;
+  box.querySelector(".loopoff").hidden = !d.loop;
+  for (const b of box.querySelectorAll(".loopshift")) b.hidden = !d.loop;
+  const saved = d.grid ? d.grid.loops || [] : [], going = d.loop ? d.loop.slot : null;
+  const listed = JSON.stringify(saved) + going;
+  if (listed !== d.listed) {  // drawn again only when it changes: these are buttons
+    d.listed = listed;
+    const list = box.querySelector(".looplist");
+    list.hidden = !saved.length;
+    list.innerHTML = saved.length ? "<b>Saved</b>" : "";
+    for (const l of saved) {
+      const play = document.createElement("button");
+      play.type = "button"; play.className = "loopplay" + (going === l.slot ? " on" : "");
+      play.dataset.slot = l.slot;
+      play.textContent = "L" + l.slot + " \u00b7 " + l.name + " \u00b7 " + stamp(l.start).slice(0, -3);
+      list.append(play);
+      if (l.mine) {
+        const del = document.createElement("button");
+        del.type = "button"; del.className = "loopdel"; del.dataset.slot = l.slot; del.dataset.start = l.start;
+        del.textContent = "\u2715"; del.setAttribute("aria-label", "Delete loop " + l.slot);
+        list.append(del);
+      } else {
+        const theirs = document.createElement("span");
+        theirs.className = "theirs"; theirs.textContent = "set in your DJ software";
+        list.append(theirs);
+      }
+    }
   }
   const note = box.querySelector(".stemnote");
   if (d.grid && !have.length) note.textContent = "Not separated for this track yet.";
@@ -465,6 +521,16 @@ function drawZoom() {
     c.fillStyle = bars.has(b.toFixed(3)) ? (heard ? "#777" : "#4d4d4d") : (heard ? "#383838" : "#2b2b2b");
     c.fillRect(x(b), 0, 1, h);
   } else for (const b of g.bars) { if (b >= t0 && b <= t0 + span) { c.fillStyle = "#555"; c.fillRect(x(b), 0, 1, h); } }
+  // The saved loops, and brighter the one going round now.
+  const spans = (g.loops || []).map(l => [l.start, l.end, "L" + l.slot, d.loop && d.loop.slot === l.slot]);
+  if (d.loop && d.loop.slot === null) spans.push([d.loop.a, d.loop.b, "", true]);
+  for (const [a, b, label, lit] of spans) {
+    if (b < t0 || a > t0 + span) continue;
+    c.fillStyle = lit ? "rgba(240,200,80,.30)" : "rgba(240,200,80,.12)";
+    c.fillRect(x(a), 0, x(b) - x(a), h);
+    c.fillStyle = "rgba(240,200,80,.9)"; c.fillRect(x(a), h - 3, x(b) - x(a), 3);
+    if (label) { c.font = "bold 11px system-ui"; c.fillText(label, x(a) + 3, h - 6); }
+  }
   if (src) {
     c.fillStyle = "#6fb3c9";
     for (let px = 0; px < w; px++) {
@@ -543,6 +609,57 @@ function wireDeck(d) {
       toggleStem(d, b.dataset.stem);
       return;
     }
+    if (b.dataset.loop && g) {
+      // A loop of that many bars, from the cue being worked on or else from the line. Its
+      // length is that many bars of this track's own beats, so it comes round on the beat.
+      const from = d.sel !== null ? (d.pending === null ? d.from : d.pending) : deckPos();
+      const beats = g.beats, count = 4 * +b.dataset.loop;  // four beats to the bar
+      if (beats.length < 2) { loopNote(d, "No beats were found in this track, so a loop cannot be counted in bars."); return; }
+      let i = 0;
+      for (let k = 1; k < beats.length; k++) if (Math.abs(beats[k] - from) < Math.abs(beats[i] - from)) i = k;
+      const a = d.sel === null && snap ? beats[i] : from;
+      // The grid's very first beat may be one pulled in to 0:00, so the gap after it can
+      // be short: the length is measured from the second beat then.
+      const j = i === 0 && count + 1 < beats.length ? 1 : i;
+      const end = j + count < beats.length ? a + (beats[j + count] - beats[j]) : null;
+      if (end === null || end > g.duration) { loopNote(d, "Not enough of the track is left for " + b.dataset.loop + " bars from there."); return; }
+      loopNote(d, "");
+      startLoop(d, {a, b: end, bars: +b.dataset.loop, slot: null});
+      return;
+    }
+    if (b.dataset.shift && d.loop && g) {
+      // The loop going round, one beat earlier or later, the same length. A saved loop of
+      // his that is shifted is moved: Save loop writes the new one and takes the old one out.
+      const beats = g.beats, L = d.loop;
+      if (beats.length < 2) return;
+      let i = 0;
+      for (let k = 1; k < beats.length; k++) if (Math.abs(beats[k] - L.a) < Math.abs(beats[i] - L.a)) i = k;
+      const k = i + +b.dataset.shift;
+      const by = k >= 0 && k < beats.length ? beats[k] - beats[i] : null;
+      if (by === null || L.a + by < 0 || L.b + by > g.duration) {
+        loopNote(d, "The loop cannot go past the " + (+b.dataset.shift < 0 ? "start" : "end") + " of the track.");
+        return;
+      }
+      loopNote(d, "");
+      const saved = L.slot !== null ? (g.loops || []).find(v => v.slot === L.slot) : null;
+      const bars = L.bars || (saved && parseInt(saved.name, 10)) || Math.max(1, Math.round((L.b - L.a) / (g.bpm > 0 ? 240 / g.bpm : 2)));
+      const replaces = L.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null);
+      startLoop(d, {a: +(L.a + by).toFixed(3), b: +(L.b + by).toFixed(3), bars: Math.min(64, bars), slot: null, replaces});
+      return;
+    }
+    if (b.classList.contains("loopplay")) {
+      const l = (g ? g.loops || [] : []).find(v => v.slot === +b.dataset.slot);
+      if (l) startLoop(d, {a: l.start, b: l.end, bars: null, slot: l.slot});
+      return;
+    }
+    if (b.classList.contains("loopoff")) { d.loop = null; Exact.clearLoop(); showDeck(); return; }
+    if (b.classList.contains("loopsave") && d.loop) {
+      const L = d.loop, old = L.replaces;
+      if (old) changeLoops(d, "/tracks/" + d.id + "/loops/" + old.slot + "/move", {was: old.start, start: L.a, end: L.b, bars: L.bars}, L);
+      else changeLoops(d, "/tracks/" + d.id + "/loops", {start: L.a, end: L.b, bars: L.bars}, L);
+      return;
+    }
+    if (b.classList.contains("loopdel")) { changeLoops(d, "/tracks/" + d.id + "/loops/" + b.dataset.slot + "/remove", {start: +b.dataset.start}, null); return; }
     if (b.classList.contains("pp")) {
       Exact.unlock();
       if (deckPlaying()) pause();
@@ -573,6 +690,55 @@ function wireDeck(d) {
 }
 setInterval(() => { if (deck && deck.box.isConnected) showDeck(); }, 60);
 
+// ---- Loops. He sets them; the tool never picks one. A bar count starts that many bars
+// going round from the cue being worked on, or from the line, on the exact player, where
+// the join is sample to sample. Save writes it into the file as a Serato saved loop, in
+// the first free slot. A loop that was set in the DJ software shows here too and can be
+// played, but only a loop saved here can be deleted here.
+function loopNote(d, text) { d.box.querySelector(".loopnote").textContent = text; }
+async function startLoop(d, loop) {
+  Exact.unlock();
+  try {
+    await handOver(d);
+    if (Exact.loaded !== d.id) await Exact.load(d.id);
+  } catch (e) { loopNote(d, "Could not load the preview."); return; }
+  if (deck !== d || Exact.loaded !== d.id) return;
+  audio.hidden = true; stopCue.hidden = false;
+  document.getElementById("player").hidden = false;
+  document.getElementById("now").textContent = d.row.querySelector(".play").dataset.name + " \u00b7 loop from " + stamp(loop.a).slice(0, -3);
+  d.src = "exact"; d.loop = loop;
+  Exact.setLoop(loop.a, loop.b);
+  showDeck();
+}
+async function changeLoops(d, url, body, kept) {
+  if (d.saving) return;  // one change at a time: a second tap would save the loop twice
+  d.saving = true;
+  loopNote(d, "");
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok) {
+      loopNote(d, await problem(r));
+      if (kept && kept.replaces && r.status === 409) kept.replaces = null;  // changed elsewhere: Save makes a new one
+      return;
+    }
+    const loops = (await r.json()).loops;
+    const mine = kept ? loops.find(l => Math.abs(l.start - kept.a) < 0.002 && Math.abs(l.end - kept.b) < 0.002) : null;
+    const note = mine ? (kept.replaces ? "Moved. Still loop " : "Saved as loop ") + mine.slot + "." : "";
+    if (mine) kept.replaces = null;
+    if (grids.has(d.id)) grids.get(d.id).loops = loops;
+    if (d.grid) d.grid.loops = loops;
+    if (deck !== d) return;
+    if (mine && d.loop === kept) {  // the one just saved: it has a slot now
+      kept.slot = mine.slot;
+      loopNote(d, note);
+    } else if (d.loop && d.loop.slot !== null && !loops.some(l => l.slot === d.loop.slot)) {
+      d.loop = null; Exact.clearLoop();  // the one going round was deleted
+    }
+    showDeck();
+  } catch (e) { loopNote(d, NO_SERVER); }
+  finally { d.saving = false; }
+}
+
 // Save a moved cue. The page says which cue it was showing on that pad (its name and where
 // it was), so the server can refuse if that cue has changed since this row was drawn, and
 // never moves a different one. Saved or refused, the row is drawn again from what is true
@@ -596,7 +762,7 @@ async function saveCue(d) {
     if (html) {
       const t = document.createElement("template");
       t.innerHTML = html.trim();
-      if (deck === d) deck = null;  // its box goes with the old row
+      if (deck === d) { carried = d.loop ? {id: String(id), loop: d.loop} : null; deck = null; }  // its box goes with the old row
       swapRow(rowNow(), t.content.firstElementChild);
       showPlaying();
       openDeck(id, src);
@@ -621,7 +787,21 @@ setInterval(() => {
   const d = deck;
   if (!d || !d.grid || !d.box.isConnected || !d.box.querySelector(".click").checked) return;
   if (d.src !== "exact" || !Exact.playing || Exact.loaded !== d.id) return;
-  const beats = d.grid.beats, now = Exact.time();
+  const beats = d.grid.beats, now = Exact.time(), going = Exact.loop;
+  if (going) {  // the beats inside the loop, each time round
+    // The clock time that `now` is heard at: just ahead of the clock's own time for the
+    // moment after a start, when the stems are told to begin a hair late.
+    const at = Math.max(Exact.clock.currentTime, Exact.when(now));
+    for (const beat of beats) {
+      if (beat < going.a - 0.005 || beat >= going.b - 0.005) continue;
+      let wait = beat - now;
+      if (wait < -0.005) wait += going.b - going.a;
+      if (wait >= 0.12 || at - (clicked.get(beat) || -1) < 0.3) continue;
+      clicked.set(beat, at + wait);
+      blip(at + wait, !!d.barSet && d.barSet.has(beat.toFixed(3)));
+    }
+    return;
+  }
   while (nextBeat < beats.length && beats[nextBeat] < now - 0.005) nextBeat++;
   while (nextBeat < beats.length && beats[nextBeat] - now < 0.12) {
     blip(Exact.when(beats[nextBeat]), !!d.barSet && d.barSet.has(beats[nextBeat].toFixed(3)));
@@ -862,7 +1042,7 @@ async function refreshUpdated(cues) {
       const t = document.createElement("template");
       t.innerHTML = (await r.text()).trim();
       const reopen = deck && deck.id === id ? deck.src : null;
-      if (reopen) deck = null;
+      if (reopen) { carried = deck.loop ? {id: String(id), loop: deck.loop} : null; deck = null; }
       swapRow(row, t.content.firstElementChild);
       showPlaying();
       if (reopen) openDeck(id, reopen);

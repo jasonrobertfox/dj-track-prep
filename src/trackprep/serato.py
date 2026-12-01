@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import struct
 from pathlib import Path
 
 from mutagen.id3 import GEOB
@@ -24,25 +25,147 @@ from serato_tools.track_cues_v2 import TrackCuesV2
 from trackprep.atomic import save_atomically
 from trackprep.config import Settings
 from trackprep.cues import START_PAD, hot_cues
-from trackprep.models import Cue
+from trackprep.models import Cue, Loop
 from trackprep.tags import set_start
 
 CRATE_NAME = "Set Bucket"
 PADS = range(1, 9)  # controller pad n is Serato hot cue index n - 1
+LOOP_SLOTS = range(1, 9)  # saved loop n is Serato loop index n - 1
+# The fixed bytes of a saved loop in "Serato Markers2", as Serato writes them: four 0xFF,
+# then the loop's color (Serato's own blue for a new loop).
+_LOOP_PAD = b"\xff\xff\xff\xff"
+_LOOP_COLOR = b"\x00\x27\xaa\xe1"
+_V1_CUE_SLOTS = 5  # the older "Serato Markers_" frame: five cues, then the loops
 
 _COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+class _Markers2(TrackCuesV2):
+    """serato-tools' reader and writer for the "Serato Markers2" frame, made safe for a long
+    frame.
+
+    serato-tools 2.4.0 pads the frame with zero bytes up to 470 bytes and finds the end of
+    its text by the first zero byte. A frame longer than that gets no padding from it, so
+    it has no zero byte, and serato-tools then cannot read back what it wrote: every cue
+    in the file would look unreadable. Hot cues alone never reach 470 bytes; four saved
+    loops beside seven cues do. Here a long frame always ends in one zero byte, a frame
+    without one (from other software) is still read, and nothing is handed back to be
+    saved unless it reads back exactly as it was meant.
+    """
+
+    def _parse(self, data: bytes):
+        if b"\x00" not in data[self.VERSION_LEN:]:
+            data = bytes(data) + b"\x00"
+        try:
+            return list(super()._parse(data))
+        except (AssertionError, struct.error) as e:  # how serato-tools fails on a damaged frame
+            raise ValueError(f"Serato Markers2 cannot be read: {e!r}") from e
+
+    def _dump(self) -> None:
+        super()._dump()
+        if not self.raw_data.endswith(b"\x00"):
+            self.raw_data += b"\x00"
+        back = [e.dump() for e in _Markers2(self.raw_data).entries]
+        if back != [e.dump() for e in self.entries]:
+            raise ValueError("the cue frame would not read back as written; nothing was saved")
 
 
 def has_cues(path: Path) -> bool:
     """True when the file holds any hot cue, in either Serato marker frame."""
     mp3 = _load(path)
-    return bool(_v2_cue_entries(TrackCuesV2(mp3))) or bool(_v1_set_cue_slots(TrackCuesV1(mp3)))
+    return bool(_v2_cue_entries(_Markers2(mp3))) or bool(_v1_set_cue_slots(TrackCuesV1(mp3)))
 
 
 def read_cues(path: Path) -> list[Cue]:
     """Hot cues from the "Serato Markers2" frame, ordered by pad."""
-    entries = _v2_cue_entries(TrackCuesV2(_load(path)))
+    entries = _v2_cue_entries(_Markers2(_load(path)))
     return sorted((_to_cue(e) for e in entries), key=lambda c: c.pad)
+
+
+def read_loops(path: Path) -> list[Loop]:
+    """Saved loops from the "Serato Markers2" frame, ordered by slot."""
+    entries = _v2_loop_entries(_Markers2(_load(path)))
+    return sorted((_to_loop(e) for e in entries), key=lambda l: l.slot)
+
+
+def loop_slots(path: Path) -> list[int]:
+    """The slots that hold a saved loop now, in either Serato marker frame, in order."""
+    mp3 = _load(path)
+    return sorted(_used_loop_slots(_Markers2(mp3), TrackCuesV1(mp3)))
+
+
+class LoopSlotTaken(ValueError):
+    """The slot already holds a saved loop. The tool never writes over one."""
+
+
+def add_loop(path: Path, loop: Loop) -> None:
+    """Write one saved loop into its slot. A slot that already holds a loop, in either
+    marker frame, is never written over: that raises LoopSlotTaken and leaves the file as
+    it was. Hot cues, the other loops, the track color and every other frame are kept.
+
+    A file Serato has saved also carries the older "Serato Markers_" frame, and Serato goes
+    by that one where the two differ. So when the file has it, the loop is set there too,
+    in the same save; a file without it is not given one."""
+    _validate_loop(loop)
+    mp3 = _load_for_writing(path)
+    v2 = _Markers2(mp3)
+    v1 = TrackCuesV1(mp3)
+    if loop.slot in _used_loop_slots(v2, v1):
+        raise LoopSlotTaken(f"loop slot {loop.slot} is already in use")
+    older = _v1_with_loop(v1, loop)  # raises, before anything is changed, if it cannot hold it
+    _put_loop_entries(mp3, v2, _v2_loop_entries(v2) + [_to_loop_entry(loop)])
+    if older is not None:
+        _put_geob(mp3, TrackCuesV1.GEOB_KEY, older)
+    _save(mp3, path)
+
+
+def remove_loop(path: Path, loop: Loop) -> bool:
+    """Take out the saved loop in `loop.slot`, but only when it is this very loop: same
+    start and end. False, with nothing written, when the slot is empty or holds another
+    loop, so a loop set or changed in the DJ software is never removed."""
+    mp3 = _load_for_writing(path)
+    v2 = _Markers2(mp3)
+    v1 = TrackCuesV1(mp3)
+    loops = _v2_loop_entries(v2)
+    keep = [e for e in loops if not _to_loop(e).same_as(loop)]
+    older = _v1_without_loop(v1, loop)  # its copy in the older frame, when it is the same loop
+    if len(keep) == len(loops) and older is None:
+        return False
+    if len(keep) != len(loops):
+        _put_loop_entries(mp3, v2, keep)
+    if older is not None:
+        _put_geob(mp3, TrackCuesV1.GEOB_KEY, older)
+    _save(mp3, path)
+    return True
+
+
+def move_loop(path: Path, old: Loop, new: Loop) -> bool:
+    """Put `new` in place of `old`, in the same slot, in one save. Only when that slot holds
+    this very `old` loop: otherwise False and nothing is written, so a loop changed in the
+    DJ software is never replaced."""
+    if new.slot != old.slot:
+        raise ValueError("a moved loop keeps its slot")
+    _validate_loop(new)
+    mp3 = _load_for_writing(path)
+    v2 = _Markers2(mp3)
+    v1 = TrackCuesV1(mp3)
+    loops = _v2_loop_entries(v2)
+    keep = [e for e in loops if not _to_loop(e).same_as(old)]
+    if len(keep) == len(loops):
+        return False
+    older = None
+    if v1.raw_data:
+        cleared = _v1_without_loop(v1, old)
+        base = TrackCuesV1(cleared) if cleared is not None else v1
+        i = _v1_loop_index(base, new.slot)
+        if i is not None and base.entries[i].start_position_set:
+            return False  # the older frame holds another loop in that slot: not the tool's
+        older = _v1_with_loop(base, new)
+    _put_loop_entries(mp3, v2, keep + [_to_loop_entry(new)])
+    if older is not None:
+        _put_geob(mp3, TrackCuesV1.GEOB_KEY, older)
+    _save(mp3, path)
+    return True
 
 
 class OldMarkersOnly(ValueError):
@@ -53,7 +176,7 @@ class OldMarkersOnly(ValueError):
 def cue_pads(path: Path) -> list[int]:
     """The pads that hold a hot cue now, in either Serato marker frame, in order."""
     mp3 = _load(path)
-    pads = {e.index + 1 for e in _v2_cue_entries(TrackCuesV2(mp3))}
+    pads = {e.index + 1 for e in _v2_cue_entries(_Markers2(mp3))}
     pads |= {slot + 1 for slot in _v1_set_cue_slots(TrackCuesV1(mp3))}
     return sorted(pads)
 
@@ -65,7 +188,7 @@ def empty_pads(path: Path, saved: list[Cue]) -> list[Cue]:
     Raises OldMarkersOnly when the file's cues are only in the older frame.
     """
     mp3 = _load(path)
-    current = _v2_cue_entries(TrackCuesV2(mp3))
+    current = _v2_cue_entries(_Markers2(mp3))
     old_slots = _v1_set_cue_slots(TrackCuesV1(mp3))
     if not current and old_slots:
         raise OldMarkersOnly(f"{Path(path).name}: its cues are only in Serato's older cue block")
@@ -87,7 +210,7 @@ def fill_empty_pads(path: Path, saved: list[Cue]) -> list[int]:
     if not missing:
         return []
     mp3 = _load_for_writing(path)
-    v2 = TrackCuesV2(mp3)
+    v2 = _Markers2(mp3)
     cues = _v2_cue_entries(v2) + [_to_entry(c) for c in missing]
     _put_cue_entries(mp3, v2, cues)
     _save(mp3, path)
@@ -106,7 +229,7 @@ def write_cues(path: Path, cues: list[Cue], replace: bool = False) -> bool:
     cues = hot_cues(cues)  # the start marker is not a hot cue (R106)
     _validate(cues)
     mp3 = _load_for_writing(path)
-    v2 = TrackCuesV2(mp3)
+    v2 = _Markers2(mp3)
     v1 = TrackCuesV1(mp3)
     old_v1_cues = _v1_set_cue_slots(v1)
     if (_v2_cue_entries(v2) or old_v1_cues) and not replace:
@@ -187,6 +310,128 @@ def _to_cue(entry: TrackCuesV2.CueEntry) -> Cue:
     return Cue(entry.index + 1, entry.position / 1000, entry.name, "#" + entry.color.hex().upper())
 
 
+def _validate_loop(loop: Loop) -> None:
+    if loop.slot not in LOOP_SLOTS:
+        raise ValueError(f"loop slot must be 1..8, got {loop.slot}")
+    if not (0 <= loop.start < loop.end):
+        raise ValueError(f"a loop must start at 0 or later and end after it starts, got "
+                         f"{loop.start}..{loop.end}")
+    if round(loop.end * 1000) <= round(loop.start * 1000) or round(loop.end * 1000) >= 2 ** 32:
+        raise ValueError(f"loop {loop.start}..{loop.end} cannot be held in the file")
+
+
+def _to_loop_entry(loop: Loop) -> TrackCuesV2.LoopEntry:
+    return TrackCuesV2.LoopEntry(
+        b"\x00", loop.slot - 1, round(loop.start * 1000), round(loop.end * 1000),
+        _LOOP_PAD, _LOOP_COLOR, 0, False, loop.name,
+    )
+
+
+def _to_loop(entry: TrackCuesV2.LoopEntry) -> Loop:
+    return Loop(entry.index + 1, entry.startposition / 1000, entry.endposition / 1000, entry.name)
+
+
+def _v2_loop_entries(v2: TrackCuesV2) -> list[TrackCuesV2.LoopEntry]:
+    return [e for e in v2.entries if isinstance(e, TrackCuesV2.LoopEntry)]
+
+
+def _used_loop_slots(v2: TrackCuesV2, v1: TrackCuesV1) -> set[int]:
+    """Slots holding a saved loop in either frame. The older frame lists its loops after
+    its five cues."""
+    used = {e.index + 1 for e in _v2_loop_entries(v2)}
+    used |= {i - _V1_CUE_SLOTS + 1 for i, e in enumerate(v1.entries)
+             if type(e) is TrackCuesV1.Entry and e.type == TrackCuesV1.EntryType.LOOP
+             and e.start_position_set}
+    return used
+
+
+def _serato32(value: int) -> bytes:
+    """A 24-bit number as the four 7-bit bytes the older frame keeps a position in."""
+    a, b, c = value.to_bytes(3, "big")
+    return bytes([a >> 5, ((b >> 6) | (a << 2)) & 0x7F, ((c >> 7) | (b << 1)) & 0x7F, c & 0x7F])
+
+
+def _v1_loop_index(v1: TrackCuesV1, slot: int) -> int | None:
+    """Where loop `slot` sits among the older frame's entries, or None when it has no such
+    entry. That frame lists five cues, then its loops."""
+    i = _V1_CUE_SLOTS + slot - 1
+    if i < len(v1.entries):
+        entry = v1.entries[i]
+        if type(entry) is TrackCuesV1.Entry and entry.type == TrackCuesV1.EntryType.LOOP:
+            return i
+    return None
+
+
+def _v1_with_loop(v1: TrackCuesV1, loop: Loop) -> bytes | None:
+    """The older frame's bytes with `loop` set in its slot, or None when the file has no
+    older frame. Only that entry's two positions change. Edited on the raw bytes, as
+    `_blank_v1_cues` does, and read back before it is handed on."""
+    if not v1.raw_data:
+        return None
+    i = _v1_loop_index(v1, loop.slot)
+    start, end = round(loop.start * 1000), round(loop.end * 1000)
+    if i is None or end >= 2 ** 24:
+        raise ValueError(f'the file\'s older "Serato Markers_" frame cannot hold loop {loop.slot}')
+    data = bytearray(v1.raw_data)
+    at = _V1_HEADER + _V1_ENTRY * i
+    data[at:at + len(_V1_LOOP_UNSET)] = b"\x00" + _serato32(start) + b"\x00" + _serato32(end)
+    try:
+        back = TrackCuesV1(bytes(data)).entries[i]
+        good = (back.start_position_set and back.end_position_set
+                and _v1_ms(back.start_position) == start and _v1_ms(back.end_position) == end)
+    except (AssertionError, struct.error, IndexError, TypeError) as e:
+        raise ValueError(f'the older "Serato Markers_" frame would not read back: {e!r}') from e
+    if not good:
+        raise ValueError('the older "Serato Markers_" frame would not read back as written')
+    return bytes(data)
+
+
+def _v1_without_loop(v1: TrackCuesV1, loop: Loop) -> bytes | None:
+    """The older frame's bytes with `loop`'s slot unset, when that slot holds this very
+    loop there; None when it does not, so a loop changed in the DJ software stays."""
+    i = _v1_loop_index(v1, loop.slot) if v1.raw_data else None
+    if i is None:
+        return None
+    entry = v1.entries[i]
+    if not (entry.start_position_set and entry.end_position_set
+            and _v1_ms(entry.start_position) == round(loop.start * 1000)
+            and _v1_ms(entry.end_position) == round(loop.end * 1000)):
+        return None
+    data = bytearray(v1.raw_data)
+    at = _V1_HEADER + _V1_ENTRY * i
+    data[at:at + len(_V1_LOOP_UNSET)] = _V1_LOOP_UNSET
+    return bytes(data)
+
+
+def _v1_ms(position) -> int:
+    """A position from the older frame as milliseconds, whether serato-tools hands it over
+    as a number or as bytes."""
+    return position if isinstance(position, int) else int.from_bytes(position, "big")
+
+
+def _put_loop_entries(mp3: MP3, v2: TrackCuesV2, loops: list[TrackCuesV2.LoopEntry]) -> None:
+    """Make `loops` the frame's saved loops, sorted by slot; every other entry is kept in
+    place. Serato lists the track color first, then cues, then loops."""
+    _refuse_unsafe(v2)
+    kept = [e for e in v2.entries if not isinstance(e, TrackCuesV2.LoopEntry)]
+    cues = [i for i, e in enumerate(kept) if isinstance(e, TrackCuesV2.CueEntry)]
+    at = cues[-1] + 1 if cues else next(
+        (i for i, e in enumerate(kept) if not isinstance(e, TrackCuesV2.ColorEntry)), len(kept))
+    v2.entries = kept[:at] + sorted(loops, key=lambda e: e.index) + kept[at:]
+    v2._dump()  # serato-tools' encoder; it has no public method for adding entries
+    if mp3.tags is None:
+        mp3.add_tags()
+    _put_geob(mp3, TrackCuesV2.GEOB_KEY, v2.raw_data)
+
+
+def _refuse_unsafe(v2: TrackCuesV2) -> None:
+    unsafe = [e for e in v2.entries if isinstance(e, (TrackCuesV2.UnknownEntry, TrackCuesV2.FlipEntry))]
+    if unsafe:
+        # serato-tools 2.4.0 cannot re-encode these (it drops an unknown entry's name and
+        # raises on FLIP), so rewriting the frame would lose them.
+        raise ValueError(f"Serato Markers2 holds entries that cannot be rewritten safely: {unsafe}")
+
+
 def _v2_cue_entries(v2: TrackCuesV2) -> list[TrackCuesV2.CueEntry]:
     return [e for e in v2.entries if isinstance(e, TrackCuesV2.CueEntry)]
 
@@ -216,6 +461,7 @@ def _new_crate_data() -> list:
 _V1_HEADER = 6
 _V1_ENTRY = 0x16
 _V1_UNSET = b"\x7f" * 5  # position-set flag (0x7F = unset) plus a 4-byte blank position
+_V1_LOOP_UNSET = _V1_UNSET * 2  # a loop's start and its end
 
 
 def _blank_v1_cues(raw: bytes, slots: list[int]) -> bytes:
@@ -240,11 +486,7 @@ def _load_for_writing(path: Path) -> MP3:
 
 def _put_cue_entries(mp3: MP3, v2: TrackCuesV2, cues: list[TrackCuesV2.CueEntry]) -> None:
     """Make `cues` the frame's hot cues, sorted by pad; every other entry is kept in place."""
-    unsafe = [e for e in v2.entries if isinstance(e, (TrackCuesV2.UnknownEntry, TrackCuesV2.FlipEntry))]
-    if unsafe:
-        # serato-tools 2.4.0 cannot re-encode these (it drops an unknown entry's name and
-        # raises on FLIP), so rewriting the frame would lose them.
-        raise ValueError(f"Serato Markers2 holds entries that cannot be rewritten safely: {unsafe}")
+    _refuse_unsafe(v2)
     kept = [e for e in v2.entries if not isinstance(e, TrackCuesV2.CueEntry)]
     # Serato lists the track color first, then cues, then loops.
     at = next((i for i, e in enumerate(kept) if not isinstance(e, TrackCuesV2.ColorEntry)), len(kept))

@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from trackprep.config import DEFAULT_MOOD_PROMPTS, DEFAULT_SCALES, DEFAULT_VOCABULARY
-from trackprep.models import Analysis, Cue, Leveling, Section, TrackName
+from trackprep.models import Analysis, Cue, Leveling, Loop, Section, TrackName
 
 ART_SOURCES = ("file", "lookup", "generated")
 
@@ -39,6 +39,14 @@ CREATE TABLE IF NOT EXISTS cues (
     color TEXT NOT NULL,
     edited INTEGER NOT NULL DEFAULT 0,
     origin REAL
+);
+CREATE TABLE IF NOT EXISTS loops (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    slot INTEGER NOT NULL,
+    start REAL NOT NULL,
+    stop REAL NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (track_id, slot)
 );
 CREATE TABLE IF NOT EXISTS embeddings (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -419,6 +427,24 @@ class Store:
             " WHERE track_id = ? ORDER BY pad", (track_id,))
         return [Cue(r["pad"], r["seconds"], r["name"], r["color"], bool(r["edited"]), r["origin"])
                 for r in rows]
+
+    # -- loops ---------------------------------------------------------------
+    # The saved loops the tool itself wrote into a track's file (R108). What a file holds
+    # is read from the file; this is how the tool knows which of those are its own.
+
+    @_locked
+    def save_loops(self, track_id: int, loops: list[Loop]) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM loops WHERE track_id = ?", (track_id,))
+            self._db.executemany(
+                "INSERT INTO loops (track_id, slot, start, stop, name) VALUES (?, ?, ?, ?, ?)",
+                [(track_id, l.slot, l.start, l.end, l.name) for l in loops])
+
+    @_locked
+    def get_loops(self, track_id: int) -> list[Loop]:
+        rows = self._db.execute(
+            "SELECT slot, start, stop, name FROM loops WHERE track_id = ? ORDER BY slot", (track_id,))
+        return [Loop(r["slot"], r["start"], r["stop"], r["name"]) for r in rows]
 
     # -- embeddings ----------------------------------------------------------
 
