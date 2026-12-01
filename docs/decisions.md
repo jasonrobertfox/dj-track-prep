@@ -431,6 +431,21 @@ Made with Jason in Claude Code, after the first build.
   nessesary ... S, B D, D2". This replaces the pad letters A to H of R86, which were the
   wrong reading of "letter names". The names written into the files are still the full
   ones.
+- **R91.** Cues are played through an exact player (`web/templates/_exact.js`), not an
+  `<audio>` element. Jason: "I'll click a drop and hear just before, but if I click it
+  again it's closer to the right space." An audio element starts a seek from wherever its
+  decoder can, which can be a fraction of a second early and differs between the first
+  seek on a file and later ones. The exact player fetches the small preview whole, decodes
+  it once (Web Audio) and starts on the sample asked for, so the same tap always starts at
+  the same spot. Both the cue codes on the review page and the whole cue page use it; the
+  cue page has its own play button, clock and slider, and its beat click is now placed on
+  the same clock as the track. A browser that cannot decode Ogg is sent a wav preview
+  (`/preview/<id>?format=wav`). Checked here: the decoded length matches the track to
+  0.02 ms, and three starts in a row began at the cue. *Costs:* a whole track is held in
+  memory while its cues are checked (about 20 MB for four minutes), and the first tap on
+  a track waits for the preview to be made and decoded. *Worth knowing:* Jason's earlier
+  report that drop cues sat before the change (R83) may have been this player, not the
+  cues. The measurements in R83 said most were already on the beat.
 
 Not done yet, agreed or proposed in the same session:
 

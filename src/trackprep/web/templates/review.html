@@ -191,20 +191,43 @@
 <div id="player" hidden>
   <span id="now"></span>
   <audio id="audio" controls preload="none"></audio>
+  <button type="button" id="stop-cue" hidden>Stop</button>
 </div>
 
 <script>
+{% include "_exact.js" %}
 const audio = document.getElementById("audio");
 const NO_SERVER = "Could not reach trackprep -- is it still running?";
 let playing = null;  // id of the track in the player
-let source = null;   // "full" (the mp3) or "small" (the preview, whose timing matches the cues)
-const SMALL = !!audio.canPlayType('audio/ogg; codecs="vorbis"');
-function loadTrack(id, name, kind) {
-  playing = id; source = kind;
-  audio.src = (kind === "small" ? "/preview/" : "/audio/") + id;
+const stopCue = document.getElementById("stop-cue");
+function loadTrack(id, name) {  // the whole song, in the ordinary player
+  Exact.pause();
+  playing = id;
+  audio.src = "/audio/" + id;
+  audio.hidden = false; stopCue.hidden = true;
   document.getElementById("now").textContent = name;
   document.getElementById("player").hidden = false;
 }
+// A cue code plays from its cue through the exact player, so it starts on the same sample
+// every time. The ordinary player is paused and put away while it does.
+function playCue(id, button) {
+  const name = button.closest(".track").querySelector(".play").dataset.name;
+  const what = button.title.split(",")[0];  // "Drop 2 at 1:55"
+  audio.pause();
+  audio.hidden = true; stopCue.hidden = false;
+  for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
+  button.classList.add("on");
+  document.getElementById("player").hidden = false;
+  const now = document.getElementById("now");
+  now.textContent = Exact.loaded === id ? name + " \u00b7 " + what : "Loading " + name + "\u2026";
+  Exact.playFrom(id, Number(button.dataset.seconds))
+    .then(() => { if (Exact.loaded === id) now.textContent = name + " \u00b7 " + what; })
+    .catch(() => { now.textContent = "Could not load the preview of " + name + "."; });
+}
+stopCue.addEventListener("click", () => Exact.pause());
+Exact.onchange = () => {
+  if (!Exact.playing) for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
+};
 
 // The mood tags sit in a drop-down. On a phone it starts closed to keep each song short;
 // on a wide screen it is always open.
@@ -258,20 +281,10 @@ document.getElementById("tracks").addEventListener("click", (e) => {
   const id = b.closest(".track").dataset.id;
   if (b.classList.contains("play")) {
     if (playing === id && !audio.paused) { audio.pause(); return; }
-    if (playing !== id) loadTrack(id, b.dataset.name, "full");
+    if (playing !== id || audio.hidden) loadTrack(id, b.dataset.name);
     audio.play();
   } else if (b.classList.contains("cue")) {
-    // Play from this cue, here. The preview is used when the browser can play it: a time
-    // on it is exactly the time the cue was chosen at.
-    const seconds = Number(b.dataset.seconds), kind = SMALL ? "small" : "full";
-    const go = () => { audio.currentTime = seconds; audio.play(); };
-    for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
-    b.classList.add("on");
-    if (playing !== id || source !== kind) {
-      loadTrack(id, b.closest(".track").querySelector(".play").dataset.name, kind);
-      audio.addEventListener("loadedmetadata", go, {once: true});
-      audio.load();
-    } else go();
+    playCue(id, b);
   } else if (b.classList.contains("chip")) {
     change(id, "/tracks/" + id + "/words/" + encodeURIComponent(b.dataset.word));
   } else if (b.classList.contains("nudge")) {

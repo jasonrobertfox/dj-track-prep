@@ -239,14 +239,14 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         return FileResponse(path, media_type="audio/mpeg")  # answers Range requests itself
 
     @app.get("/preview/{track_id}")
-    def preview_audio(track_id: int) -> FileResponse:
-        """A small copy of the track for the cue page, made the first time it is asked for."""
+    def preview_audio(track_id: int, format: Literal["ogg", "wav"] = "ogg") -> FileResponse:
+        """A small copy of the track for checking cues, made the first time it is asked for."""
         track = _track(store, track_id)
         if not track["path"].is_file():
             raise Gone(FILE_GONE)
         made = preview.preview_for(track["path"], track["file_hash"],
-                                   settings.db_path.parent / preview.FOLDER)
-        return FileResponse(made, media_type=preview.MEDIA_TYPE)
+                                   settings.db_path.parent / preview.FOLDER, format)
+        return FileResponse(made, media_type=preview.FORMATS[format][2])
 
     @app.get("/tracks/{track_id}/cues", response_class=HTMLResponse)
     def cue_page(track_id: int) -> str:

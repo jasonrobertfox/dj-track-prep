@@ -61,7 +61,9 @@
   #player { position: fixed; left: 0; right: 0; bottom: 0; background: #1a1a1a;
             border-top: 1px solid var(--line); padding: 8px 12px; }
   #player .in { max-width: 900px; margin: 0 auto; display: flex; gap: 10px; align-items: center; }
-  #audio { flex: 1; min-width: 0; height: 40px; }
+  #toggle { min-width: 56px; font-size: 1.1em; }
+  #time { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+  #scrub { flex: 1; min-width: 0; height: 40px; accent-color: var(--accent); }
   #state { color: var(--muted); font-size: .9em; max-width: 900px; margin: 0 auto 4px; }
 </style>
 </head>
@@ -86,12 +88,19 @@
 
 <div id="player">
   <div id="state">Making the preview&hellip;</div>
-  <div class="in"><audio id="audio" controls preload="auto"></audio></div>
+  <div class="in">
+    <button type="button" id="toggle" disabled aria-label="Play or pause">&#9654;</button>
+    <span id="time">0:00 / 0:00</span>
+    <input type="range" id="scrub" min="0" max="1000" value="0" disabled aria-label="Position in the track">
+  </div>
 </div>
 
 <script>
+{% include "_exact.js" %}
 const D = {{ data | tojson }};
-const audio = document.getElementById("audio");
+const toggle = document.getElementById("toggle");
+const scrub = document.getElementById("scrub");
+const timeText = document.getElementById("time");
 const state = document.getElementById("state");
 const strip = document.getElementById("strip");
 const cueList = document.getElementById("cues");
@@ -99,10 +108,13 @@ const summary = document.getElementById("summary");
 const bars = D.bars, beats = D.beats;
 const LEAD_BARS = 2;
 
-const small = audio.canPlayType('audio/ogg; codecs="vorbis"');
-if (!D.missing) audio.src = small ? D.preview : D.full;
-audio.addEventListener("canplay", () => { state.textContent = small ? "Low-quality preview, same timing as the cues." : "Playing the full file."; }, {once: true});
-audio.addEventListener("error", () => { state.textContent = "The preview could not be loaded."; });
+// The preview is decoded whole, so every play starts on the exact sample asked for.
+if (D.missing) state.textContent = "The file is gone, so there is nothing to play.";
+else Exact.load(D.id).then(() => {
+  state.textContent = "Ready. Every play starts on the exact spot, the same each time.";
+  toggle.disabled = scrub.disabled = false;
+  refresh();
+}).catch(() => { state.textContent = "The preview could not be loaded."; });
 
 // Black or white, whichever reads better on the colour `hex`.
 function ink(hex) {
@@ -121,7 +133,7 @@ function barAt(t) {  // index of the bar playing at t, or -1 before the first
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (bars[mid] <= t + 0.02) lo = mid; else hi = mid - 1; }
   return lo;
 }
-function playFrom(t) { audio.currentTime = Math.max(0, t); audio.play(); }
+function playFrom(t) { Exact.playFrom(D.id, Math.max(0, t)).catch(() => {}); }
 
 const PHRASE = 8;  // bars; what a section's length is checked against
 // Where a range of the track comes in or drops out, by bar.
@@ -247,7 +259,7 @@ function addBlock(part, first, last, cueOnBar) {
 
 function draw() { drawCues(); drawStrip(); showNow(); }
 function showNow() {
-  const b = barAt(audio.currentTime);
+  const b = barAt(Exact.time());
   for (const el of strip.querySelectorAll(".now")) el.classList.remove("now");
   for (const block of strip.children) {
     if (!block.dataset || b < +block.dataset.from || b >= +block.dataset.to) continue;
@@ -257,29 +269,38 @@ function showNow() {
     break;
   }
 }
-audio.addEventListener("timeupdate", showNow);
-audio.addEventListener("seeked", showNow);
+let scrubbing = false;
+function refresh() {  // the transport: button, clock, slider and the bar that is playing
+  const length = Exact.duration, at = Exact.time();
+  toggle.innerHTML = Exact.playing ? "&#10074;&#10074;" : "&#9654;";
+  timeText.textContent = clock(at) + " / " + clock(length);
+  if (!scrubbing && length) scrub.value = Math.round(1000 * at / length);
+  showNow();
+}
+setInterval(refresh, 100);
+toggle.addEventListener("click", () => { Exact.unlock(); if (Exact.playing) Exact.pause(); else Exact.resume(); });
+scrub.addEventListener("input", () => { scrubbing = true; timeText.textContent = clock(Exact.duration * scrub.value / 1000) + " / " + clock(Exact.duration); });
+scrub.addEventListener("change", () => { scrubbing = false; Exact.seek(Exact.duration * scrub.value / 1000); });
 
 document.getElementById("size").addEventListener("change", ev => { size = +ev.target.value; draw(); });
 document.addEventListener("keydown", ev => {
   if (ev.code !== "Space" || /^(INPUT|SELECT|BUTTON|AUDIO)$/.test(ev.target.tagName)) return;
   ev.preventDefault();
-  if (audio.paused) audio.play(); else audio.pause();
+  Exact.unlock();
+  if (Exact.playing) Exact.pause(); else Exact.resume();
 });
 
 // Beat click: a short blip on every beat the tool found, higher on bar lines, to hear whether
-// its beat grid sits on the music. Timing is as good as the browser's audio clock allows.
+// its beat grid sits on the music. The blips are placed on the same clock that plays the
+// track, so they land on the beat's own sample.
 const clickBox = document.getElementById("click");
 const barSet = new Set(bars.map(b => b.toFixed(3)));
-let ctx = null, nextBeat = 0;
-clickBox.addEventListener("change", () => {
-  if (clickBox.checked && !ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx) ctx.resume();
-  nextBeat = 0;
-});
-for (const ev of ["play", "seeked"]) audio.addEventListener(ev, () => { nextBeat = 0; });
-function blip(delay, strong) {
-  const osc = ctx.createOscillator(), gain = ctx.createGain(), at = ctx.currentTime + Math.max(0, delay);
+let nextBeat = 0;
+clickBox.addEventListener("change", () => { Exact.unlock(); nextBeat = 0; });
+Exact.onchange = () => { nextBeat = 0; refresh(); };
+function blip(at, strong) {  // `at` is a time on the audio clock
+  const ctx = Exact.clock, osc = ctx.createOscillator(), gain = ctx.createGain();
+  at = Math.max(at, ctx.currentTime);
   osc.frequency.value = strong ? 1760 : 1100;
   gain.gain.setValueAtTime(strong ? 0.5 : 0.3, at);
   gain.gain.exponentialRampToValueAtTime(0.001, at + 0.04);
@@ -287,13 +308,12 @@ function blip(delay, strong) {
   osc.start(at); osc.stop(at + 0.05);
 }
 function tick() {
-  if (ctx && clickBox.checked && !audio.paused) {
-    const now = audio.currentTime;
-    while (nextBeat < beats.length && beats[nextBeat] < now - 0.01) nextBeat++;
-    while (nextBeat < beats.length && beats[nextBeat] - now < 0.12) {
-      blip(beats[nextBeat] - now, barSet.has(beats[nextBeat].toFixed(3)));
-      nextBeat++;
-    }
+  if (!clickBox.checked || !Exact.playing) return;
+  const now = Exact.time();
+  while (nextBeat < beats.length && beats[nextBeat] < now - 0.005) nextBeat++;
+  while (nextBeat < beats.length && beats[nextBeat] - now < 0.12) {
+    blip(Exact.when(beats[nextBeat]), barSet.has(beats[nextBeat].toFixed(3)));
+    nextBeat++;
   }
 }
 setInterval(tick, 25);

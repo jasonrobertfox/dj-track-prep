@@ -612,6 +612,24 @@ def test_preview_is_a_small_ogg_with_the_same_length_as_the_track(client, track,
     assert len(list((settings.db_path.parent / "previews").glob("*.ogg"))) == 1
 
 
+def test_preview_as_wav_for_a_browser_that_cannot_decode_ogg(client, track, settings):
+    import io
+    import soundfile as sf
+    from trackprep.analysis import ANALYSIS_SR, load_audio
+    r = client.get(f"/preview/{track['id']}?format=wav")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+    samples, sr = sf.read(io.BytesIO(r.content))
+    assert sr == ANALYSIS_SR and len(samples) == len(load_audio(track["path"]))
+    assert client.get(f"/preview/{track['id']}?format=mp3").status_code == 422
+
+
+def test_both_pages_play_cues_through_the_exact_player(client, track):
+    for url in ("/", f"/tracks/{track['id']}/cues"):
+        page = client.get(url).text
+        assert "const Exact" in page and "decodeAudioData" in page
+    assert "audio.currentTime" not in client.get(f"/tracks/{track['id']}/cues").text
+
+
 def test_preview_is_made_once_and_then_reused(client, track, monkeypatch):
     from trackprep import preview
     first = client.get(f"/preview/{track['id']}").content
