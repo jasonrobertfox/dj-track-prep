@@ -102,6 +102,24 @@ def test_the_beat_coming_in_after_a_stripped_intro_is_a_drop():
     assert _named(a)[1] == ("Drop", 32.0)
 
 
+def test_the_beat_first_coming_in_on_a_verse_is_not_a_drop():
+    # As on Man in the Mirror: a stripped opening, the beat in on the verse, and the real
+    # drop later, after a breakdown. The later one is the Drop, and the first breakdown is
+    # not numbered 2.
+    sections = _secs((0, 32, "verse"), (32, 96, "verse"), (96, 128, "verse"),
+                     (128, 192, "chorus"), (192, 224, "outro"))
+    a = _analysis(sections=sections, bar_levels=_bars(224.0, thin=[(0, 32), (96, 128)]))
+    assert _named(a) == [("Start", 0.0), ("Breakdown", 96.0), ("Drop", 128.0), ("Outro", 192.0)]
+
+
+def test_a_stripped_opening_keeps_the_models_words():
+    sections = _secs((0, 32, "intro"), (32, 64, "chorus"), (64, 160, "inst"), (160, 224, "outro"))
+    a = _analysis(sections=sections, bar_levels=_bars(224.0, thin=[(0, 64)]))
+    # The stripped "chorus" before anything full is not a breakdown; the first full section
+    # is a drop here because the model calls it an instrumental.
+    assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Drop", 64.0), ("Outro", 160.0)]
+
+
 def test_a_stripped_run_that_lasts_to_the_end_is_the_outro():
     a = _analysis(sections=_secs((0, 32, "intro"), (32, 128, "chorus"), (128, 176, "verse"),
                                  (176, 224, "chorus")),

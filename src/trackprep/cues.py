@@ -87,6 +87,11 @@ _THIN, _FULL = "thin", "full"
 # A drop runs on through full sections the model calls by the name it started with, or
 # by one of these, so the bars after a drop do not get a cue of their own.
 _DROP_RUNS_THROUGH = ("chorus", "inst")
+# The first full section of a track counts as a drop only when the model calls it one of
+# these. Measured on Jason's library (R96): of 76 tracks with two or more "drops", 48 had
+# a first one that nothing full came before, and loudness cannot rank them (every section
+# of a modern master sits within a decibel).
+_FIRST_ENTRY_IS_A_DROP = ("chorus", "inst")
 
 
 def short_name(name: str) -> str:
@@ -277,15 +282,29 @@ def _kinds(a: Analysis) -> list[tuple[Section, str | None]]:
     Outro. A full section straight after a thin one is a Drop, and the drop runs on through
     the full sections after it (see `_DROP_RUNS_THROUGH`). Anything else keeps the model's
     word.
+
+    A drop is a return, so the opening is treated apart: stripped sections before the
+    first full one keep the model's word, and that first full section is a Drop only when
+    the model calls it a chorus or an instrumental. Where the model hears a verse, the beat
+    is only coming in.
     """
     sections = sorted(a.sections, key=lambda s: s.start)
     weights = _weights(a, sections)
+    first_full = min((i for i, w in enumerate(weights) if w == _FULL), default=len(sections))
     last_full = max((i for i, w in enumerate(weights) if w == _FULL), default=-1)
     named: list[tuple[Section, str | None]] = []
     drop_label = None  # the model's label for the section the drop we are in began with
     for i, section in enumerate(sections):
         kind = KINDS.get(section.label)
         if kind in (None, INTRO, OUTRO):
+            drop_label = None
+        elif i < first_full:
+            # The opening, before the kick and bass have been in at all: there is nothing
+            # to break down from yet, so a stripped section here keeps the model's word.
+            drop_label = None
+        elif i == first_full and section.label not in _FIRST_ENTRY_IS_A_DROP:
+            # The beat coming in for the first time is not a drop when the model hears a
+            # verse there (R96): the song is starting, not paying off a build-up.
             drop_label = None
         elif weights[i] == _THIN:
             kind, drop_label = (OUTRO if i > last_full else BREAKDOWN), None

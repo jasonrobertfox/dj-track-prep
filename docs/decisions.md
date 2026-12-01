@@ -488,6 +488,30 @@ Made with Jason in Claude Code, after the first build.
   drums show the one silent beat just before it. *Also seen:* a second run of the section
   model moved beats by up to 0.02 s and changed a section or two, so it is not exactly
   repeatable; the stems are measured on the grid already stored.
+- **R96.** The beat first coming in is not a drop when the model hears a verse there.
+  Jason: on Man in the Mirror (Electro Remix) "it seems so obvious that the chorus/ drop is
+  at about 1:47, so what is the systemic reason you missed that". The cue was there, on
+  the exact beat (106.49 s), but as "Drop 2" on pad 7. The systemic reasons, all in R82's
+  rule that any full section after a stripped one is a Drop:
+  1. It made the beat coming in at 0:24, after the intro, "the Drop". A drop is a return:
+     the track has been full, strips back, and comes back. The first entry is not that.
+  2. Drops were ranked by time only, so the first one took the name and the pad. There
+     was no idea of which drop is the main one.
+  3. Loudness cannot rank them: on a modern master every full section sits within a
+     decibel (0.0 against -0.2 dB here). Mids and highs differ by a couple of dB, which
+     is not enough to rule on.
+  4. The model's own labels were ignored once the bass rule fired, though here they were
+     right: verse at 0:24, chorus at 1:46.
+  5. The stripped intro was named Breakdown, so the first real breakdown was numbered 2.
+  Now: stripped sections before the first full one keep the model's word, and the first
+  full section is a Drop only when the model calls it a chorus or an instrumental. On Man
+  in the Mirror that gives L+ 0:24, C 0:54, V2 1:16, B 1:31, D 1:46, B2 3:01, D2 3:16, with
+  B and D on pads 1 to 4. 65 of 130 tracks change some cue name (mostly breakdowns
+  renumbered). *Cost:* where the model wrongly hears a verse at a real first drop, that
+  drop is now called Verse and the next one is "the Drop" (Gorgon City - Tell Me It's True
+  looks like one; 3 tracks lose their only Drop). *Still missing:* a measure of how big a
+  drop is. Ideas not built: how many parts come in at once (from the stems), the length
+  of the build before it, and whether the same passage returns later.
 
 Not done yet, agreed or proposed in the same session:
 
