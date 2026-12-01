@@ -25,10 +25,12 @@ from trackprep.analysis import ANALYSIS_SR, estimate_key_scored, load_audio
 from trackprep.camelot import to_camelot
 from trackprep.cues import pick_cues
 from trackprep.energy import energy_score
-from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS
+from trackprep.agreement import checked_cues
+from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
 from trackprep.loudness import STEP_DB
 from trackprep.moods import ModelsUnavailable, MoodModel, baseline_from
-from trackprep.pipeline import Pipeline, ProcessResult, configure_logging, key_flags
+from trackprep.pipeline import (Pipeline, ProcessResult, configure_logging, cue_flags,
+                                key_flags)
 from trackprep.playlist import PlaylistError
 from trackprep.progress import Progress
 from trackprep.unzip import UnzipRefused, unpack
@@ -483,10 +485,24 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
             if not tracks:
                 print(f"No track trackprep has processed is at {args.file}.")
                 return 1
+        embedder = None
+        if args.repick and args.yes:  # the check listens to every track, so not on a dry run
+            try:
+                embedder, _ = _mood_parts(store)
+            except SetupError as e:
+                print(f"The cues will not be checked against the audio: {e}")
+        elif args.repick:
+            print("This is a dry run: cues are chosen but not checked against the audio.")
         plan: list[tuple[Path, list[Cue]]] = []
         for track in tracks:
             path = track["path"]
-            cues = pick_cues(track["analysis"]) if args.repick else store.get_cues(track["id"])
+            if not args.repick:
+                cues = store.get_cues(track["id"])
+            elif embedder is not None and path.is_file():
+                print(f"{path.name}: checking its cues against the audio", flush=True)
+                cues = checked_cues(path, track["analysis"], embedder)
+            else:
+                cues = pick_cues(track["analysis"])
             if not cues:
                 print(f"{path.name}: no saved cues, skipped")
             elif not path.is_file():
@@ -495,6 +511,8 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 plan.append((path, cues))
                 if args.repick and args.yes:
                     store.save_cues(track["id"], cues)
+                    flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
+                    store.set_flags(track["id"], flags + cue_flags(cues))
 
     if not args.yes:
         if not plan:

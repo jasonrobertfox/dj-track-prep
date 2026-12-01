@@ -65,12 +65,32 @@ def test_rewrite_cues_repick_chooses_again_and_replaces(settings, processed_trac
     before = read_cues(path)
     fresh = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Chorus", "#CC0000")]
     monkeypatch.setattr(cli, "pick_cues", lambda analysis: fresh)
+    monkeypatch.setattr(cli, "checked_cues", lambda path, analysis, embedder: fresh)
+    monkeypatch.setattr(cli, "_mood_parts", lambda store: (object(), None))
 
     assert cli.main(["rewrite-cues", str(path), "--repick", "--replace"]) == 1  # no --yes
     assert read_cues(path) == before and store.get_cues(track_id) == before
 
     assert cli.main(["rewrite-cues", str(path), "--repick", "--replace", "--yes"]) == 0
     assert read_cues(path) == fresh and store.get_cues(track_id) == fresh
+
+
+def test_rewrite_cues_repick_flags_the_unsure_cues_and_clears_the_flag_later(
+        settings, processed_track, store, monkeypatch):
+    from trackprep.flags import UNSURE_CUES_START
+    from trackprep.models import Cue
+    track_id, path = processed_track
+    picks = [[Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Chorus?", "#CC0000")],
+             [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 64.0, "Chorus", "#CC0000")]]
+    monkeypatch.setattr(cli, "checked_cues", lambda path, analysis, embedder: picks.pop(0))
+    monkeypatch.setattr(cli, "_mood_parts", lambda store: (object(), None))
+
+    assert cli.main(["rewrite-cues", str(path), "--repick", "--replace", "--yes"]) == 0
+    flagged = [f for f in store.get_track(track_id)["flags"] if f.startswith(UNSURE_CUES_START)]
+    assert len(flagged) == 1 and flagged[0].endswith(": Chorus.")
+
+    assert cli.main(["rewrite-cues", str(path), "--repick", "--replace", "--yes"]) == 0
+    assert not any(f.startswith(UNSURE_CUES_START) for f in store.get_track(track_id)["flags"])
 
 
 def test_rewrite_cues_without_yes_only_says_what_it_would_do(settings, processed_track, capsys):

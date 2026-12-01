@@ -27,12 +27,12 @@ import soundfile as sf
 from trackprep.analysis import SURE_KEY_CORRELATION, analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
-from trackprep.cues import pick_cues
+from trackprep.agreement import checked_cues, unsure_names
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
 from trackprep.flags import (
     FLAG_NO_NAME, FLAG_NAME_GUESSED, FLAG_NO_MOODS, FLAG_NO_KEY, FLAG_WEAK_KEY,
-    FLAG_NO_TEMPO, FLAG_LONG, FLAG_SHORT, FLAG_NOT_LEVELED,
+    FLAG_NO_TEMPO, FLAG_LONG, FLAG_SHORT, FLAG_NOT_LEVELED, FLAG_UNSURE_CUES,
 )
 from trackprep.moods import Embedder, MoodModel, baseline_from
 from trackprep.progress import UNPACKING, Progress
@@ -154,7 +154,7 @@ class Pipeline:
             step = self._at("audio analysis")
             analysis = analyze(track, self.structure)
             step = self._at("cue picking")
-            cues = pick_cues(analysis)
+            cues = checked_cues(track, analysis, self.embedder)
             step = self._at("mood tagging")
             vec = self.embedder.audio(track)
             prompts = self.store.prompts()
@@ -184,7 +184,8 @@ class Pipeline:
             cover_hash = hashlib.sha256(art).hexdigest() if art_source == "generated" else None
             track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source,
                                   cover_hash, leveling,
-                                  _flags(name, name_source, analysis, leveling, moods))
+                                  _flags(name, name_source, analysis, leveling, moods)
+                                  + cue_flags(cues))
         except _Park as e:
             return self._park(inbox_file, e.reason)
         except Exception:
@@ -372,6 +373,12 @@ def _flags(name: TrackName, name_source: str, analysis: Analysis,
     if leveling is not None and not leveling.applied and leveling.note:
         flags.append(FLAG_NOT_LEVELED.format(note=leveling.note.rstrip(".")))
     return flags
+
+
+def cue_flags(cues: list[Cue]) -> list[str]:
+    """The flag a track earns when some of its cues are only the section model's word."""
+    names = unsure_names(cues)
+    return [FLAG_UNSURE_CUES.format(names=", ".join(names))] if names else []
 
 
 def key_flags(analysis: Analysis) -> list[str]:

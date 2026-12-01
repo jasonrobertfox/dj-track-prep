@@ -288,6 +288,18 @@ class ClapEmbedder:
             feats = _feature_array(self._model.get_audio_features(**inputs))
         return _unit(np.mean([_unit(f) for f in feats], axis=0)).astype(np.float32)
 
+    def clips(self, clips: list[np.ndarray], batch: int = 8) -> np.ndarray:
+        """One L2-normalized embedding per clip of mono audio at CLAP_SR (each at most
+        WINDOW_SECONDS long). What `agreement` compares before and after a cue."""
+        rows = []
+        for i in range(0, len(clips), batch):
+            inputs = self._processor.feature_extractor(
+                list(clips[i:i + batch]), sampling_rate=CLAP_SR, return_tensors="pt")
+            with self._torch.no_grad():
+                feats = _feature_array(self._model.get_audio_features(**inputs))
+            rows += [_unit(f).astype(np.float32) for f in feats]
+        return np.array(rows)
+
     def text(self, prompt: str) -> np.ndarray:
         if prompt not in self._text_cache:
             inputs = self._processor.tokenizer([prompt], padding=True, return_tensors="pt")

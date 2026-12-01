@@ -102,12 +102,17 @@ The `<step>` is one of: `reading the file`, `keeping the original`, `making a wo
 
 ## Cues
 
-The tool stores up to eight cues in each file, in time order: pad 1 is the start and each
-later pad is further into the track. Each is named and colored for what the section is
-(Verse, Chorus, Break, Inst, Solo, Outro; a repeat is numbered, as in Chorus 2). A track
-that opens without a beat gets its start cue at the top and a "Beat in" cue on the first
-bar. The SB2 shows pads 1 to 4, so on it the pads reach the first four cues only; the rest
-show on screen and wait for a bigger controller.
+The tool stores up to eight cues in each file. Pads 1 to 4, the ones the SB2 has, hold the
+four most useful in time order: normally the start, the first chorus, the first break and
+the way out. Pads 5 to 8 hold the rest, also in time order. Each is named and colored for
+what the section is (Verse, Chorus, Break, Inst, Solo, Outro; a repeat is numbered, as in
+Chorus 2). A track that opens without a beat gets its start cue at the top and a "Beat in"
+cue on the first bar.
+
+Every section change is checked by two other listeners that know nothing of the section
+model: the plain signal, and the mood model. Where neither hears a change, the cue's name
+ends in "?" (as in `Verse 2?`), it is chosen after the others, and the track is flagged on
+the review page. Treat a "?" cue as a guess and check it by ear.
 A file that already has cues keeps them: the tool never overwrites cues you set.
 
 **Moving to an 8-pad controller later.** Pads 5 to 8 should already be in the files. If

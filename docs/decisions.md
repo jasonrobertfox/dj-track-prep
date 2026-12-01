@@ -272,11 +272,38 @@ Made with Jason in Claude Code, after the first build.
   is usually on screen only. The old layout kept the four most useful on pads 1 to 4. Jason
   has been told; a "best four first, rest after" layout is the alternative. A number can
   appear without its first (Chorus 2 with no Chorus) when the first one is where Start is.
+- **R78.** Best four on pads 1 to 4 (this replaces the plain time order in R75, the same
+  day). Jason's controller is a DDJ-SB2 with four pads, and in plain time order they reached
+  only the first four cues, so the outro was on screen only. He chose "best four". The
+  cues are chosen most useful first (Start, Beat in if there is one, the way out, then the
+  first of each kind starting with chorus and break); the first four chosen go on pads 1 to
+  4 in time order, the rest on 5 to 8 in time order. *Costs:* on the waveform the two sets
+  interleave, so pad numbers do not run left to right across all eight.
+- **R79.** Each section change is checked by two listeners that are independent of the
+  section model (`agreement.py`); Jason asked for "multi model point of agreement
+  checking". Each compares the four bars before a spot with the four after. (1) The plain
+  signal: distance between average log-mel spectrum plus chroma, ranked against every bar
+  in the track; it votes yes when the spot or a bar beside it ranks 0.7 or higher. (2) The
+  mood model (CLAP): 1 minus the cosine similarity of the two embeddings; yes at 0.12 or
+  more. Measured on 12 of his tracks, 80 boundaries against 79 bars at least 6 bars from
+  any boundary: both said yes at 78% of boundaries and 22% of the others; neither at 10%
+  and 43%. A cue with no votes keeps its place only after every other cue, and its name
+  ends in "?"; the track gets a review flag naming them. *If wrong:* a real change is
+  marked "?" (about 1 in 10 by that measure) or a made-up one is not; nothing is removed,
+  only marked and reordered. *Limits:* the thresholds come from 12 tracks and were not
+  validated against Jason's ear; the "other bars" include real changes inside a run of the
+  same label, so the listeners are better than the 22% suggests; this checks that the
+  sound changes at the spot, not that the label (Verse or Chorus) is right, and not that
+  the beat grid is right. Both listeners must be available: with no mood model nothing is
+  marked. Start, Beat in and the energy-fallback cues are not checked. It adds about 5
+  seconds a track.
 - **R76.** A track whose first beat is more than 4 seconds in gets Start at 0:00 and a
   "Beat in" cue on the first bar. Before, Start sat on the first downbeat the model found,
   which was 18 seconds in on one track and 54 on another. 18 of 130 tracks have one.
 - **R77.** `rewrite-cues --repick` chooses the cues again from the saved analysis and, with
-  `--yes`, saves them. It was run with `--replace` on all 130 tracks on 2026-11-30, after
+  `--yes`, runs the R79 check, saves them and refreshes the unsure-cues flag. A dry run
+  skips the check (it listens to every track). It was run with `--replace` on all 130
+  tracks twice on 2026-11-30 (time order, then best four with the check), each time after
   checking that every file still held exactly the cues the tool had saved (none set by hand).
 
 Not done yet, agreed or proposed in the same session:

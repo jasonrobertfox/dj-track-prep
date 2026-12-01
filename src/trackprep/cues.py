@@ -1,10 +1,11 @@
 """Pick up to eight cue points from a track analysis.
 
-The cues run in time order: pad 1 is the earliest and each later pad is further into the
-track. Each is named for what the section is (Verse, Chorus, Break, ...), and a repeat is
-numbered (Chorus 2). The first version gave each pad a fixed job (2 Drop, 3 Break, 4 Outro,
-5 Build, ...), which put the pads out of time order and named sections for things they
-were not; see R75 in docs/decisions.md.
+Pads 1 to 4 are what a 4-pad controller shows, so they hold the four most useful cues, in
+time order: normally the start, the first chorus, the first break and the way out. Pads 5
+to 8 hold the rest, also in time order. Each cue is named for what the section is (Verse,
+Chorus, Break, ...), and a repeat is numbered (Chorus 2). The first version gave each pad a
+fixed job (2 Drop, 3 Break, 4 Outro, 5 Build, ...) and named sections for things they were
+not; see R75 and R78 in docs/decisions.md.
 """
 from __future__ import annotations
 
@@ -18,11 +19,13 @@ SNAP_TO_DOWNBEAT_BEATS = 2
 MIN_GAP_BARS = 4
 BEATS_PER_BAR = 4
 MAX_CUES = 8
+MAIN_PADS = 4  # the pads a small controller has
 # A first beat later than this means the track opens without one: the start cue goes to the
 # top of the file and the first bar gets a cue of its own.
 LATE_FIRST_BEAT = 4.0  # seconds
 
 START, BEAT_IN = "Start", "Beat in"
+UNSURE = "?"  # ends the name of a cue no second listener agreed with
 ENERGY_UP, ENERGY_DOWN = "Energy up", "Energy down"
 
 # Section label from the structure model -> the kind of cue it becomes.
@@ -40,8 +43,23 @@ COLORS: dict[str, str] = {
 _PRIORITY = ("Chorus", "Break", "Verse", "Inst", "Solo", "Intro", "Outro")
 
 
-def pick_cues(a: Analysis) -> list[Cue]:
-    """Choose cue points for `a`: in time order, pad 1 first, at most eight."""
+def spots(a: Analysis) -> list[float]:
+    """Where `a`'s sections change, in seconds, as cues would be placed: what
+    `agreement.votes` is asked about."""
+    if a.bpm <= 0 or len(a.sections) < MIN_SECTIONS:
+        return []
+    return sorted({_snap(start, a) for start, _, _ in _groups(a.sections)[1:]})
+
+
+def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None) -> list[Cue]:
+    """Choose cue points for `a`, at most eight: the best four on pads 1 to 4 in time
+    order, the rest on pads 5 to 8 in time order.
+
+    `votes` is what `agreement.votes` heard at each of `spots(a)`. A section change that
+    got 0 votes is only the section model's word: it is chosen after every other one, and
+    its name ends in "?". Without `votes`, or where a spot has None, nothing is marked.
+    """
+    votes = votes or {}
     start, beat_in = _start(a)
     kept: list[tuple[float, str, str]] = [(start, START, START)]  # (seconds, name, kind)
 
@@ -60,7 +78,10 @@ def pick_cues(a: Analysis) -> list[Cue]:
             return
         if any(abs(seconds - other) < min_gap for other, _, _ in kept):
             return
-        kept.append((seconds, name, kind))
+        kept.append((seconds, name + UNSURE if unsure(spot) else name, kind))
+
+    def unsure(spot: float) -> bool:
+        return votes.get(_snap(spot, a)) == 0
 
     if beat_in is not None:
         keep(beat_in, BEAT_IN, BEAT_IN)
@@ -75,10 +96,13 @@ def pick_cues(a: Analysis) -> list[Cue]:
     rounds: dict[str, list[tuple[float, str, str]]] = {}
     for group in groups[:-1]:
         rounds.setdefault(group[2], []).append(group)
-    for n in range(max((len(g) for g in rounds.values()), default=0)):
-        for kind in _PRIORITY:
-            if n < len(rounds.get(kind, ())):
-                keep(*rounds[kind][n])
+    for kind in rounds:  # stable: within a kind, the ones something else heard come first
+        rounds[kind].sort(key=lambda g: unsure(g[0]))
+    order = [rounds[kind][n]
+             for n in range(max((len(g) for g in rounds.values()), default=0))
+             for kind in _PRIORITY if n < len(rounds.get(kind, ()))]
+    for group in sorted(order, key=lambda g: unsure(g[0])):  # stable: the unsure ones last
+        keep(*group)
     return _to_cues(kept)
 
 
@@ -165,5 +189,8 @@ def _snap(spot: float, a: Analysis) -> float:
 
 
 def _to_cues(kept: list[tuple[float, str, str]]) -> list[Cue]:
+    """`kept` is in the order the cues were chosen, most useful first: the first four go
+    on pads 1 to 4 and the rest on the pads after, each set in time order."""
+    ordered = sorted(kept[:MAIN_PADS]) + sorted(kept[MAIN_PADS:])
     return [Cue(pad, seconds, name, COLORS[kind])
-            for pad, (seconds, name, kind) in enumerate(sorted(kept), start=1)]
+            for pad, (seconds, name, kind) in enumerate(ordered, start=1)]

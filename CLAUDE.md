@@ -39,9 +39,12 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
-- Cues run in time order, pad 1 first, named for the section (Verse, Chorus 2, Outro), up to
-  eight. See R75-R77. Jason's controller is a 4-pad DDJ-SB2. On the laptop, Google Drive
-  showed the library as read only in Serato (likely streamed files, not confirmed).
+- Cues are named for the section (Verse, Chorus 2, Outro), up to eight: the best four on
+  pads 1 to 4 in time order (Jason's controller is a 4-pad DDJ-SB2), the rest on 5 to 8.
+  `agreement.py` checks each section change with two other listeners (the plain signal and
+  CLAP); a cue neither hears ends in "?" and the track is flagged. See R75-R79. On the
+  laptop, Google Drive showed the library as read only in Serato (likely streamed files,
+  not confirmed).
 - **Almost nothing has run on real hardware.** Jason loaded the first batch in Serato on
   his laptop once (2026-11-30) and found the cues confusing (since reworked, not re-checked).
   Not on the controller, not the install scripts on Windows. `docs/laptop-checklist.md` is the first-run test and
@@ -78,6 +81,7 @@ Jason before building; do not assume the Serato path stays the primary one.
     playlist entries with files and says which step each song is at.
   - `titles.py`, `tags.py` -- names and ID3 tags. `atomic.py` -- the one safe save.
   - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
+  - `agreement.py` -- second and third opinions on where sections change.
   - `serato.py` -- Serato cue tags and crate.
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.

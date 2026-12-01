@@ -1,0 +1,106 @@
+"""Two listeners that know nothing of the section model say whether the sound changes at a spot."""
+import numpy as np
+import pytest
+import soundfile as sf
+
+from trackprep import agreement
+from trackprep.agreement import checked_cues, unsure_names, votes
+from trackprep.models import Analysis, Cue, Section
+
+SR = 22050
+BAR = 2.0  # 120 bpm
+
+
+class Listener:
+    """Stands in for the mood model: a clip's embedding points along axis 0 or 1 by which
+    of two tones it holds more of, so a clip pair across a tone change is far apart."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def clips(self, clips):
+        self.calls += 1
+        rows = []
+        for clip in clips:
+            spectrum = np.abs(np.fft.rfft(clip)) ** 2
+            freqs = np.fft.rfftfreq(len(clip), 1 / agreement.CLAP_SR)
+            low, high = spectrum[freqs < 600].sum(), spectrum[freqs >= 600].sum()
+            v = np.array([low, high], dtype=np.float32)
+            rows.append(v / np.linalg.norm(v))
+        return np.array(rows)
+
+
+@pytest.fixture
+def two_part_track(tmp_path):
+    """64 s at 120 bpm: a 220 Hz tone for 32 s, then a 1760 Hz tone with noise. One real change."""
+    t = np.arange(int(64 * SR)) / SR
+    noise = np.random.default_rng(3).standard_normal(t.size).astype(np.float32)
+    first = 0.4 * np.sin(2 * np.pi * 220 * t) + 0.01 * noise
+    second = 0.4 * np.sin(2 * np.pi * 1760 * t) + 0.1 * noise
+    samples = np.where(t < 32, first, second).astype(np.float32)
+    path = tmp_path / "two-part.wav"
+    sf.write(path, samples, SR)
+    analysis = Analysis(
+        duration=64.0, bpm=120.0, key=None,
+        beats=[i * 0.5 for i in range(128)], downbeats=[i * BAR for i in range(32)],
+        sections=[Section(0, 16, "intro"), Section(16, 32, "verse"), Section(32, 64, "chorus")],
+        energy=5, energy_curve=[])
+    return path, analysis
+
+
+def test_both_listeners_hear_the_real_change_and_neither_the_made_up_one(two_part_track):
+    path, a = two_part_track
+    assert votes(path, a, [16.0, 32.0], Listener()) == {16.0: 0, 32.0: 2}
+
+
+def test_the_made_up_change_is_marked_in_the_cues(two_part_track):
+    path, a = two_part_track
+    cues = checked_cues(path, a, Listener())
+    assert [c.name for c in cues] == ["Start", "Verse?", "Chorus"]
+    assert unsure_names(cues) == ["Verse"]
+
+
+def test_nothing_is_checked_without_the_second_model(two_part_track):
+    path, a = two_part_track
+    assert votes(path, a, [16.0, 32.0], object()) == {16.0: None, 32.0: None}
+    assert unsure_names(checked_cues(path, a, object())) == []
+
+
+def test_a_spot_too_near_either_end_is_not_checked(two_part_track):
+    path, a = two_part_track
+    heard = votes(path, a, [4.0, 32.0, 60.0], Listener())
+    assert heard[4.0] is None and heard[60.0] is None and heard[32.0] == 2
+
+
+def test_no_tempo_or_no_bars_means_no_check(two_part_track):
+    from dataclasses import replace
+    path, a = two_part_track
+    listener = Listener()
+    assert votes(path, replace(a, bpm=0.0), [32.0], listener) == {32.0: None}
+    assert votes(path, replace(a, downbeats=[]), [32.0], listener) == {32.0: None}
+    assert votes(path, a, [], listener) == {}
+    assert listener.calls == 0
+
+
+def test_a_failed_check_still_gives_the_cues(two_part_track):
+    path, a = two_part_track
+
+    class Broken:
+        def clips(self, clips):
+            raise RuntimeError("model fell over")
+    assert [c.name for c in checked_cues(path, a, Broken())] == ["Start", "Verse", "Chorus"]
+
+
+def test_unsure_names_strips_the_mark():
+    cues = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 9.0, "Chorus 2?", "#CC0000")]
+    assert unsure_names(cues) == ["Chorus 2"]
+
+
+def test_the_pipeline_flags_unsure_cues_by_name():
+    from trackprep.flags import UNSURE_CUES_START
+    from trackprep.pipeline import cue_flags
+    cues = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 9.0, "Chorus 2?", "#CC0000"),
+            Cue(3, 40.0, "Inst?", "#CC8800")]
+    (flag,) = cue_flags(cues)
+    assert flag.startswith(UNSURE_CUES_START) and flag.endswith(": Chorus 2, Inst.")
+    assert cue_flags(cues[:1]) == []
