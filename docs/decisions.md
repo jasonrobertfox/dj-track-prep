@@ -986,6 +986,29 @@ Made with Jason in Claude Code, after the first build.
   Done by the background worker for every track with its stems kept, once per version of
   the checks, with the page up.
 
+- **R115.** trackprep starts at logon on Jason's PC, from a Task Scheduler task. Jason: "yes"
+  to it starting on its own. The page had been down from 2026-12-01 18:52 to 12-03: started
+  from the Claude desktop app's session, it stopped when the app restarted.
+  - **Why it could not simply be a task:** the Claude desktop app is a packaged Windows app,
+    and Windows keeps that app's writes under `AppData` private to it. uv installed the
+    venv's Python (`AppData\Roaming\uv\python\cpython-3.11.18...`) from inside the app on
+    11-30, so the file existed only inside the app: started by Task Scheduler, the venv
+    said "No Python at ..." though the path looked right. The database, the model cache
+    and the venv itself are outside `AppData` and were never affected.
+  - **The fix:** that Python was copied to `~\.trackprep\python-3.11.18` (a real folder)
+    and `.venv\pyvenv.cfg` points there (the old file kept as `pyvenv.cfg.before-R115`).
+    Nothing was reinstalled.
+  - `scripts/register_startup_windows.ps1` registers the task "TrackPrep" (no administrator
+    needed; `-Uninstall` removes it). It runs `scripts/start_windows.ps1` hidden at logon,
+    which does nothing if the page's port already answers, waits on the tool, and passes on
+    its exit code so the task restarts it (3 times, a minute apart) after a crash. Logs as
+    before: `run-output.log` and `run-errors.log` beside the database.
+  - To restart after a code change: `Stop-ScheduledTask TrackPrep` (stopping the tool's
+    processes if any remain), then `Start-ScheduledTask TrackPrep`.
+  *If wrong:* a `uv sync` run from inside the Claude app may install a Python under
+  `AppData` again and point the venv back at it; set `UV_PYTHON_INSTALL_DIR` to a folder
+  outside `AppData`, or fix `pyvenv.cfg` again. Not yet tried: an actual logoff and logon.
+
 Not done yet, agreed or proposed in the same session:
 
 - Using the stems for cues (R95).

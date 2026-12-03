@@ -28,9 +28,13 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   there because they need Linux; see the end of the 2026-11-30 section of `docs/decisions.md`.
   Both models are installed there too (torch CPU, transformers, all-in-one-infer, plus
   `torchaudio==2.11.1` added by hand, see R61), so `run` and `process` work without WSL.
-- On that PC the tool runs as a hidden background process started by hand (R67), not through
-  the app's preview server, which stops it after about 50 minutes. Its output goes to
-  `run-output.log` and `run-errors.log` beside the database. Restart it after code changes.
+- On that PC the tool runs at logon from the Task Scheduler task "TrackPrep"
+  (`scripts/register_startup_windows.ps1`, R115), not through the app's preview server or a
+  process started from a Claude session (both stop with the app). Its output goes to
+  `run-output.log` and `run-errors.log` beside the database. Restart it after code changes:
+  `Stop-ScheduledTask TrackPrep`, then `Start-ScheduledTask TrackPrep`. Never install the
+  venv's Python under `AppData` from inside the Claude app: Windows keeps it private to the
+  app (R115).
 - **Cues follow a versioned cue model in the background (R97).** To change how cues are
   chosen: change the rules, raise `cues.MODEL_VERSION`, restart the tool. The worker in
   `recue.py` updates every track with the page up. Never stop the page for a batch
