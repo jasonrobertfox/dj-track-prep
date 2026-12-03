@@ -16,10 +16,10 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
 
 ## Where things stand
 
-- `main` is the finished first build. 912 tests pass, 2 are skipped (they need the real models).
-- Branch `drive-intake-and-playlist` adds: an intake folder that can live on Google Drive and
-  be named (`inbox_name`), unzipping in the intake folder, a playlist check against YouTube
-  Music, and a song status page at `/status`. See R46-R52 in `docs/decisions.md`.
+- `main` holds everything to date (merged 2026-12-03 as a pause point, PR #1): the first build
+  plus the Drive intake, zips, playlist check and `/status` page (R46-R52) and all later work
+  through R115. About 1350 tests; the only failures on Windows are the six Linux-only ones.
+  New work goes on a branch off `main`.
 - Jason's music lives in `My Drive/DJ Music` under his Windows home (`intake`, `Set Bucket`,
   `Originals`, `Needs attention`). All music starts in `intake`.
 - His PC has no WSL. The core install runs on plain Windows from `.venv` (`py -3.12 -m uv sync`;
