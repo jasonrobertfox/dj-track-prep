@@ -1,16 +1,38 @@
 # trackprep
 
-trackprep takes an mp3 you drop into a folder and makes it ready for Serato: a clean
-`Artist - Title (Version).mp3` name, mood words in the genre field, an energy score `E1` to
-`E10` in the comment field, a cover image, and cue points at the section changes. It files the
-finished track in a `Set Bucket` folder and lists it on a review page where you tap to fix
-anything it got wrong, and learns your mood words from your corrections.
+trackprep is a personal DJ prep tool. Drop an mp3 into a folder and it makes the track ready
+to play in Serato, then lists it on a review page you can use from your phone.
+
+What it does to each track:
+
+- **Name:** a clean `Artist - Title (Version).mp3` file name. The title tag starts with the
+  key ("8A - Ocean Drive"), so Serato shows and sorts by key.
+- **Tempo, key and energy:** BPM, Camelot key and an energy score `E1` to `E10` in the
+  comment. A second listener checks the key and the beat grid and flags the track when they
+  disagree.
+- **Moods:** your own mood words (dirty, chill, fresh...) in the genre field. It guesses
+  first and learns from every correction you make.
+- **Cues:** finds the sections (verse, breakdown, drop, outro) and puts up to eight hot cues
+  on them: the best four on pads 1 to 4, plus a Start marker.
+- **Volume and cover:** levels the volume safely and adds a cover image if there is none.
+- **Stems and lyrics:** splits each track into vocals, drums, bass and the rest, and writes
+  down the lyrics word by word (on this computer, checked against public lyrics).
+
+On the review page you fix anything it got wrong: rename, set the key or moods, move,
+add, rename or recolor cues, and set saved loops while the track plays. Changes go into the
+file. Cues you change in Serato come back into the tool and are kept as yours.
 
 It does not get music for you: it starts from mp3 files already on disk and never downloads
-or converts audio from anywhere. Working on the code? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+or converts audio from anywhere. All the listening runs on your own computer. Working on the code?
+Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <p><img src="docs/images/review-list.png" width="300" alt="The review page on a phone: each track with its cover, key, tempo, cue codes and a small waveform">
 <img src="docs/images/deck.png" width="300" alt="A track's deck: the zoomed waveform with a saved loop, stem switches and the loop controls"></p>
+
+One song's page: every cue with where it falls in the phrase and what changes there (bass
+out, bass in), a lead-in and play-from-cue button for each, and the player.
+
+<p><img src="docs/images/song.png" width="640" alt="One song's cue page: Ocean Drive at 118 BPM in 1A, its Start marker and six hot cues (Verse, Breakdown, Drop, Outro, Breakdown 2, Drop 2), each with its time, pad, the phrase it follows and Lead-in and From cue buttons"></p>
 
 ## Install
 
