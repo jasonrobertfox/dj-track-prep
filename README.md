@@ -29,10 +29,15 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 <p><img src="docs/images/review-list.png" width="300" alt="The review page on a phone: each track with its cover, key, tempo, cue codes and a small waveform">
 <img src="docs/images/deck.png" width="300" alt="A track's deck: the zoomed waveform with a saved loop, stem switches and the loop controls"></p>
 
-One song's page: every cue with where it falls in the phrase and what changes there (bass
-out, bass in), a lead-in and play-from-cue button for each, and the player.
+A song open on the review page, playing from its Drop:
 
-<p><img src="docs/images/song.png" width="640" alt="One song's cue page: Ocean Drive at 118 BPM in 1A, its Start marker and six hot cues (Verse, Breakdown, Drop, Outro, Breakdown 2, Drop 2), each with its time, pad, the phrase it follows and Lead-in and From cue buttons"></p>
+<p><img src="docs/images/song-deck.png" width="640" alt="Ocean Drive open on the review page while it plays: cover, 1A key with a second guess of 3B, the cue pads with their times, a colored phrase map, the zoomed waveform with a voice strip and the lyric being sung with the current word lit, stem switches, loop and beat-nudge controls, the review flags, mood words and the energy score"></p>
+
+From the top: the key and what it mixes with; the hot cue pads (S is the Start marker, `?`
+means only a guess); the phrase map of the whole track; the zoomed waveform with a strip
+showing where there is a voice (pink) and where it is clean for a loop (green); the lyric
+being sung, word by word; the stems; loops and cue nudging; then the flags, mood words and
+energy. The **Phrase map** button opens a page with every cue and phrase spelled out.
 
 ## Install
 
