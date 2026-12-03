@@ -85,3 +85,27 @@ def test_leveling_settings_read_from_toml(tmp_path):
     s = load_settings(cfg)
     assert s.level_audio is False
     assert s.target_lufs == -12.0 and isinstance(s.target_lufs, float)
+
+
+def test_the_intake_folder_can_be_renamed(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('inbox_name = "intake"\n')
+    s = load_settings(cfg)
+    s.root = tmp_path / "DJ Music"
+    assert s.inbox == tmp_path / "DJ Music" / "intake"
+    s.ensure_folders()
+    assert {p.name for p in s.root.iterdir()} == {
+        "intake", "Set Bucket", "Originals", "Needs attention"}
+    assert s.folders[0] == s.inbox
+
+
+def test_inbox_name_and_playlist_defaults(tmp_path):
+    s = load_settings(tmp_path / "nope.toml")
+    assert s.inbox_name == "Inbox"
+    assert s.playlist is None
+
+
+def test_playlist_read_from_toml(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('playlist = "https://music.youtube.com/playlist?list=PLabc"\n')
+    assert load_settings(cfg).playlist == "https://music.youtube.com/playlist?list=PLabc"

@@ -1,14 +1,43 @@
 # trackprep
 
-trackprep takes an mp3 you drop into a folder and makes it ready for Serato: a clean
-`Artist - Title (Version).mp3` name, mood words in the genre field, an energy score `E1` to
-`E10` in the comment field, a cover image, and cue points at the section changes. It files the
-finished track in a `Set Bucket` folder and lists it on a review page where you tap to fix
-anything it got wrong. It runs on the laptop inside WSL (Ubuntu) and learns your mood words
-from your corrections.
+trackprep is a personal DJ prep tool. Drop an mp3 into a folder and it makes the track ready
+to play in Serato, then lists it on a review page you can use from your phone.
+
+What it does to each track:
+
+- **Name:** a clean `Artist - Title (Version).mp3` file name. The title tag starts with the
+  key ("8A - Ocean Drive"), so Serato shows and sorts by key.
+- **Tempo, key and energy:** BPM, Camelot key and an energy score `E1` to `E10` in the
+  comment. A second listener checks the key and the beat grid and flags the track when they
+  disagree.
+- **Moods:** your own mood words (dirty, chill, fresh...) in the genre field. It guesses
+  first and learns from every correction you make.
+- **Cues:** finds the sections (verse, breakdown, drop, outro) and puts up to eight hot cues
+  on them: the best four on pads 1 to 4, plus a Start marker.
+- **Volume and cover:** levels the volume safely and adds a cover image if there is none.
+- **Stems and lyrics:** splits each track into vocals, drums, bass and the rest, and writes
+  down the lyrics word by word (on this computer, checked against public lyrics).
+
+On the review page you fix anything it got wrong: rename, set the key or moods, move,
+add, rename or recolor cues, and set saved loops while the track plays. Changes go into the
+file. Cues you change in Serato come back into the tool and are kept as yours.
 
 It does not get music for you: it starts from mp3 files already on disk and never downloads
-or converts audio from anywhere.
+or converts audio from anywhere. All the listening runs on your own computer. Working on the code?
+Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+<p><img src="docs/images/review-list.png" width="300" alt="The review page on a phone: each track with its cover, key, tempo, cue codes and a small waveform">
+<img src="docs/images/deck.png" width="300" alt="A track's deck: the zoomed waveform with a saved loop, stem switches and the loop controls"></p>
+
+A song open on the review page, playing from its Drop:
+
+<p><img src="docs/images/song-deck.png" width="640" alt="Ocean Drive open on the review page while it plays: cover, 1A key with a second guess of 3B, the cue pads with their times, a colored phrase map, the zoomed waveform with a voice strip and the lyric being sung with the current word lit, stem switches, loop and beat-nudge controls, the review flags, mood words and the energy score"></p>
+
+From the top: the key and what it mixes with; the hot cue pads (S is the Start marker, `?`
+means only a guess); the phrase map of the whole track; the zoomed waveform with a strip
+showing where there is a voice (pink) and where it is clean for a loop (green); the lyric
+being sung, word by word; the stems; loops and cue nudging; then the flags, mood words and
+energy. The **Phrase map** button opens a page with every cue and phrase spelled out.
 
 ## Install
 
@@ -39,7 +68,7 @@ They live in your Windows Music folder, under `TrackPrep`:
 
 | Folder | What it is for |
 | --- | --- |
-| `Inbox` | Drop mp3s here. The tool checks it every few seconds and waits until a file has finished copying. |
+| `Inbox` | Drop mp3s or zips here. The tool checks it every few seconds and waits until a file has finished copying. A zip is opened, its music is put here, and the zip is removed. The folder's name is the `inbox_name` setting. |
 | `Set Bucket` | Finished tracks. Point Serato at this folder. |
 | `Originals` | The untouched file you dropped in, kept in case you ever want it back. |
 | `Needs attention` | Files the tool could not finish, each with a `.txt` file beside it saying why. |
@@ -62,8 +91,8 @@ They live in your Windows Music folder, under `TrackPrep`:
   `http://192.168.1.23:8765`. Find the address with `ipconfig` in PowerShell (the IPv4
   Address under your Wi-Fi adapter). Use the number, never the laptop's name: the page only
   answers at `localhost` or an IP address, which stops other web pages from reaching it.
-- The page has no password. It is reachable only on networks Windows calls private, so set
-  your home wifi to Private in Windows settings if the phone cannot connect.
+- Away from home: Tailscale on the PC and phone (one account), then `http://<PC name>:8765`.
+  Never open the port on the router: the page has no password.
 
 ## Mood words and how the tool learns
 
@@ -75,7 +104,7 @@ several words.
 - Any change you make on a row, and `Looks right`, marks that track's words as confirmed.
 - Once a word has about 10 confirmed tracks with it and 10 without, the tool stops guessing
   that word from the description and uses what it learned from your picks.
-- Add, rename or remove words at the bottom of the review page. Renaming keeps what the tool
+- Add, rename or remove words on the Settings page. Renaming keeps what the tool
   has learned and updates every track. Removing a word takes it off every track. A new word
   has no description, so the tool only starts suggesting it once it has learned it from you.
 - Each starting word's description was stored with the word when the tool's database was
@@ -102,9 +131,42 @@ The `<step>` is one of: `reading the file`, `keeping the original`, `making a wo
 
 ## Cues
 
-The tool stores eight cues in each file, named and colored by section: pad 1 first beat, 2
-first drop, 3 breakdown, 4 start of the outro, 5 build into the first drop, 6 second drop, 7
-second breakdown, 8 last bar. The SB2 shows pads 1 to 4; 5 to 8 wait for a bigger controller.
+The tool stores up to eight hot cues in each file. Pads 1 to 4, the ones the SB2 has, hold
+the four most useful in time order: normally the first drop, the first breakdown, a chorus
+or second drop, and the way out. Pads 5 to 8 hold the rest, also in time order. A repeat is
+numbered, as in Drop 2.
+
+The **Start** is not a hot cue and takes no pad. It is a marker the tool keeps and the
+review page shows (S). It is saved in the file as a plain text tag (`TRACKPREP_START`) so
+it is never lost, but Serato does not read that, so in Serato a track loads at the top. Leave Serato's "play from first cue point" off, or it will load at hot cue 1, which is
+now the first real cue. A track that opens without a beat gets a "Beat in" cue on the first
+bar.
+
+Every cue has one of eight names: Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro,
+or Cue (a spot you mark yourself). A **Breakdown** is a section where the kick and bass are
+stripped out, and a **Drop** is where they come back; both are measured from the audio. A
+bridge or break is also called a Breakdown, and an instrumental or solo a Verse.
+
+Every section change is checked by two other listeners that know nothing of the section
+model: the plain signal, and the mood model. Where neither hears a change, the cue's name
+ends in "?" (as in `Verse 2?`), it is chosen after the others, and the track is flagged on
+the review page. Treat a "?" cue as a guess and check it by ear.
+
+A drop cue sits on the first beat the kick and bass are in.
+
+**Editing cues:** drag a code onto another pad to swap them; tap one to move, rename or delete
+it; tap an empty pad (+) to add one. Your changes stay. Colors per name are on Settings.
+
+**Loops** are yours; the tool never picks one. On the deck tap a bar count (1/2 to 16), or
+In and Out, then change the count or slide it a **beat** while it plays. **Save loop**
+writes a Serato saved loop (DJ Pro only; not yet checked there). **Lyrics** show under the
+close-up, word by word; the strip on top is green where there is no voice to loop over.
+
+To check them, tap **Preview cues and phrases** on a track's row. The cue page plays a small preview of the
+track, lists each cue with a "Lead-in" button (from 2 bars before it), shows whether each
+cue comes after a whole number of 8-bar phrases, and draws the track as phrases counted
+from the start of each section (4, 8, 16 or 32 bars) that you can tap to play from. "Beat
+click" plays a blip on every beat the tool found. The page changes nothing.
 A file that already has cues keeps them: the tool never overwrites cues you set.
 
 **Moving to an 8-pad controller later.** Pads 5 to 8 should already be in the files. If

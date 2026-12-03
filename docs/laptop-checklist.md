@@ -278,3 +278,12 @@ After a minute `http://localhost:8765` should show the review page.
 
 Delete the `TrackPrep Cue Test` folder and `~/cues-*.txt` if you like. Send the filled-in
 checklist (and the two cue dumps from item 5) to Claude.
+
+## Loops (needs Serato DJ Pro; DJ Lite cannot show saved loops)
+
+- Save a loop on a track's deck on the review page. In Serato DJ Pro, load the track: the
+  loop is in its saved loops, at the same bars, and plays round cleanly.
+- Let Serato save the track (set a cue there), then check on the review page that the loop
+  is still listed as saved, and that deleting it there removes it in Serato too.
+- If a loop or a cue does not show, see R108 in `docs/decisions.md` ("Left, and worth a
+  look in Serato").

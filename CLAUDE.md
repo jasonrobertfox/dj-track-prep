@@ -17,8 +17,57 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
 ## Where things stand
 
 - `main` is the finished first build. 912 tests pass, 2 are skipped (they need the real models).
-- **Nothing has run on real hardware.** Not in Serato, not on the controller, not the install
-  scripts on Windows, not the two models. `docs/laptop-checklist.md` is the first-run test and
+- Branch `drive-intake-and-playlist` adds: an intake folder that can live on Google Drive and
+  be named (`inbox_name`), unzipping in the intake folder, a playlist check against YouTube
+  Music, and a song status page at `/status`. See R46-R52 in `docs/decisions.md`.
+- Jason's music lives in `My Drive/DJ Music` under his Windows home (`intake`, `Set Bucket`,
+  `Originals`, `Needs attention`). All music starts in `intake`.
+- His PC has no WSL. The core install runs on plain Windows from `.venv` (`py -3.12 -m uv sync`;
+  `uv` is not on the PATH), with the config in his Windows home. Run things as
+  `.venv/Scripts/trackprep ...` and `.venv/Scripts/python -m pytest`. Six older tests fail
+  there because they need Linux; see the end of the 2026-11-30 section of `docs/decisions.md`.
+  Both models are installed there too (torch CPU, transformers, all-in-one-infer, plus
+  `torchaudio==2.11.1` added by hand, see R61), so `run` and `process` work without WSL.
+- On that PC the tool runs at logon from the Task Scheduler task "TrackPrep"
+  (`scripts/register_startup_windows.ps1`, R115), not through the app's preview server or a
+  process started from a Claude session (both stop with the app). Its output goes to
+  `run-output.log` and `run-errors.log` beside the database. Restart it after code changes:
+  `Stop-ScheduledTask TrackPrep`, then `Start-ScheduledTask TrackPrep`. Never install the
+  venv's Python under `AppData` from inside the Claude app: Windows keeps it private to the
+  app (R115).
+- **Cues follow a versioned cue model in the background (R97).** To change how cues are
+  chosen: change the rules, raise `cues.MODEL_VERSION`, restart the tool. The worker in
+  `recue.py` updates every track with the page up. Never stop the page for a batch
+  re-cue, and never run `rewrite-cues --repick` over the library for a model change.
+  Jason was locked out of the page by exactly that and said so.
+- `progress.py` holds what the pipeline is doing now; `/status` shows it live. `flags.py`
+  holds the review flag sentences. The review page edits name and key and removes tracks.
+  Each row links to a cue page (`/tracks/<id>/cues`) that previews cues and phrases and
+  only reads (R80-R81).
+- The mood model is `laion/larger_clap_general`. Do not go back to `larger_clap_music`: that
+  published checkpoint is untrained (R69). The tests use a fake embedder, so they cannot
+  catch a broken model; check a real track when anything about the model changes.
+  `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
+- Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
+  belongs to the file; each track carries review flags. See R57-R61.
+- Cues, up to eight hot cues: the best four on pads 1 to 4 in time order (Jason's
+  controller is a 4-pad DDJ-SB2), the rest on 5 to 8. The Start is a marker of its own
+  (pad 0 in the record, never a hot cue, R106); it is also kept in the file as the text
+  tag `TXXX:TRACKPREP_START` (R107). Names come from one set of
+  eight (`cues.NAMES`): Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro, Cue. Do not
+  add a name without asking Jason: he cut the list down ("It's too many things"). A
+  section with the kick and bass out is a Breakdown and the return is a Drop, measured
+  from the audio (`Analysis.bar_levels`, R82). Use DJ terms with Jason, and read up before
+  naming or designing anything musical: R82 exists because that was skipped.
+  `agreement.py` checks each section change with three other listeners (the plain signal,
+  CLAP, and a change in the low, mid or high band); a cue none hears ends in "?" and the
+  track is flagged. Cues sit on the section model's own bar (the band-change shift was
+  withdrawn, R106) and show as short codes (S, B, D, D2). See R75-R106. On the
+  laptop, Google Drive showed the library as read only in Serato (likely streamed files,
+  not confirmed).
+- **Almost nothing has run on real hardware.** Jason loaded the first batch in Serato on
+  his laptop once (2026-11-30) and found the cues confusing (since reworked, not re-checked).
+  Not on the controller, not the install scripts on Windows. `docs/laptop-checklist.md` is the first-run test and
   has not been worked through. Expect it to find things.
 - Read `docs/decisions.md` before changing behaviour. It lists every judgment call made during
   the build, what each costs if wrong, what was reviewed and left alone, and what was never
@@ -46,11 +95,23 @@ Jason before building; do not assume the Serato path stays the primary one.
 ## Layout
 
 - `src/trackprep/` -- the package.
-  - `pipeline.py` runs one file through everything; `watcher.py` feeds it from `Inbox`.
+  - `pipeline.py` runs one file through everything; `watcher.py` feeds it from the intake folder.
+  - `unzip.py` -- opens a zip dropped in the intake folder.
+  - `playlist.py` -- reads a public YouTube Music playlist (names only). `status.py` -- pairs
+    playlist entries with files and says which step each song is at.
   - `titles.py`, `tags.py` -- names and ID3 tags. `atomic.py` -- the one safe save.
   - `analysis.py`, `energy.py`, `structure.py`, `cues.py` -- tempo, key, energy, sections, cue picks.
-  - `serato.py` -- Serato cue tags and crate.
+  - `agreement.py` -- second and third opinions on where sections change.
+  - `preview.py` -- the small listening copy the cue page plays.
+  - `recue.py` -- the background worker that keeps cues on the current cue model.
+  - `covers.py` -- real covers from the playlist's pictures (`trackprep covers`, R85).
+  - `serato.py` -- Serato cue tags, saved loops and crate. Use its `_Markers2`, never
+    serato-tools' `TrackCuesV2` directly: the library cannot read back a long frame (R108).
   - `moods.py` -- mood tagging (CLAP first guess, then learns from corrections).
+  - `lyrics.py`, `lyrics_check.py` -- lyrics from each vocals stem with Whisper, checked
+    against LRCLIB; kept in the record only (R111).
+  - `twoway.py` -- cues changed in Serato come back into the record (R113).
+  - `checks.py` -- second opinions on the key and the beat grid, from the stems (R114).
   - `loudness.py`, `framegain.py` -- volume leveling. The only code that changes audio bytes.
   - `artwork.py`, `lookup.py` -- cover image; optional online lookup.
   - `store.py`, `config.py`, `models.py`, `cli.py`.
@@ -71,7 +132,12 @@ Settings and the database live in `~/.trackprep/`.
     uv run pytest -q              # full suite, about 5 minutes
     uv run pytest tests/test_tags.py -q
     uv run trackprep run          # watcher plus review page
+    uv run trackprep page         # review and status pages only, no models needed
+    uv run trackprep playlist     # read the playlist, list songs with no file yet
+    uv run trackprep unzip        # open every zip in the intake folder, no models needed
     uv run trackprep process <file.mp3>
+    uv run trackprep covers       # real covers from the playlist's pictures (needs internet)
+    uv run trackprep stems        # measure stems for tracks processed before R95 (slow)
     uv run trackprep rewrite-cues --all
 
 `ffmpeg` must be on the PATH (leveling and several tests use it). Check a test run's exit
@@ -86,13 +152,27 @@ Each of these was a bug or a near miss during the build.
   the real name in one step.
 - **Leveling keeps a change only if every check passes**, and only ever touches the pipeline's
   private working copy. A refusal leaves the track at its own level; it never fails the track.
+- **The title tag starts with the key** ("8A - Song", R113); the file name does not. A title
+  changed in the DJ software is never rewritten.
 - **Never overwrite a cue that exists.** Auto cues fill empty pads only. `rewrite-cues` needs
-  `--replace` to do otherwise.
+  `--replace` to do otherwise. The one exception is what Jason does himself on the review page:
+  move, add, rename, delete, or drag to another pad (R93, R109). That is saved and marked
+  `edited`, and no later cue model changes its time, pad or name; a deleted pick never comes
+  back. Colors follow names (settings page); a color set in Serato is never undone.
+  What Jason changes in Serato comes back into the record as his (`by = "serato"`, R113).
 - **Never replace artwork the tool did not make**, and never revert edits made in the DJ
   software. Review-page corrections write only mood words, the energy comment and the tool's
-  own cover.
+  own cover, plus the artist, title or key when Jason types a new one there (R63), the
+  start marker's own tag when he moves the Start (R107), and a saved loop he sets or
+  deletes on the deck (R108).
+- **The tool never picks a loop, and never writes over or removes one it did not write.**
+  Jason was offered automatic mix-in and mix-out loops and chose "Only ones I set" (R108).
 - **Works offline.** Models load from the local cache only. The online lookup is optional and
   off without a key.
+- **The playlist only adds.** Nothing in the library is ever removed or changed because of the
+  playlist, and the library may hold songs the playlist does not. The playlist check is
+  optional; a failed read keeps the last list.
+- **A zip is deleted only after everything in it is safely out.**
 - **No lock-in, no subscriptions, no service that needs the internet to play music.**
 
 ## Working with Jason

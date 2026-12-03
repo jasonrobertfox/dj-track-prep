@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import Callable
@@ -51,15 +52,29 @@ def save_atomically(path: Path, save: Callable[[Path], None]) -> None:
         fsync_file(tmp)
         os.replace(tmp, path)
     except BaseException:
+        try:
+            # copy2 brings a read-only flag along, and Windows will not delete such a file:
+            # without this a failed save beside a read-only track leaves a whole copy of it.
+            os.chmod(tmp, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
         tmp.unlink(missing_ok=True)
         raise
     fsync_dir(path.parent)
 
 
 def fsync_file(path: Path) -> None:
-    """Flush the file's contents to disk."""
-    with open(path, "rb") as f:
-        os.fsync(f.fileno())
+    """Flush the file's contents to disk.
+
+    Linux flushes through a read-only handle. Windows refuses that (EBADF), so there the
+    file is opened for update instead; nothing is written through either handle.
+    """
+    try:
+        with open(path, "rb") as f:
+            os.fsync(f.fileno())
+    except OSError:
+        with open(path, "rb+") as f:
+            os.fsync(f.fileno())
 
 
 def fsync_dir(folder: Path) -> None:

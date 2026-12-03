@@ -11,14 +11,16 @@ import numpy as np
 import soundfile as sf
 
 from trackprep import cues
-from trackprep.energy import SILENCE_DB, energy_curve, energy_score, rms_dbfs
+from trackprep.energy import (SILENCE_DB, bar_bands, bar_levels, energy_curve, energy_score,
+                              rms_dbfs)
 from trackprep.models import Analysis
 
 if TYPE_CHECKING:
     from trackprep.structure import StructureModel
 
 ANALYSIS_SR = 22050  # every track is analysed at this rate so scores compare across files
-MIN_KEY_CORRELATION = 0.5  # below this there is no clear tonal centre
+MIN_KEY_CORRELATION = 0.3  # below this there is no tonal centre worth naming
+SURE_KEY_CORRELATION = 0.5  # below this the key is named, but flagged as a weak guess
 # Mean chroma (max - min) / max below this is too flat to have a tonal centre: noise
 # measures about 0.03 to 0.12, a chord progression over drums about 0.9. Correlation alone
 # cannot tell, because it ignores scale and finds a "key" in noise's random ripple.
@@ -46,16 +48,28 @@ def load_audio(path: Path, sr: int = ANALYSIS_SR) -> np.ndarray:
 
 def estimate_key(samples: np.ndarray, sr: int) -> str | None:
     """Best-fitting key, like `C` or `Am`; None for silence or no clear tonal centre."""
+    return estimate_key_scored(samples, sr)[0]
+
+
+def estimate_key_scored(samples: np.ndarray, sr: int) -> tuple[str | None, float | None]:
+    """(best-fitting key, how well it fits from 0 to 1); (None, None) when there is none."""
+    key, fit = _best_key(samples, sr)
+    if key is None or fit < MIN_KEY_CORRELATION:
+        return None, None
+    return key, fit
+
+
+def _best_key(samples: np.ndarray, sr: int) -> tuple[str | None, float]:
     if rms_dbfs(samples) <= SILENCE_DB:
-        return None
+        return None, 0.0
     with warnings.catch_warnings():
         # Near-silent audio leaves librosa no peaks to estimate tuning from.
         warnings.filterwarnings("ignore", message="Trying to estimate tuning from empty frequency set")
         chroma = librosa.feature.chroma_cqt(y=samples, sr=sr).mean(axis=1)
     if not np.all(np.isfinite(chroma)) or chroma.max() <= 0:
-        return None
+        return None, 0.0
     if np.ptp(chroma) / chroma.max() < MIN_CHROMA_SPREAD:
-        return None
+        return None, 0.0
 
     best, best_r = None, -math.inf
     for tonic in range(12):
@@ -64,7 +78,7 @@ def estimate_key(samples: np.ndarray, sr: int) -> str | None:
             r = float(np.corrcoef(rolled, profile)[0, 1])
             if r > best_r:
                 best, best_r = _PITCH_NAMES[tonic] + suffix, r
-    return best if best_r >= MIN_KEY_CORRELATION else None
+    return best, best_r
 
 
 def _clean_grid(
@@ -110,13 +124,21 @@ def analyze(path: Path, structure: StructureModel) -> Analysis:
         bpm, beats, downbeats, sections = structure.run(path)
     samples = load_audio(path)
     bpm, beats, downbeats = _clean_grid(bpm, beats, downbeats)
+    stem_levels = getattr(structure, "stem_levels", None)
+    bar_stems, beat_drums = stem_levels(beats, downbeats) if stem_levels and sections else (None, None)
+    key, key_fit = estimate_key_scored(samples, ANALYSIS_SR)
     return Analysis(
         duration=samples.size / ANALYSIS_SR,
         bpm=bpm,
-        key=estimate_key(samples, ANALYSIS_SR),
+        key=key,
+        key_confidence=key_fit,
         beats=beats,
         downbeats=downbeats,
         sections=list(sections),
-        energy=energy_score(samples, ANALYSIS_SR),
+        energy=energy_score(samples, ANALYSIS_SR, bpm=bpm),
         energy_curve=energy_curve(samples, ANALYSIS_SR, downbeats),
+        bar_levels=bar_levels(samples, ANALYSIS_SR, downbeats),
+        bar_bands=bar_bands(samples, ANALYSIS_SR, downbeats),
+        bar_stems=bar_stems,
+        beat_drums=beat_drums,
     )

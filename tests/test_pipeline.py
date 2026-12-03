@@ -54,7 +54,7 @@ def test_happy_path(pipeline, settings, store, make_mp3):
     tags = mutagen.id3.ID3(r.final_path)
     assert tags["COMM::eng"].text[0].startswith("E")
     assert tags["TCON"].text[0] == "chill"
-    assert tags["TPE1"].text[0] == "Artist" and tags["TIT2"].text[0] == "Song"
+    assert tags["TPE1"].text[0] == "Artist" and tags["TIT2"].text[0] == "11B - Song"  # key in front (R113)
 
 
 def test_store_gets_the_whole_record(pipeline, settings, store, make_mp3):
@@ -64,7 +64,11 @@ def test_store_gets_the_whole_record(pipeline, settings, store, make_mp3):
     assert track["path"] == r.final_path
     assert (track["name"].artist, track["name"].title) == ("A", "B")
     assert track["analysis"].bpm == 120.0
-    assert [c.pad for c in store.get_cues(r.track_id)] == [c.pad for c in read_cues(r.final_path)]
+    saved = store.get_cues(r.track_id)
+    assert (saved[0].pad, saved[0].name) == (0, "Start")  # the start marker: on no pad
+    from trackprep.tags import read_start
+    assert read_start(r.final_path) == round(saved[0].seconds, 3)  # and kept in the file's own tag
+    assert [c.pad for c in saved[1:]] == [c.pad for c in read_cues(r.final_path)]
     assert store.get_embedding(r.track_id).shape[0] > 0
     words, energy, confirmed = store.get_tags(r.track_id)
     assert words == {"chill"} and confirmed is False
@@ -592,7 +596,7 @@ def test_leveled_file_keeps_its_cues_tags_and_cover(pipeline, settings, store, m
     r = pipeline.process(_to_inbox(settings, _loud(make_tone)))
     assert r.ok and store.get_track(r.track_id)["gain_steps"] != 0
     assert has_cues(r.final_path)
-    assert read_cues(r.final_path) == store.get_cues(r.track_id)
+    assert read_cues(r.final_path) == store.get_cues(r.track_id)[1:]  # all but the start marker
     tags = ID3(r.final_path)
     assert tags["TCON"].text == ["chill"]
     assert tags["COMM::eng"].text[0].startswith("E")
@@ -657,3 +661,119 @@ def test_a_working_copy_that_cannot_be_restored_parks_the_track(pipeline, settin
     assert store.recent_tracks() == []
     assert len(copies_into_work) == 2
     assert "working copy could not be restored" in _log_text(settings)
+
+
+# --- zips ------------------------------------------------------------------------
+
+def _zip_in_inbox(settings, entries, name="songs.zip"):
+    import zipfile
+    settings.ensure_folders()
+    path = settings.inbox / name
+    with zipfile.ZipFile(path, "w") as z:
+        for arc, data in entries.items():
+            z.writestr(arc, data)
+    return path
+
+
+def test_a_zip_is_unpacked_into_the_intake_folder_not_parked(pipeline, settings, make_mp3):
+    song = make_mp3(seconds=30, name="a - b.mp3")
+    z = _zip_in_inbox(settings, {"folder/a - b.mp3": song.read_bytes(), "notes.txt": b"x"})
+    r = pipeline.process(z)
+    assert r.ok and r.track_id is None and r.final_path is None
+    assert [p.name for p in r.unpacked] == ["a - b.mp3"]
+    assert sorted(p.name for p in settings.inbox.iterdir()) == ["a - b.mp3"]
+    assert list(settings.needs_attention.iterdir()) == []
+
+
+def test_a_song_from_a_zip_then_processes_like_any_other(pipeline, settings, make_mp3):
+    song = make_mp3(seconds=30, name="a - b.mp3")
+    r = pipeline.process(_zip_in_inbox(settings, {"a - b.mp3": song.read_bytes()}))
+    done = pipeline.process(r.unpacked[0])
+    assert done.ok and done.final_path == settings.set_bucket / "A - B.mp3"
+    assert list(settings.inbox.iterdir()) == []
+
+
+def test_a_zip_with_no_music_is_parked_with_a_reason(pipeline, settings):
+    z = _zip_in_inbox(settings, {"readme.txt": b"hello"})
+    r = pipeline.process(z)
+    assert not r.ok and r.reason == "No music in this zip file"
+    assert (settings.needs_attention / "songs.zip").exists()
+    assert _sidecar(settings, "songs.zip") == "No music in this zip file"
+    assert list(settings.inbox.iterdir()) == []
+
+
+def test_a_damaged_zip_is_parked_untouched(pipeline, settings):
+    settings.ensure_folders()
+    z = settings.inbox / "broken.zip"
+    z.write_bytes(b"not a zip")
+    r = pipeline.process(z)
+    assert not r.ok and r.reason == "Could not open this zip file"
+    assert (settings.needs_attention / "broken.zip").read_bytes() == b"not a zip"
+
+
+# --- Camelot, playlist names and flags -------------------------------------------
+
+def test_the_key_tag_is_a_camelot_code_and_the_store_keeps_the_musical_key(
+        pipeline, settings, store, make_mp3):
+    from trackprep.camelot import to_camelot
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=60, name="a - b.mp3")))
+    key = store.get_track(r.track_id)["analysis"].key
+    if key is None:
+        assert "TKEY" not in ID3(r.final_path)
+    else:
+        assert ID3(r.final_path)["TKEY"].text[0] == to_camelot(key)
+        assert ID3(r.final_path)["TKEY"].text[0][-1] in "AB"
+
+
+def test_a_ripped_file_gets_its_name_from_the_playlist_not_read_backwards(
+        pipeline, settings, store, make_mp3):
+    from trackprep.playlist import Entry
+    store.save_playlist([Entry("v1", "Hooked", "Notion", "3:27")], "2026-11-30T12:00:00")
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=120, name="Hooked - NOTION (192k).mp3")))
+    assert r.final_path.name == "Notion - Hooked.mp3"
+    assert store.get_track(r.track_id)["flags"] == []
+
+
+def test_a_video_style_playlist_title_is_taken_apart_as_written(pipeline, settings, store, make_mp3):
+    from trackprep.playlist import Entry
+    store.save_playlist([Entry("v1", "AYER - Young (Synchronice Remix)", "ENM", "4:36")],
+                        "2026-11-30T12:00:00")
+    r = pipeline.process(_to_inbox(
+        settings, make_mp3(seconds=60, name="AYER - Young (Synchronice Remix) - ENM (192k).mp3")))
+    assert r.final_path.name == "AYER - Young (Synchronice Remix).mp3"
+
+
+def test_a_file_the_playlist_does_not_know_is_named_from_itself_and_flagged(
+        pipeline, settings, store, make_mp3):
+    from trackprep.playlist import Entry
+    store.save_playlist([Entry("v1", "Hooked", "Notion", "3:27")], "2026-11-30T12:00:00")
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=120, name="someone - something else.mp3")))
+    assert r.final_path.name == "Someone - Something Else.mp3"
+    assert store.get_track(r.track_id)["flags"] == [pipeline_module.FLAG_NAME_GUESSED]
+
+
+def test_a_short_track_is_flagged(pipeline, settings, store, make_mp3):
+    r = pipeline.process(_to_inbox(settings, make_mp3(seconds=30, name="a - b.mp3")))
+    assert "Very short (30 seconds). Is it a whole song?" in store.get_track(r.track_id)["flags"]
+
+
+def test_a_file_that_comes_back_keeps_the_start_it_carries(pipeline, settings, store, make_mp3):
+    """Taken out and dropped in again, or brought from another computer: the start saved
+    in the file's own tag is kept, as its hot cues are, and marked as placed by hand."""
+    from trackprep.tags import read_start, write_start
+    src = make_mp3(seconds=60, name="a - b.mp3")
+    write_start(src, 2.5)
+    r = pipeline.process(_to_inbox(settings, src))
+    assert r.ok
+    start = store.get_cues(r.track_id)[0]
+    assert (start.pad, start.name, start.seconds, start.edited) == (0, "Start", 2.5, True)
+    assert read_start(r.final_path) == 2.5
+
+
+def test_a_start_tag_past_the_end_of_the_file_is_not_believed(pipeline, settings, store, make_mp3):
+    from trackprep.tags import read_start, write_start
+    src = make_mp3(seconds=60, name="a - b.mp3")
+    write_start(src, 4000.0)
+    r = pipeline.process(_to_inbox(settings, src))
+    start = store.get_cues(r.track_id)[0]
+    assert start.seconds < 60 and not start.edited and read_start(r.final_path) == round(start.seconds, 3)

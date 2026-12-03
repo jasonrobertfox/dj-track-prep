@@ -10,6 +10,7 @@ comments under other descriptions, and so on) is left as found.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import shutil
@@ -29,6 +30,11 @@ _SUFFIX = ".mp3"
 # TXXX frame holding the total volume-leveling shift from the original audio, in 1.5 dB steps.
 GAIN_STEPS_DESC = "TRACKPREP_GAIN_STEPS"
 
+# TXXX frame holding the start marker, in seconds from the top of the file, as "12.345"
+# (R107). The start is not a hot cue, so Serato has nowhere to keep it; this keeps it with
+# the file, for a rekordbox export later or to put it back on a pad.
+START_DESC = "TRACKPREP_START"
+
 # ReplayGain frames another player may apply on top of the level in the audio itself.
 _RG_GAINS = ("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN")
 _RG_PEAKS = ("REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_PEAK")
@@ -38,13 +44,48 @@ _STEP_DB = 1.5  # one global_gain step, as in loudness.STEP_DB
 log = logging.getLogger(__name__)
 
 
+# The key at the front of the title tag (R113): "8A - Song (Remix)". Serato hides the key
+# column in places, so the key shows wherever the title does, and sorting by title sorts by
+# key. Only the title tag carries it; the file name and the record do not.
+_KEY_IN_TITLE = re.compile(r"^(1[0-2]|[1-9])[AB] - ")
+_CAMELOT = re.compile(r"(1[0-2]|[1-9])[AB]")
+
+
+def title_text(name: TrackName, key: str | None = None) -> str:
+    """The title tag for `name`: "Title (Version)", with the Camelot `key` in front when
+    there is one: "8A - Title (Version)"."""
+    title = f"{name.title} ({name.version})" if name.version else name.title
+    return f"{key} - {title}" if key and _CAMELOT.fullmatch(key) else title
+
+
+def without_key(title: str | None) -> str | None:
+    """A title tag without the key the tool put in front of it."""
+    return _KEY_IN_TITLE.sub("", title, count=1) if title else title
+
+
 def read_basic_tags(path: Path) -> tuple[str | None, str | None]:
-    """(artist, title) from the file's ID3 tag; None for a missing or blank value."""
+    """(artist, title) from the file's ID3 tag, the title without a key in front; None for
+    a missing or blank value."""
     try:
         tags = ID3(path)
     except ID3NoHeaderError:
         return None, None
-    return _first_text(tags, "TPE1"), _first_text(tags, "TIT2")
+    return _first_text(tags, "TPE1"), without_key(_first_text(tags, "TIT2"))
+
+
+def read_title(path: Path) -> str | None:
+    """The title tag as the file holds it."""
+    try:
+        return _first_text(ID3(path), "TIT2")
+    except ID3NoHeaderError:
+        return None
+
+
+def write_title(path: Path, title: str) -> None:
+    """Write only the title tag, through `atomic.save_atomically`."""
+    tags, version = _load_keeping_version(path)
+    tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
 def write_tags(
@@ -57,6 +98,7 @@ def write_tags(
     year: str | None = None,
     artwork: bytes | None = None,
     gain_steps: int | None = None,
+    start: float | None = None,
 ) -> None:
     """Write the tool's frames and save as ID3v2.4, through `atomic.save_atomically`, so the
     file is either fully changed or left as it was.
@@ -66,14 +108,15 @@ def write_tags(
     An empty `moods` list removes the genre frame. Artwork bytes become the single
     front-cover picture. A nonzero `gain_steps` (the volume-leveling shift just applied) is
     added to the total in the TXXX:TRACKPREP_GAIN_STEPS frame, and any ReplayGain values in
-    the file are corrected for it; None or 0 leaves both alone.
+    the file are corrected for it; None or 0 leaves both alone. `start` is the start
+    marker in seconds, kept in TXXX:TRACKPREP_START; None leaves the frame alone.
     """
     try:
         tags = ID3(path)
     except ID3NoHeaderError:
         tags = ID3()
 
-    title = f"{name.title} ({name.version})" if name.version else name.title
+    title = title_text(name, key)
     tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
     tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
     _set_moods(tags, moods, energy, artwork)
@@ -88,6 +131,8 @@ def write_tags(
         tags.setall(f"TXXX:{GAIN_STEPS_DESC}",
                     [TXXX(encoding=_UTF8, desc=GAIN_STEPS_DESC, text=[str(total)])])
         _correct_replaygain(tags, gain_steps, Path(path).name)
+    if start is not None:
+        set_start(tags, start)
 
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=4))
 
@@ -146,6 +191,102 @@ def write_moods(path: Path, moods: list[str], energy: int, artwork: bytes | None
     save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
 
 
+def write_cover(path: Path, artwork: bytes) -> None:
+    """Make `artwork` the file's front cover and touch nothing else, through
+    `atomic.save_atomically`. The caller decides whether the cover there may be replaced."""
+    tags, version = _load_keeping_version(Path(path))
+    _set_cover(tags, artwork)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
+def write_name(path: Path, name: TrackName, artwork: bytes | None = None,
+               key: str | None = None) -> None:
+    """Write only the artist and title (and, when `artwork` is given, the front cover),
+    through `atomic.save_atomically`. For a name the owner corrected on the review page.
+    The title gets the Camelot `key` in front when there is one (R113)."""
+    tags, version = _load_keeping_version(path)
+    title = title_text(name, key)
+    tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
+    tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title])])
+    if artwork is not None:
+        _set_cover(tags, artwork)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
+def write_key(path: Path, key: str, name: TrackName | None = None) -> None:
+    """Write the key tag, through `atomic.save_atomically`. With the track's `name`, the
+    title tag gets the new key in front too, but only when it holds the tool's own title
+    (with any key, or none): a title changed in the DJ software is left as it is (R113)."""
+    tags, version = _load_keeping_version(path)
+    tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])
+    if name is not None:
+        now = _first_text(tags, "TIT2")
+        if now is not None and without_key(now) == title_text(name):
+            tags.setall("TIT2", [TIT2(encoding=_UTF8, text=[title_text(name, key)])])
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+
+
+def set_start(tags: ID3, seconds: float) -> None:
+    """Put the start marker into `tags` (not saved here)."""
+    if not (math.isfinite(seconds) and seconds >= 0):
+        raise ValueError(f"the start marker cannot be at {seconds!r} seconds")
+    tags.setall(f"TXXX:{START_DESC}",
+                [TXXX(encoding=_UTF8, desc=START_DESC, text=[f"{seconds:.3f}"])])
+
+
+def start_in(tags: ID3 | None) -> float | None:
+    """The start marker held in `tags`, or None when there is none or it cannot be read."""
+    frame = tags.get(f"TXXX:{START_DESC}") if tags is not None else None
+    try:
+        seconds = float(str(frame.text[0])) if frame is not None and frame.text else None
+    except ValueError:
+        return None
+    return seconds if seconds is not None and math.isfinite(seconds) and seconds >= 0 else None
+
+
+def read_start(path: Path) -> float | None:
+    """The start marker saved in the file, in seconds, or None."""
+    try:
+        return start_in(ID3(path))
+    except ID3NoHeaderError:
+        return None
+
+
+def write_start(path: Path, seconds: float) -> bool:
+    """Save the start marker into the file, through `atomic.save_atomically`. Only that
+    frame changes. False, with nothing written, when the file already holds this value."""
+    tags, version = _load_keeping_version(path)
+    if start_in(tags) == round(seconds, 3):
+        return False
+    set_start(tags, seconds)
+    save_atomically(Path(path), lambda copy: tags.save(copy, v2_version=version))
+    return True
+
+
+def rename_in_place(path: Path, name: TrackName) -> Path:
+    """Give the file at `path` the name `Artist - Title (Version).mp3` in its own folder and
+    return where it is now. A name already taken gets ` (2)`, ` (3)`, ...; nothing is ever
+    overwritten. A file already named right is left alone."""
+    path = Path(path)
+    base = format_filename(name)[: -len(_SUFFIX)]
+    counter = 1
+    while True:
+        dest = path.with_name(_candidate(base, counter, _SUFFIX))
+        if dest.name == path.name:
+            return path
+        if dest.name.lower() == path.name.lower():  # only the letter case differs
+            os.rename(path, dest)
+            return dest
+        try:
+            _claim(path, dest)
+        except FileExistsError:
+            counter += 1
+            continue
+        path.unlink(missing_ok=True)  # a hard-link claim leaves the old name behind
+        fsync_dir(dest.parent)
+        return dest
+
+
 def _set_moods(tags: ID3, moods: list[str], energy: int, artwork: bytes | None) -> None:
     """The frames both writers share: genre, energy comment and (if given) the cover."""
     if moods:
@@ -159,10 +300,15 @@ def _set_moods(tags: ID3, moods: list[str], energy: int, artwork: bytes | None) 
         del tags[key]
     tags.add(COMM(encoding=_UTF8, lang="eng", desc="", text=[f"E{energy}"]))
     if artwork is not None:
-        mime = "image/png" if artwork.startswith(_PNG_MAGIC) else "image/jpeg"
-        tags.delall("APIC")
-        tags.add(APIC(encoding=_UTF8, mime=mime, type=PictureType.COVER_FRONT,
-                      desc="", data=artwork))
+        _set_cover(tags, artwork)
+
+
+def _set_cover(tags: ID3, artwork: bytes) -> None:
+    """Make `artwork` the file's single front-cover picture."""
+    mime = "image/png" if artwork.startswith(_PNG_MAGIC) else "image/jpeg"
+    tags.delall("APIC")
+    tags.add(APIC(encoding=_UTF8, mime=mime, type=PictureType.COVER_FRONT,
+                  desc="", data=artwork))
 
 
 def _load_keeping_version(path: Path) -> tuple[ID3, int]:

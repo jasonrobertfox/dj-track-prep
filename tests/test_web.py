@@ -154,7 +154,7 @@ def test_track_titles_containing_html_are_escaped(client, make_stored_track):
 
 def test_vocabulary_words_are_escaped(client):
     assert client.post("/vocabulary", json={"word": "<i>x</i>"}).status_code == 200
-    html = client.get("/").text
+    html = client.get("/settings").text
     assert "<i>x</i>" not in html
     assert "&lt;i&gt;x&lt;/i&gt;" in html
 
@@ -166,34 +166,36 @@ def test_page_needs_nothing_from_another_site_and_has_no_em_dash(client, track):
     assert "\u2014" not in html
 
 
-def test_page_has_vocabulary_section(client):
-    html = client.get("/").text
+def test_the_mood_words_are_on_the_settings_page(client):
+    """R109: the mood words moved from the bottom of the review page to the settings page."""
+    assert 'href="/settings"' in client.get("/").text
+    html = client.get("/settings").text
     section = html[html.index('id="vocabulary"'):]
     for word in ["dirty", "filthy", "chill", "cool down", "exotic", "erotic", "fresh"]:
         assert word in section
 
 
-def test_page_shows_fifty_tracks_with_next_and_previous_links(client, store, sample_analysis):
+def test_every_track_is_on_the_one_page_newest_first(client, store, sample_analysis):
     ids = [store.add_track(f"h{i}", Path(f"/nowhere/{i}.mp3"), TrackName("A", f"T{i:02d}", None),
-                           sample_analysis) for i in range(1, 52)]
+                           sample_analysis) for i in range(1, 62)]
     for tid in ids:
         store.set_tags(tid, set(), 5, False)
 
-    first = client.get("/").text
-    assert first.count('<li class="track') == 50
-    assert f'id="track-{ids[-1]}"' in first and f'id="track-{ids[0]}"' not in first
-    assert 'href="/?page=2"' in first
-    assert 'href="/?page=0"' not in first
-
-    second = client.get("/?page=2").text
-    assert second.count('<li class="track') == 1
-    assert f'id="track-{ids[0]}"' in second
-    assert 'href="/?page=1"' in second
-    assert 'href="/?page=3"' not in second
+    page = client.get("/").text
+    assert page.count('<li class="track') == 61
+    assert page.index(f'id="track-{ids[-1]}"') < page.index(f'id="track-{ids[0]}"')
+    assert "Older tracks" not in page and "Newer tracks" not in page and "page=" not in page
 
 
-def test_page_number_below_one_is_rejected(client):
-    assert client.get("/?page=0").status_code == 422
+def test_the_mood_tags_sit_in_a_drop_down_that_names_what_is_set(client, track):
+    row = client.get("/").text
+    row = row[row.index(f'id="track-{track["id"]}"'):]
+    row = row[:row.index("</li>")]
+    assert '<details class="tags">' in row
+    summary = row[row.index("<summary>"):row.index("</summary>")]
+    assert "chill" in summary and "E5" in summary
+    assert row.index("<summary>") < row.index('class="chip') < row.index("</details>")
+    assert row.index("</details>") < row.index('class="confirm"')  # Looks right stays in view
 
 
 def test_row_for_a_missing_file_says_so(client, track):
@@ -596,6 +598,116 @@ def test_audio_supports_range_requests(client, track):
     assert r.status_code == 206
     assert r.content == data[100:200]
     assert r.headers["content-range"] == f"bytes 100-199/{len(data)}"
+
+
+# -- cue page and preview ---------------------------------------------------------------
+
+def test_preview_is_a_small_ogg_with_the_same_length_as_the_track(client, track, settings):
+    import io
+    import soundfile as sf
+    from trackprep.analysis import ANALYSIS_SR, load_audio
+    r = client.get(f"/preview/{track['id']}")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/ogg"
+    assert r.headers["accept-ranges"] == "bytes"
+    samples, sr = sf.read(io.BytesIO(r.content))
+    assert sr == ANALYSIS_SR and len(samples) == len(load_audio(track["path"]))
+    assert len(list((settings.db_path.parent / "previews").glob("*.ogg"))) == 1
+
+
+def test_preview_as_wav_for_a_browser_that_cannot_decode_ogg(client, track, settings):
+    import io
+    import soundfile as sf
+    from trackprep.analysis import ANALYSIS_SR, load_audio
+    r = client.get(f"/preview/{track['id']}?format=wav")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+    samples, sr = sf.read(io.BytesIO(r.content))
+    assert sr == ANALYSIS_SR and len(samples) == len(load_audio(track["path"]))
+    assert client.get(f"/preview/{track['id']}?format=mp3").status_code == 422
+
+
+def test_both_pages_play_cues_through_the_exact_player(client, track):
+    for url in ("/", f"/tracks/{track['id']}/cues"):
+        page = client.get(url).text
+        assert "const Exact" in page and "decodeAudioData" in page
+    assert "audio.currentTime" not in client.get(f"/tracks/{track['id']}/cues").text
+
+
+def test_preview_is_made_once_and_then_reused(client, track, monkeypatch):
+    from trackprep import preview
+    first = client.get(f"/preview/{track['id']}").content
+
+    def boom(path, sr=0):
+        raise AssertionError("decoded the track again")
+    monkeypatch.setattr(preview, "load_audio", boom)
+    assert client.get(f"/preview/{track['id']}").content == first
+
+
+def test_only_the_newest_previews_are_kept(tmp_path, track, monkeypatch):
+    import os
+    from trackprep import preview
+    monkeypatch.setattr(preview, "KEEP", 2)
+    for n, name in enumerate(["a", "b", "c"]):
+        made = preview.preview_for(track["path"], name, tmp_path)
+        os.utime(made, (1000 + n, 1000 + n))
+        preview._trim(tmp_path)
+    assert sorted(p.stem for p in tmp_path.glob("*.ogg")) == ["b", "c"]
+    assert not list(tmp_path.glob(".*"))
+
+
+def test_preview_of_a_missing_file_or_track(client, track):
+    track["path"].unlink()
+    assert client.get(f"/preview/{track['id']}").status_code == 410
+    assert client.get("/preview/999").status_code == 404
+
+
+def test_cue_page_carries_the_cues_bars_and_sections(client, track, store):
+    import json
+    import re
+    from trackprep.models import Cue
+    store.save_cues(track["id"], [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 30.0, "Chorus?", "#CC0000")])
+    r = client.get(f"/tracks/{track['id']}/cues")
+    assert r.status_code == 200 and "Artist - Title" in r.text
+    data = json.loads(re.search(r"const D = (\{.*\});", r.text).group(1))
+    assert [(c["pad"], c["name"], c["unsure"]) for c in data["cues"]] == [
+        (1, "Start", False), (2, "Chorus?", True)]
+    analysis = store.get_track(track["id"])["analysis"]
+    assert data["bars"] == [round(d, 3) for d in analysis.downbeats]
+    assert len(data["beats"]) == len(analysis.beats)
+    from trackprep.cues import groups
+    assert [(s["start"], s["kind"]) for s in data["sections"]] == [
+        (round(start, 3), name) for start, name, _ in groups(analysis)]
+    assert data["preview"] == f"/preview/{track['id']}"
+
+
+def test_cue_page_for_no_such_track(client):
+    assert client.get("/tracks/999/cues").status_code == 404
+
+
+def test_the_deck_can_switch_stems_on_and_off(client, track):
+    page = client.get("/").text
+    for name in ("drums", "bass", "vocals", "other"):
+        assert f'data-stem="{name}"' in page
+    assert "loadStems" in page and "setStem" in page  # the exact player mixes them
+
+
+def test_the_list_can_be_searched_and_can_jump_to_the_current_song(client, track):
+    page = client.get("/").text
+    assert 'id="find"' in page and 'id="go-current"' in page
+    assert "trackprep.current" in page  # the current song is remembered across a reload
+
+
+def test_the_tools_sit_in_the_drop_down_with_the_tags(client, track):
+    row = client.get("/").text
+    row = row[row.index(f'id="track-{track["id"]}"'):]
+    row = row[:row.index("</li>")]
+    inside = row[row.index('<details class="tags">'):row.index("</details>")]
+    for tool in ("edit-name", "edit-key", "remove-track"):
+        assert tool in inside
+    assert 'class="confirm"' not in inside  # Looks right stays in reach
+
+
+def test_each_row_links_to_its_cue_page(client, track):
+    assert f'href="/tracks/{track["id"]}/cues"' in client.get("/").text
 
 
 def test_no_route_takes_a_file_path(client, track):

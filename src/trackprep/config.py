@@ -42,6 +42,7 @@ DEFAULT_MOOD_COLORS: dict[str, tuple[int, int, int]] = {
 @dataclass
 class Settings:
     root: Path = DEFAULT_ROOT
+    inbox_name: str = "Inbox"  # the intake folder's name under `root`
     db_path: Path = DEFAULT_DB_PATH
     lookup_enabled: bool = True
     acoustid_key: str | None = None
@@ -49,11 +50,13 @@ class Settings:
     structure_package: str = "all-in-one-infer"
     level_audio: bool = True  # bring every track to `target_lufs`, losslessly
     target_lufs: float = -14.0
+    playlist: str | None = None  # a YouTube Music playlist link or id to check the library against
+    lyrics_check: bool = True  # check Whisper's words against LRCLIB's published lyrics (R111)
     mood_prompts: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MOOD_PROMPTS))
 
     @property
     def inbox(self) -> Path:
-        return self.root / "Inbox"
+        return self.root / self.inbox_name
 
     @property
     def set_bucket(self) -> Path:
@@ -69,7 +72,7 @@ class Settings:
 
     @property
     def folders(self) -> tuple[Path, Path, Path, Path]:
-        """The four music folders: Inbox, Set Bucket, Originals and Needs attention."""
+        """The four music folders: the intake folder, Set Bucket, Originals and Needs attention."""
         return (self.inbox, self.set_bucket, self.originals, self.needs_attention)
 
     def ensure_folders(self) -> None:
@@ -89,7 +92,7 @@ def load_settings(path: Path | None = None) -> Settings:
         if key in data:
             setattr(settings, key, Path(data[key]).expanduser())
     for key in ("lookup_enabled", "acoustid_key", "setbucket_mode", "structure_package",
-                "level_audio"):
+                "level_audio", "inbox_name", "playlist", "lyrics_check"):
         if key in data:
             setattr(settings, key, data[key])
     if "target_lufs" in data:

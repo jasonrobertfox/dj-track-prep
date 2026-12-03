@@ -156,7 +156,27 @@ def test_non_ascii_names_round_trip(make_mp3):
     assert read_cues(p) == cues
 
 
-@pytest.mark.parametrize("bad", [Cue(0, 1.0, "x", "#CC0000"), Cue(9, 1.0, "x", "#CC0000"),
+def test_the_start_marker_is_not_written_as_a_hot_cue(make_mp3):
+    """Pad 0 is the start marker (R106): it never takes a pad. It goes into the file as a
+    plain tag in the same save (R107)."""
+    from trackprep.tags import read_start
+    p = make_mp3(seconds=60)
+    write_cues(p, [Cue(0, 0.5, "Start", "#CCCCCC"), Cue(1, 16.0, "Drop", "#CC0000")])
+    assert read_cues(p) == [Cue(1, 16.0, "Drop", "#CC0000")]
+    assert read_start(p) == 0.5
+
+
+def test_cues_written_without_a_start_leave_the_start_marker_as_it_was(make_mp3):
+    from trackprep.tags import read_start, write_start
+    p = make_mp3(seconds=60)
+    write_start(p, 3.25)
+    write_cues(p, [Cue(1, 16.0, "Drop", "#CC0000")])
+    assert read_start(p) == 3.25
+    write_cues(p, [Cue(0, 9.0, "Start", "#CCCCCC"), Cue(1, 20.0, "Drop", "#CC0000")])  # has cues: refused
+    assert read_start(p) == 3.25 and read_cues(p) == [Cue(1, 16.0, "Drop", "#CC0000")]
+
+
+@pytest.mark.parametrize("bad", [Cue(-1, 1.0, "x", "#CC0000"), Cue(9, 1.0, "x", "#CC0000"),
                                  Cue(1, 1.0, "x", "CC0000"), Cue(1, -1.0, "x", "#CC0000")])
 def test_invalid_cues_are_rejected_without_writing(make_mp3, bad):
     p = make_mp3(seconds=60)

@@ -3,17 +3,59 @@
   <div class="head">
     <img class="art" src="/art/{{ t.id }}?v={{ t.version }}" alt="" width="56" height="56" loading="lazy" onerror="this.style.visibility='hidden'">
     <button type="button" class="play" data-name="{{ t.name }}" aria-label="Play {{ t.name }}"{% if t.missing %} disabled{% endif %}>&#9654;</button>
-    <div class="name">{{ t.name }} <span class="badge">Confirmed</span></div>
+    <div class="name">{{ t.name }} <span class="badge">Confirmed</span>
+      <div class="facts">
+        {%- if t.camelot %}<b class="key">{{ t.camelot }}</b> {{ t.key }}{% if t.key2 %} <span class="key2" title="A second key listener hears {{ t.key2 }}">(or {{ t.key2 }}?)</span>{% endif %} &middot; mixes with {{ t.mixes_with | join(", ") }}{% else %}no key{% if t.key2 %} <span class="key2">({{ t.key2 }}?)</span>{% endif %}{% endif %}
+        {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}</div>
+    </div>
   </div>
-  <div class="chips">
-    {%- for w in vocabulary %}
-    <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
+  {%- if t.cues %}
+  <div class="cuerow{% if t.cues_behind %} behind{% endif %}"{% if t.cues_behind %} title="These cues are from an older version of the cue model. They are being updated in the background."{% endif %}>
+    {%- for c in t.cues %}
+    {%- if c.empty %}
+    <button type="button" class="cue empty" data-pad="{{ c.pad }}" title="Pad {{ c.pad }} is empty" aria-label="Pad {{ c.pad }} is empty: add a cue on it"{% if t.missing %} disabled{% endif %}>+</button>
+    {%- else %}
+    <button type="button" class="cue{% if c.edited %} mine{% endif %}{% if c.by %} fromdj{% endif %}" data-seconds="{{ c.seconds }}" data-pad="{{ c.pad }}" data-name="{{ c.name }}" data-color="{{ c.color }}" data-short="{{ c.short }}" style="background: {{ c.color }}; color: {{ c.ink }}" title="{{ c.name }} at {{ c.clock }}, {{ c.where }}{% if c.by == "serato" %}, set by you in Serato{% elif c.edited %}, placed by you{% endif %}" aria-label="Play from {{ c.name }} at {{ c.clock }}"{% if t.missing %} disabled{% endif %}><b>{{ c.short }}</b><small>{{ c.clock }}</small></button>
+    {%- endif %}
     {%- endfor %}
   </div>
+  {%- endif %}
+  {%- if t.wave %}
+  <canvas class="wave" data-bars="{{ t.wave.bars }}" data-first="{{ t.wave.first }}" data-step="{{ t.wave.step }}" data-duration="{{ t.duration }}" aria-label="The track from start to end. Tap to play from there."></canvas>
+  {%- endif %}
+  <form class="name-form" hidden>
+    <label>Artist <input name="artist" value="{{ t.artist }}" maxlength="200" autocomplete="off"></label>
+    <label>Title <input name="title" value="{{ t.title }}" maxlength="200" autocomplete="off"></label>
+    <label>Version <input name="version" value="{{ t.version }}" maxlength="200" autocomplete="off" placeholder="Extended Mix, a remix name, or empty"></label>
+    <div class="form-actions"><button type="submit">Save name</button><button type="button" class="cancel-name">Cancel</button></div>
+  </form>
+  {%- if t.flags %}
+  <ul class="flags">
+    {%- for flag in t.flags %}
+    <li>{{ flag }}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
   <div class="actions">
-    <button type="button" class="nudge" data-delta="-1" aria-label="Less energy">&minus;</button>
-    <span class="energy">E{{ t.energy }}</span>
-    <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
+    <details class="tags">
+      <summary><b>Tags and tools</b> {% for w in vocabulary if w in t.words %}{{ w }}{{ ", " if not loop.last }}{% else %}no mood words{% endfor %} &middot; E{{ t.energy }}</summary>
+      <div class="chips">
+        {%- for w in vocabulary %}
+        <button type="button" class="chip{% if w in t.words %} on{% endif %}" data-word="{{ w }}" aria-pressed="{{ 'true' if w in t.words else 'false' }}">{{ w }}</button>
+        {%- endfor %}
+      </div>
+      <div class="nudges">
+        <button type="button" class="nudge" data-delta="-1" aria-label="Less energy">&minus;</button>
+        <span class="energy">E{{ t.energy }}</span>
+        <button type="button" class="nudge" data-delta="1" aria-label="More energy">+</button>
+      </div>
+      <div class="tools">
+        <button type="button" class="small edit-name">Edit name</button>
+        <button type="button" class="small edit-key" data-key="{{ t.camelot or '' }}">{{ "Change key" if t.camelot else "Set key" }}</button>
+        <button type="button" class="small remove-track" data-name="{{ t.name }}">Remove</button>
+        <a class="small" href="/tracks/{{ t.id }}/cues">Phrase map</a>
+      </div>
+    </details>
     <button type="button" class="confirm">Looks right</button>
   </div>
   <p class="msg" id="msg-{{ t.id }}" role="status">{% if t.missing %}{{ FILE_GONE }}{% elif t.stale %}{{ FILE_STALE }}{% endif %}</p>
@@ -54,11 +96,99 @@
   .play { flex: none; width: 44px; padding: 0; }
   .play.on { background: var(--accent); border-color: var(--accent); }
   .name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+  .cuerow { display: flex; gap: 4px; margin: 8px 0 0; }
+  .cuerow.behind::after { content: "older cues"; align-self: center; margin-left: 6px;
+                          color: var(--muted); font-size: .75em; white-space: nowrap; }
+  button.cue { flex: 1 1 0; max-width: 56px; min-width: 0; min-height: 42px; padding: 2px 2px;
+               font-size: .85em; font-weight: 700; border-radius: 6px; border-color: transparent;
+               white-space: nowrap; overflow: hidden; display: flex; flex-direction: column;
+               align-items: center; justify-content: center; line-height: 1.1;
+               touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  button.cue small { font-size: .72em; font-weight: 500; opacity: .85; font-variant-numeric: tabular-nums; }
+  /* A small gap after pad 4: the SB2 has pads 1 to 4 under the fingers. */
+  .cuerow .cue[data-pad="5"] { margin-left: 6px; }
+  button.cue.empty { background: transparent; border: 1px dashed var(--line); color: var(--muted); font-weight: 400; }
+  .track:not(.decked) button.cue.empty { display: none; }
+  button.cue.dragging { pointer-events: none; opacity: .85; z-index: 3; position: relative; box-shadow: 0 2px 10px #000c; }
+  button.cue.drop { outline: 2px dashed #fff; outline-offset: 1px; }
+  button.cue.on { outline: 2px solid var(--on); outline-offset: 1px; }
+  button.cue.mine { box-shadow: inset 0 -3px 0 #fff; }
+  button.cue.fromdj { box-shadow: inset 0 -3px 0 #ffb347; }  /* set by him in Serato (R113) */
+  canvas.wave { display: block; width: 100%; height: 40px; margin-top: 6px; border-radius: 4px;
+                background: #161616; cursor: pointer; }
+  button.cue.sel { outline: 2px solid #fff; outline-offset: 1px; }
+  .deck { margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+  .deck .what { font-size: .9em; flex-basis: 100%; }
+  .deck .at { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 5.5em; }
+  .deck .tip { color: var(--muted); font-size: .85em; margin: 8px 0 0; }
+  .deck .shut { margin-left: auto; }
+  .deck .stem { border-color: var(--accent); background: var(--accent); color: #000; font-weight: 600; }
+  .deck .stem.off { background: #2a2a2a; color: var(--muted); border-color: var(--line); text-decoration: line-through; }
+  .deck .stemnote { color: var(--muted); font-size: .85em; }
+  .deck .loopnote { color: var(--muted); font-size: .85em; flex-basis: 100%; }
+  .deck .looprow .unit { color: var(--muted); font-size: .9em; }
+  .deck .loopin.set { border-color: #f0c850; color: #f0c850; }
+  .deck .lyric span.on { color: #fff; background: rgba(224,112,216,.45); border-radius: 3px; }
+  .deck .loopsave { background: var(--on); border-color: var(--on); color: #000; }
+  .deck .loopplay.on { border-color: var(--accent); color: var(--accent); }
+  .deck .looplist .theirs { color: var(--muted); font-size: .85em; }
+  canvas.zoom { display: block; width: 100%; height: 96px; border-radius: 4px; background: #161616;
+                touch-action: pan-y; cursor: grab; }
+  .deck .moves { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+  .deck .moves[hidden] { display: none; }  /* display: flex above would show a hidden row */
+  .deck .moves button { min-height: 40px; min-width: 0; padding: 0 12px; font-size: .9em; }
+  .deck .save { margin-left: auto; background: var(--on); border-color: var(--on); color: #000; }
+  .deck select { font: inherit; min-height: 40px; border-radius: 8px; border: 1px solid var(--line);
+                 background: #1a1a1a; color: var(--text); padding: 0 8px; }
+  .deck .delcue { color: var(--warn); }
+  .deck .lyric { min-height: 1.4em; margin-top: 6px; font-size: .95em; color: #f3c6f0; text-align: center; }
+  .deck .lyric:empty::before { content: "\00a0"; }
+  .deck details.lyrics { margin-top: 8px; }
+  .deck details.lyrics summary { cursor: pointer; color: var(--muted); font-size: .9em; min-height: 32px; }
+  .deck .lyriclist { max-height: 220px; overflow-y: auto; display: grid; gap: 2px; margin-top: 4px; }
+  .deck button.lyricline { min-height: 32px; border-radius: 6px; text-align: left; font-size: .85em;
+                           padding: 2px 8px; display: flex; gap: 8px; }
+  .deck button.lyricline small { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .deck button.lyricline.now { border-color: #f3c6f0; }
+  .deck .voicekey { color: var(--muted); font-size: .8em; margin-top: 4px; }
+  .deck .voicekey i { display: inline-block; width: 10px; height: 6px; margin: 0 3px 0 8px; vertical-align: middle; }
+  .deck .addcue { background: var(--on); border-color: var(--on); color: #000; }
+  .deck label { color: var(--muted); font-size: .9em; display: flex; align-items: center; gap: 6px; }
+  button.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted); }
+  a.small { min-height: 34px; font-size: .85em; padding: 0 12px; color: var(--muted);
+            border: 1px solid var(--line); border-radius: 22px; background: #2a2a2a;
+            display: inline-flex; align-items: center; text-decoration: none; }
+  .name-form { margin: 10px 0 0; display: grid; gap: 8px; }
+  .name-form[hidden] { display: none; }
+  .name-form label { display: grid; gap: 2px; font-size: .8em; color: var(--muted); }
+  .form-actions { display: flex; gap: 6px; }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+  .filters a { color: var(--text); text-decoration: none; border: 1px solid var(--line); border-radius: 22px;
+               padding: 9px 14px; background: #2a2a2a; }
+  .filters a.on { background: var(--accent); border-color: var(--accent); }
+  #working { background: var(--card); border-left: 5px solid var(--accent); border-radius: 8px;
+             padding: 8px 10px; margin: 0 0 12px; font-size: .9em; }
+  #working[hidden] { display: none; }
+  #working a { color: var(--accent); }
+  .facts { color: var(--muted); font-size: .8em; font-weight: 400; }
+  .facts .key { color: var(--text); }
+  .facts .key2 { color: var(--warn); }
+  .flags { list-style: none; margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--warn);
+           color: var(--warn); font-size: .9em; }
   .badge { display: none; color: var(--on); font-size: .8em; font-weight: 400; }
   .confirmed .badge { display: inline; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
   .chip.on { background: var(--on); border-color: var(--on); color: #000; }
-  .actions { display: flex; align-items: center; gap: 6px; }
+  .actions { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; }
+  details.tags { flex: 1; min-width: 0; }
+  details.tags > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center;
+                           gap: 8px; color: var(--muted); }
+  details.tags > summary b { color: var(--text); }
+  details.tags .chips { margin-top: 0; }
+  .nudges { display: flex; align-items: center; gap: 6px; }
+  /* On a wide screen the tags are always open, so the line that opens them is not needed. */
+  @media (min-width: 700px) { details.tags > summary { display: none; } }
   .energy { min-width: 3em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
   .confirm { margin-left: auto; }
   .msg { margin: 6px 0 0; color: var(--warn); }
@@ -66,18 +196,19 @@
   .pages { display: flex; justify-content: space-between; gap: 12px; margin: 12px 0 24px; }
   .pages a { color: var(--accent); display: inline-block; padding: 12px 0; }
   .empty { color: var(--muted); }
-  #vocabulary { border-top: 1px solid var(--line); padding-top: 12px; }
-  #word-list { list-style: none; margin: 0 0 10px; padding: 0; }
-  #word-list li { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
-  #word-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  #add-word { display: flex; gap: 6px; }
-  #add-word input { flex: 1; }
+  /* The search box stays at the top of the screen however far down the list he is. */
+  #topbar { position: sticky; top: 0; z-index: 6; background: var(--bg); padding: 8px 0; margin: 0 0 4px; }
+  #find { width: 100%; }
+  .track.current { box-shadow: 0 0 0 2px var(--accent); }
+  #go-current { position: fixed; right: 12px; bottom: 76px; z-index: 5; background: var(--accent);
+                border-color: var(--accent); color: #000; font-weight: 600; box-shadow: 0 2px 8px #000a; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 10px;
             padding: 8px 12px; background: #000; border-top: 1px solid var(--line); }
   #player[hidden] { display: none; }
   #now { flex: 0 1 35%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #audio { flex: 1; min-width: 0; height: 44px; }
   @media (max-width: 520px) {
+    #go-current { bottom: 112px; }
     #player { flex-direction: column; align-items: stretch; gap: 4px; }
     #now { flex: none; }
     #audio { flex: none; width: 100%; }
@@ -86,7 +217,15 @@
 </head>
 <body>
 <h1>trackprep</h1>
-<p class="hint">Tap a word to switch it on or off, nudge the energy, or tap Looks right. Every change goes into the file straight away.</p>
+<p class="hint">Tap a word to switch it on or off, nudge the energy, or tap Looks right. Every change goes into the file straight away. Drag a cue code onto another pad to rearrange. <a href="/status" style="color: var(--accent)">Song status</a> &middot; <a href="/settings" style="color: var(--accent)">Settings</a></p>
+
+<p id="working" hidden></p>
+<div id="topbar"><input id="find" type="search" placeholder="Find a song" autocomplete="off" aria-label="Find a song by name"></div>
+<nav class="filters">
+  <a href="/"{% if show == "all" %} class="on"{% endif %}>All {{ counts.all }}</a>
+  <a href="/?show=flagged"{% if show == "flagged" %} class="on"{% endif %}>Flagged {{ counts.flagged }}</a>
+  <a href="/?show=unchecked"{% if show == "unchecked" %} class="on"{% endif %}>Not checked {{ counts.unchecked }}</a>
+</nav>
 
 <ul id="tracks">
 {%- for t in rows %}
@@ -94,37 +233,903 @@
 {%- endfor %}
 </ul>
 {%- if not rows %}
-<p class="empty">{% if page == 1 %}No tracks yet. Drop mp3s into the Inbox folder.{% else %}No tracks on this page.{% endif %}</p>
+<p class="empty">{% if show == "all" %}No tracks yet. Drop mp3s into the Inbox folder.{% else %}No tracks to show here.{% endif %}</p>
 {%- endif %}
 
-<nav class="pages">
-  <span>{% if page > 1 %}<a href="/?page={{ page - 1 }}">Newer tracks</a>{% endif %}</span>
-  <span>{% if has_next %}<a href="/?page={{ page + 1 }}">Older tracks</a>{% endif %}</span>
-</nav>
+<p class="pages"><a href="/settings">Settings: cue colors and mood words</a></p>
 
-<section id="vocabulary">
-  <h2>Mood words</h2>
-  <ul id="word-list">
-    {%- for w in vocabulary %}
-    <li><span>{{ w }}</span><button type="button" class="rename" data-word="{{ w }}">Rename</button><button type="button" class="remove" data-word="{{ w }}">Remove</button></li>
-    {%- endfor %}
-  </ul>
-  <form id="add-word">
-    <input name="word" maxlength="30" placeholder="New word" autocomplete="off" aria-label="New mood word">
-    <button type="submit">Add</button>
-  </form>
-  <p class="msg" id="vocab-msg" role="status"></p>
-</section>
-
+<button type="button" id="go-current" hidden>Current song</button>
 <div id="player" hidden>
   <span id="now"></span>
   <audio id="audio" controls preload="none"></audio>
+  <button type="button" id="stop-cue" hidden>Stop</button>
 </div>
 
 <script>
+{% include "_exact.js" %}
 const audio = document.getElementById("audio");
 const NO_SERVER = "Could not reach trackprep -- is it still running?";
 let playing = null;  // id of the track in the player
+const stopCue = document.getElementById("stop-cue");
+function loadTrack(id, name) {  // the whole song, in the ordinary player
+  Exact.pause(); Exact.clearLoop();  // the ordinary player plays straight through
+  playing = id;
+  audio.src = "/audio/" + id;
+  audio.hidden = false; stopCue.hidden = true;
+  document.getElementById("now").textContent = name;
+  document.getElementById("player").hidden = false;
+}
+// A cue code plays from its cue through the exact player, so it starts on the same sample
+// every time. The ordinary player is paused and put away while it does.
+function playCue(id, button) {
+  const name = button.closest(".track").querySelector(".play").dataset.name;
+  const what = button.title.split(",")[0];  // "Drop 2 at 1:55"
+  audio.pause();
+  audio.hidden = true; stopCue.hidden = false;
+  for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
+  button.classList.add("on");
+  document.getElementById("player").hidden = false;
+  const now = document.getElementById("now");
+  now.textContent = Exact.loaded === id ? name + " \u00b7 " + what : "Loading " + name + "\u2026";
+  Exact.playFrom(id, Number(button.dataset.seconds))
+    .then(() => { if (Exact.loaded === id) now.textContent = name + " \u00b7 " + what; })
+    .catch(() => { now.textContent = "Could not load the preview of " + name + "."; });
+}
+stopCue.addEventListener("click", () => Exact.pause());
+let nextBeat = 0;  // for the beat click: the next beat not yet sounded
+const clicked = new Map();  // while a loop goes round: beat -> when its click was last placed
+Exact.onchange = () => {
+  nextBeat = 0; clicked.clear();
+  if (!Exact.playing) for (const c of document.querySelectorAll("button.cue.on")) c.classList.remove("on");
+};
+function playAt(id, row, seconds, what) {  // from any spot in a track, through the exact player
+  const name = row.querySelector(".play").dataset.name;
+  audio.pause();
+  audio.hidden = true; stopCue.hidden = false;
+  document.getElementById("player").hidden = false;
+  const now = document.getElementById("now");
+  now.textContent = Exact.loaded === id ? name + " \u00b7 " + what : "Loading " + name + "\u2026";
+  return Exact.playFrom(id, seconds)
+    .then(() => { if (Exact.loaded === id) now.textContent = name + " \u00b7 " + what; })
+    .catch(() => { now.textContent = "Could not load the preview of " + name + "."; });
+}
+const stamp = t => Math.floor(t / 60) + ":" + (t % 60).toFixed(2).padStart(5, "0");
+
+// ---- The small waveform under each track: one bar per bar of music, as tall as it is loud,
+// colored by its lows (red), mids (green) and highs (blue), with a line at each cue.
+function drawWave(canvas) {
+  const hex = canvas.dataset.bars, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!hex || !w) return;
+  const ratio = window.devicePixelRatio || 1, row = canvas.closest(".track"), id = row.dataset.id;
+  canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  const length = +canvas.dataset.duration, first = +canvas.dataset.first, step = +canvas.dataset.step;
+  const wide = Math.max(1, step / length * w - 0.5);
+  for (let k = 0; k < hex.length / 4; k++) {
+    const v = i => parseInt(hex[4 * k + i], 16) / 15, tall = Math.max(1, v(0) * h);
+    g.fillStyle = "rgb(" + Math.round(40 + 215 * v(1)) + "," + Math.round(40 + 180 * v(2)) + "," + Math.round(40 + 215 * v(3)) + ")";
+    g.fillRect((first + k * step) / length * w, (h - tall) / 2, wide, tall);
+  }
+  const mine = deck && deck.id === id ? deck : null;
+  for (const c of row.querySelectorAll("button.cue:not(.empty)")) {
+    const at = mine && mine.pending !== null && mine.sel === +c.dataset.pad ? mine.pending : +c.dataset.seconds;
+    g.fillStyle = "#000"; g.fillRect(at / length * w - 2, 0, 4, h);
+    g.fillStyle = c.dataset.color; g.fillRect(at / length * w - 1, 0, 2, h);
+  }
+  const at = mine ? deckPos() : (Exact.loaded === id ? Exact.time() : null);
+  if (at !== null) { g.fillStyle = "#fff"; g.fillRect(at / length * w, 0, 1, h); }
+  canvas.dataset.drawn = "1";
+}
+const seen = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting && !e.target.dataset.drawn) drawWave(e.target);
+}, {rootMargin: "300px"});
+function watchWaves(root) { for (const c of root.querySelectorAll("canvas.wave")) seen.observe(c); }
+watchWaves(document);
+addEventListener("resize", () => { for (const c of document.querySelectorAll("canvas.wave[data-drawn]")) drawWave(c); });
+
+// ---- The deck. Whatever track is playing gets one under it: the whole track above (the
+// small waveform), and here the real waveform close up, scrolling under a fixed line as it
+// plays, with a line on every beat and a marker at every cue. Drag it to move through the
+// track. To move a cue: tap its code, get the line where the cue belongs (play to it, drag
+// to it, or step by beat or bar), and press Set here. With Snap on, the cue lands on the
+// nearest beat. Save writes it into the file.
+let deck = null;  // {id, row, box, grid, src, sel, name, color, from, pending, zoom, scrub, per, loop}
+let carried = null;  // {id, loop}: the loop of a deck whose row is being drawn again
+const grids = new Map();
+const outlines = new Map();  // track id -> its waveform outline: (lowest, highest) byte pairs
+const PEAKS_PER_SECOND = 105;
+async function outlineOf(id) {
+  if (!outlines.has(id)) {
+    const r = await fetch("/peaks/" + id);
+    if (!r.ok) throw new Error("peaks " + r.status);
+    outlines.set(id, new Int8Array(await r.arrayBuffer()));
+    if (outlines.size > 12) outlines.delete(outlines.keys().next().value);
+  }
+  return outlines.get(id);
+}
+const ZOOMS = [2, 4, 8, 16, 32];  // bars across the close-up
+const DECK_HTML =
+  '<canvas class="zoom"></canvas>' +
+  '<div class="lyric" aria-live="off"></div>' +
+  '<div class="moves"><button type="button" class="pp" aria-label="Play or pause">&#9654;</button><span class="at">0:00.00</span>' +
+  '<button type="button" data-zoom="1" aria-label="Zoom out">&minus;</button><button type="button" data-zoom="-1" aria-label="Zoom in">+</button>' +
+  '<label><input type="checkbox" class="snap" checked> Snap to beat</label>' +
+  '<label title="A blip on every beat the tool found, higher on bar lines, to hear whether its beats sit on the music"><input type="checkbox" class="click"> Beat click</label>' +
+  '<button type="button" class="shut">Close</button></div>' +
+  '<div class="moves stemrow"><b>Stems</b>' +
+  // Named as rekordbox names its four stems, in its order, so they read the same on the
+  // XDJ-RX3 when it runs rekordbox. INST is everything that is not vocal, bass or drums.
+  '<button type="button" class="stem" data-stem="vocals">VOCAL</button><button type="button" class="stem" data-stem="other">INST</button>' +
+  '<button type="button" class="stem" data-stem="bass">BASS</button><button type="button" class="stem" data-stem="drums">DRUMS</button>' +
+  '<span class="stemnote"></span></div>' +
+  '<div class="moves looprow"><b>Loop</b><span class="unit loopfrom"></span>' +
+  '<button type="button" data-loop="0.5" aria-label="Half a bar">&frac12;</button><button type="button" data-loop="1">1</button><button type="button" data-loop="2">2</button><button type="button" data-loop="4">4</button>' +
+  '<button type="button" data-loop="8">8</button><button type="button" data-loop="16">16</button><span class="unit">bars</span>' +
+  '<button type="button" class="loopin" title="Loop in: where the loop starts">In</button><button type="button" class="loopout" title="Loop out: where it ends, and it starts going round">Out</button>' +
+  '<button type="button" class="loopshift" data-shift="-1" hidden aria-label="Move the loop one beat back">&#9664; beat</button>' +
+  '<button type="button" class="loopshift" data-shift="1" hidden aria-label="Move the loop one beat forward">beat &#9654;</button>' +
+  '<button type="button" class="loopsave" hidden>Save loop</button><button type="button" class="loopoff" hidden>Stop loop</button>' +
+  '<span class="loopnote"></span></div>' +
+  '<div class="moves looplist" hidden></div>' +
+  '<div class="moves cuebar" hidden><span class="what"></span>' +
+  '<button type="button" data-step="-bar">&#9664;&#9664; bar</button><button type="button" data-step="-beat">&#9664; beat</button>' +
+  '<button type="button" data-step="beat">beat &#9654;</button><button type="button" data-step="bar">bar &#9654;&#9654;</button>' +
+  '<button type="button" class="here">Set here</button><button type="button" class="cancel">Undo</button><button type="button" class="save" disabled>Save</button></div>' +
+  '<div class="moves editrow" hidden><label>Name <select class="rename"></select></label><button type="button" class="delcue">Delete cue</button></div>' +
+  '<div class="moves addrow" hidden><span class="what addwhat"></span><select class="newname"></select>' +
+  '<button type="button" class="addcue">Add cue here</button><button type="button" class="canceladd">Cancel</button></div>' +
+  '<details class="lyrics" hidden><summary>Lyrics</summary><div class="lyriclist"></div></details>' +
+  '<p class="voicekey" hidden>Strip at the top: <i style="background:#e070d8"></i>voice <i style="background:#3dbe7a"></i>no voice, clean for a loop</p>' +
+  '<p class="tip">Tap a cue code above to move, rename or delete it; tap an empty pad (+) to add one; drag a code onto another pad to swap them.</p>';
+const CUE_NAMES = {{ (cue_names or []) | tojson }};
+function deckPos() {
+  if (deck.scrub !== null) return deck.scrub;
+  if (deck.src === "audio") return audio.currentTime || 0;
+  return Exact.loaded === deck.id ? Exact.time() : (deck.sel !== null ? deck.from : 0);
+}
+function deckPlaying() { return deck.src === "audio" ? !audio.paused && playing === deck.id : Exact.playing && Exact.loaded === deck.id; }
+function nearestIn(list, t) { let best = t, gap = Infinity; for (const v of list) { const d = Math.abs(v - t); if (d < gap) { gap = d; best = v; } } return best; }
+function closeDeck() {
+  if (!deck) return;
+  if (Exact.loaded === deck.id) Exact.clearLoop();  // the loop goes with the deck; the track plays on
+  const row = deck.row;
+  row.classList.remove("decked");
+  deck.box.remove(); deck = null;
+  for (const c of row.querySelectorAll("button.cue.sel")) c.classList.remove("sel");
+  const canvas = row.querySelector("canvas.wave");
+  if (canvas && canvas.dataset.drawn) drawWave(canvas);
+}
+async function openDeck(id, src, button) {
+  const row = document.getElementById("track-" + id);
+  if (!row) return;
+  if (!deck || deck.id !== id || !deck.box.isConnected) {
+    closeDeck();
+    const box = document.createElement("div");
+    box.className = "deck"; box.innerHTML = DECK_HTML;
+    (row.querySelector("canvas.wave") || row.querySelector(".cuerow") || row.querySelector(".head")).after(box);
+    // A loop going round when the row was drawn again carries on in the new deck.
+    const loop = carried && carried.id === String(id) ? carried.loop : null;
+    carried = null;
+    row.classList.add("decked");
+    deck = {id, row, box, grid: null, src, sel: null, name: "", color: "#fff", from: 0, pending: null, zoom: 8, scrub: null, per: 0.02, loop, listed: ""};
+    wireDeck(deck);
+  }
+  const mine = deck;
+  mine.src = src;
+  setCurrent(id);
+  if (button) {
+    for (const c of row.querySelectorAll("button.cue.sel")) c.classList.remove("sel");
+    button.classList.add("sel");
+    if (button.classList.contains("empty")) Object.assign(mine, {sel: null, adding: +button.dataset.pad, pending: null});
+    else Object.assign(mine, {sel: +button.dataset.pad, adding: null, name: button.dataset.name, color: button.dataset.color, from: +button.dataset.seconds, pending: null});
+  }
+  const cached = grids.get(id);
+  // Its stems, or its lyrics, may have arrived since it was last fetched.
+  if (!cached || (cached.stems || []).length < 4 || ((cached.stems || []).includes("vocals") && !cached.lyrics)) {
+    try { grids.set(id, await (await fetch("/tracks/" + id + "/grid")).json()); } catch (e) {}
+  }
+  if (deck !== mine) return;
+  mine.grid = grids.get(id) || null;
+  outlineOf(id).then(o => { if (deck === mine) mine.outline = o; }).catch(() => {});
+  if (src === "audio" && Exact.loaded !== id) Exact.load(id).catch(() => {});  // for its waveform only
+  showDeck();
+}
+function showDeck() {
+  const d = deck, box = d.box;
+  box.querySelector(".pp").innerHTML = deckPlaying() ? "&#10074;&#10074;" : "&#9654;";
+  box.querySelector(".at").textContent = stamp(deckPos());
+  const bar = box.querySelector(".cuebar");
+  bar.hidden = d.sel === null;
+  box.querySelector(".tip").hidden = d.sel !== null || !!d.adding;
+  const edit = box.querySelector(".editrow"), add = box.querySelector(".addrow");
+  edit.hidden = d.sel === null || d.sel === 0;  // the start marker is not renamed or deleted
+  add.hidden = !d.adding;
+  if (!edit.hidden) {
+    const sel = edit.querySelector(".rename"), base = d.name.replace(/\?$/, "").replace(/ \d+$/, "");
+    if (sel.dataset.for !== d.sel + "|" + d.name) {
+      sel.dataset.for = d.sel + "|" + d.name;
+      sel.replaceChildren(...CUE_NAMES.map(n => new Option(n, n, false, n === base)));
+    }
+  }
+  if (d.adding) {
+    add.querySelector(".addwhat").textContent = "New cue on pad " + d.adding + " at " + stamp(deckPos()) + ":";
+    const sel = add.querySelector(".newname");
+    if (!sel.options.length) sel.replaceChildren(...CUE_NAMES.map(n => new Option(n, n, false, n === "Cue")));
+  }
+  if (d.sel !== null) {
+    const moved = d.pending !== null && Math.abs(d.pending - d.from) > 0.004, what = bar.querySelector(".what");
+    what.textContent = d.name + " · " + stamp(moved ? d.pending : d.from) +
+      (moved ? " (was " + stamp(d.from) + ", " + (d.pending > d.from ? "+" : "") + (d.pending - d.from).toFixed(2) + " s)" : "");
+    bar.querySelector(".save").disabled = !moved;
+    bar.querySelector(".cancel").disabled = !moved;
+    bar.querySelector(".here").textContent = "Set " + d.name + " here";
+  }
+  const have = d.grid ? d.grid.stems || [] : [], mine = Exact.loaded === d.id;
+  for (const b of box.querySelectorAll("button.stem")) {
+    b.disabled = !have.includes(b.dataset.stem);
+    b.classList.toggle("off", !b.disabled && mine && !Exact.stemOn(b.dataset.stem));
+  }
+  // The loop going round stops being one as soon as the track is played from anywhere else.
+  // The deck and the player always agree about it: a loop no deck holds is let go too.
+  const live = Exact.loaded === d.id && Exact.loop;
+  if (d.loop && !live) d.loop = null;
+  else if (live && !d.loop) Exact.clearLoop();
+  box.querySelector(".loopfrom").textContent = d.sel !== null ? "from " + d.name + ":" : "from the line:";
+  box.querySelector(".loopsave").hidden = !d.loop || d.loop.slot !== null;
+  box.querySelector(".loopoff").hidden = !d.loop;
+  for (const b of box.querySelectorAll(".loopshift")) b.hidden = !d.loop;
+  box.querySelector(".loopin").classList.toggle("set", d.loopIn !== null && d.loopIn !== undefined);
+  const saved = d.grid ? d.grid.loops || [] : [], going = d.loop ? d.loop.slot : null;
+  const listed = JSON.stringify(saved) + going;
+  if (listed !== d.listed) {  // drawn again only when it changes: these are buttons
+    d.listed = listed;
+    const list = box.querySelector(".looplist");
+    list.hidden = !saved.length;
+    list.innerHTML = saved.length ? "<b>Saved</b>" : "";
+    for (const l of saved) {
+      const play = document.createElement("button");
+      play.type = "button"; play.className = "loopplay" + (going === l.slot ? " on" : "");
+      play.dataset.slot = l.slot;
+      play.textContent = "L" + l.slot + " \u00b7 " + l.name + " \u00b7 " + stamp(l.start).slice(0, -3);
+      list.append(play);
+      if (l.mine) {
+        const del = document.createElement("button");
+        del.type = "button"; del.className = "loopdel"; del.dataset.slot = l.slot; del.dataset.start = l.start;
+        del.textContent = "\u2715"; del.setAttribute("aria-label", "Delete loop " + l.slot);
+        list.append(del);
+      } else {
+        const theirs = document.createElement("span");
+        theirs.className = "theirs"; theirs.textContent = "set in your DJ software";
+        list.append(theirs);
+      }
+    }
+  }
+  const lyr = d.grid && d.grid.lyrics, lines = lyr ? lyr.lines : [];
+  box.querySelector(".voicekey").hidden = !(d.grid && (d.grid.voice || []).length);
+  const list = box.querySelector("details.lyrics");
+  list.hidden = !lines.length;
+  if (lines.length && list.dataset.for !== String(d.id)) {
+    list.dataset.for = String(d.id);
+    // How far to trust them: how many lines matched the song's published lyrics (R111).
+    const checked = lyr.checked, agreed = checked && checked.agreed;
+    list.querySelector("summary").textContent = "Lyrics" + (!checked ? "" :
+      agreed === null || agreed === undefined ? " (not found on " + checked.source + ", as heard)" :
+      agreed < 0.2 ? " (" + checked.source + " lyrics did not match, as heard)" :
+      " (" + Math.round(agreed * 100) + "% of lines matched " + checked.source + ")");
+    list.querySelector(".lyriclist").replaceChildren(...lines.map(([at, , text]) => {
+      const b = document.createElement("button"), t = document.createElement("small");
+      b.type = "button"; b.className = "lyricline"; b.dataset.at = at;
+      t.textContent = stamp(at).slice(0, -3);
+      b.append(t, document.createTextNode(text));
+      return b;
+    }));
+  }
+  const pos = deckPos();
+  let sung = -1;
+  for (let i = 0; i < lines.length && lines[i][0] <= pos + 0.05; i++) if (pos < lines[i][1] + 1.0) sung = i;
+  const lyricEl = box.querySelector(".lyric"), line = sung >= 0 ? lines[sung] : null;
+  if (lyricEl.dataset.line !== String(line ? line[0] : "")) {
+    lyricEl.dataset.line = line ? line[0] : "";
+    // Each word in its own span, so the one being sung can be lit; words are text, never HTML.
+    const words = line && line[3] && line[3].length ? line[3] : null;
+    lyricEl.replaceChildren(...(words ? words.flatMap(([ws, we, w], k) => {
+      const s = document.createElement("span");
+      s.textContent = w; s.dataset.at = ws; s.dataset.end = we;
+      return k ? [document.createTextNode(" "), s] : [s];
+    }) : line ? [document.createTextNode(line[2])] : []));
+  }
+  for (const s of lyricEl.querySelectorAll("span")) {
+    const on = pos >= +s.dataset.at - 0.05 && pos < Math.max(+s.dataset.end, +s.dataset.at + 0.25);
+    if (s.classList.contains("on") !== on) s.classList.toggle("on", on);
+  }
+  if (d.sung !== sung) {
+    d.sung = sung;
+    for (const b of list.querySelectorAll("button.lyricline")) b.classList.toggle("now", +b.dataset.at === (sung >= 0 ? lines[sung][0] : -1));
+  }
+  const note = box.querySelector(".stemnote");
+  if (d.grid && !have.length) note.textContent = "Not separated for this track yet.";
+  else if (note.textContent === "Not separated for this track yet.") note.textContent = "";
+  drawZoom();
+  const overview = d.row.querySelector("canvas.wave");
+  if (overview) drawWave(overview);
+}
+// From the full-quality player to the exact one, at the same spot, playing if it was. The
+// stems and the beat click both run on the exact player.
+async function handOver(d) {
+  if (d.src !== "audio") return;
+  const t = deckPos(), was = deckPlaying();
+  audio.pause();
+  d.src = "exact";
+  if (was) await playAt(d.id, d.row, t, "from " + stamp(t).slice(0, -3));
+  else {
+    audio.hidden = true; stopCue.hidden = false;
+    await Exact.load(d.id);
+    if (deck === d) Exact.seek(t);
+  }
+}
+// Switch one stem off or back on. The first tap on a track fetches its four stems.
+async function toggleStem(d, name) {
+  const note = d.box.querySelector(".stemnote");
+  Exact.unlock();
+  try {
+    await handOver(d);
+    if (Exact.loaded !== d.id) await Exact.load(d.id);
+    if (!Exact.stemsLoaded) {
+      note.textContent = "Loading the stems\u2026";
+      await Exact.loadStems(d.id, d.grid.stems);
+      note.textContent = "";
+    }
+  } catch (e) { note.textContent = "Could not load the stems."; return; }
+  if (deck !== d || Exact.loaded !== d.id) return;
+  Exact.setStem(name, !Exact.stemOn(name));
+  showDeck();
+}
+function drawZoom() {
+  const d = deck, canvas = d.box.querySelector("canvas.zoom"), g = d.grid;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  const c = canvas.getContext("2d");
+  c.scale(ratio, ratio);
+  const src = Exact.loaded === d.id ? Exact.samples : null;
+  if (!g) return;
+  const span = d.zoom * (g.bpm > 0 ? 240 / g.bpm : 2), t0 = deckPos() - span / 2, per = span / w;
+  d.per = per;
+  const x = t => (t - t0) / per;
+  const bars = d.barSet || (d.barSet = new Set(g.bars.map(b => b.toFixed(3))));
+  if (d.zoom <= 16) for (const b of g.beats) {
+    if (b < t0 || b > t0 + span) continue;
+    // Dimmer where the grid was carried on past the beats that were actually heard.
+    const heard = !g.heard || (b >= g.heard[0] - 0.01 && b <= g.heard[1] + 0.01);
+    c.fillStyle = bars.has(b.toFixed(3)) ? (heard ? "#777" : "#4d4d4d") : (heard ? "#383838" : "#2b2b2b");
+    c.fillRect(x(b), 0, 1, h);
+  } else for (const b of g.bars) { if (b >= t0 && b <= t0 + span) { c.fillStyle = "#555"; c.fillRect(x(b), 0, 1, h); } }
+  // How much voice each bar has, along the top: pink where there is a voice, green where
+  // there is none to speak of (clean for a loop).
+  for (const [a, b, level] of g.voice || []) {
+    if (b < t0 || a > t0 + span) continue;
+    c.fillStyle = level <= -15 ? "#3dbe7a" : level <= -6 ? "rgba(224,112,216,.45)" : "#e070d8";
+    c.fillRect(x(a), 0, Math.max(1, x(b) - x(a) - 1), 4);
+  }
+  // The saved loops, and brighter the one going round now.
+  const spans = (g.loops || []).map(l => [l.start, l.end, "L" + l.slot, d.loop && d.loop.slot === l.slot]);
+  if (d.loop && d.loop.slot === null) spans.push([d.loop.a, d.loop.b, "", true]);
+  if (d.loopIn !== null && d.loopIn !== undefined && d.loopIn >= t0 && d.loopIn <= t0 + span) {
+    c.fillStyle = "#f0c850"; c.fillRect(x(d.loopIn) - 1, 0, 2, h);
+  }
+  for (const [a, b, label, lit] of spans) {
+    if (b < t0 || a > t0 + span) continue;
+    c.fillStyle = lit ? "rgba(240,200,80,.30)" : "rgba(240,200,80,.12)";
+    c.fillRect(x(a), 0, x(b) - x(a), h);
+    c.fillStyle = "rgba(240,200,80,.9)"; c.fillRect(x(a), h - 3, x(b) - x(a), 3);
+    if (label) { c.font = "bold 11px system-ui"; c.fillText(label, x(a) + 3, h - 6); }
+  }
+  if (src) {
+    c.fillStyle = "#6fb3c9";
+    for (let px = 0; px < w; px++) {
+      const a = Math.floor((t0 + px * per) * src.rate), b = Math.floor((t0 + (px + 1) * per) * src.rate);
+      if (b <= 0 || a >= src.data.length) continue;
+      let lo = 0, hi = 0;
+      for (let i = Math.max(0, a); i < Math.min(src.data.length, b); i++) { const v = src.data[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      c.fillRect(px, h / 2 - hi * h / 2, 1, Math.max(1, (hi - lo) * h / 2));
+    }
+  } else if (d.outline) {  // the ready-made outline, until the audio itself is decoded
+    const o = d.outline, pairs = o.length >> 1;
+    c.fillStyle = "#6fb3c9";
+    for (let px = 0; px < w; px++) {
+      const a = Math.floor((t0 + px * per) * PEAKS_PER_SECOND);
+      const b = Math.max(a + 1, Math.floor((t0 + (px + 1) * per) * PEAKS_PER_SECOND));
+      if (b <= 0 || a >= pairs) continue;
+      let lo = 0, hi = 0;
+      for (let i = Math.max(0, a); i < Math.min(pairs, b); i++) { if (o[2 * i] < lo) lo = o[2 * i]; if (o[2 * i + 1] > hi) hi = o[2 * i + 1]; }
+      c.fillRect(px, h / 2 - hi / 127 * h / 2, 1, Math.max(1, (hi - lo) / 127 * h / 2));
+    }
+  } else { c.fillStyle = "#888"; c.font = "12px system-ui"; c.fillText("Loading the waveform…", 8, 16); }
+  c.font = "bold 11px system-ui";
+  for (const chip of d.row.querySelectorAll("button.cue:not(.empty)")) {
+    const mine = d.sel === +chip.dataset.pad, moved = mine && d.pending !== null;
+    const at = moved ? d.pending : +chip.dataset.seconds;
+    if (moved) { c.fillStyle = "#777"; c.fillRect(x(+chip.dataset.seconds), 0, 1, h); }
+    if (at < t0 || at > t0 + span) continue;
+    c.fillStyle = "#000"; c.fillRect(x(at) - (mine ? 3 : 2), 0, mine ? 6 : 4, h);
+    c.fillStyle = chip.dataset.color; c.fillRect(x(at) - (mine ? 2 : 1), 0, mine ? 4 : 2, h);
+    const label = chip.dataset.short || "", wide = c.measureText(label).width + 6;
+    c.fillRect(x(at), 0, wide, 14);
+    c.fillStyle = chip.style.color || "#000"; c.fillText(label, x(at) + 3, 11);
+  }
+  c.fillStyle = "#fff"; c.fillRect(w / 2, 0, 1, h);  // where the track is now
+}
+function wireDeck(d) {
+  const box = d.box, canvas = box.querySelector("canvas.zoom");
+  const pause = () => { if (d.src === "audio") audio.pause(); else Exact.pause(); };
+  const go = (t, play) => {  // move the track to t, playing or not
+    if (d.src === "audio") { audio.currentTime = t; if (play) audio.play(); }
+    else if (play) playAt(d.id, d.row, t, "from " + stamp(t).slice(0, -3));
+    else if (Exact.loaded === d.id) Exact.seek(t);
+  };
+  const limit = t => Math.min(Math.max(0, t), (d.grid ? d.grid.duration : 36000) - 0.05);
+  let drag = null;
+  canvas.addEventListener("pointerdown", ev => {
+    drag = {x: ev.clientX, at: deckPos(), was: deckPlaying()};
+    if (drag.was) pause();
+    try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}  // keep the drag if the finger leaves
+  });
+  canvas.addEventListener("pointermove", ev => {
+    if (!drag) return;
+    d.scrub = limit(drag.at - (ev.clientX - drag.x) * d.per);  // the waveform follows the finger
+    showDeck();
+  });
+  const drop = () => {
+    if (!drag) return;
+    const t = d.scrub === null ? drag.at : d.scrub, was = drag.was;
+    drag = null; d.scrub = null;
+    go(t, was);
+    showDeck();
+  };
+  canvas.addEventListener("pointerup", drop);
+  canvas.addEventListener("pointercancel", drop);
+  box.querySelector(".rename").addEventListener("change", ev => {
+    if (d.sel) cueEdit(d, "/tracks/" + d.id + "/cues/" + d.sel + "/rename", {was: d.from, name: d.name, to: ev.target.value}, false);
+  });
+  box.querySelector(".click").addEventListener("change", ev => {
+    Exact.unlock();
+    nextBeat = 0;
+    // The click runs on the exact player's clock, so the full-quality player hands over.
+    if (ev.target.checked) handOver(d).catch(() => {});
+  });
+  box.addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    const snap = box.querySelector(".snap").checked, g = d.grid;
+    if (b.dataset.stem) {
+      toggleStem(d, b.dataset.stem);
+      return;
+    }
+    if (b.dataset.loop && g) {
+      // A loop of that many bars, from the cue being worked on or else from the line. Its
+      // length is that many bars of this track's own beats, so it comes round on the beat.
+      const going = d.loop && Exact.loaded === d.id && Exact.loop ? d.loop : null;
+      // With a loop going round, the count changes that loop: same start, new length.
+      const from = going ? going.a : d.sel !== null ? (d.pending === null ? d.from : d.pending) : deckPos();
+      const beats = g.beats, count = Math.round(4 * +b.dataset.loop);  // four beats to the bar
+      if (beats.length < 2) { loopNote(d, "No beats were found in this track, so a loop cannot be counted in bars."); return; }
+      let i = 0;
+      for (let k = 1; k < beats.length; k++) if (Math.abs(beats[k] - from) < Math.abs(beats[i] - from)) i = k;
+      const a = going ? going.a : d.sel === null && snap ? beats[i] : from;
+      // The grid's very first beat may be one pulled in to 0:00, so the gap after it can
+      // be short: the length is measured from the second beat then.
+      const j = i === 0 && count + 1 < beats.length ? 1 : i;
+      const end = j + count < beats.length ? a + (beats[j + count] - beats[j]) : null;
+      if (end === null || end > g.duration) { loopNote(d, "Not enough of the track is left for " + (+b.dataset.loop === 0.5 ? "half a bar" : b.dataset.loop + " bars") + " from there."); return; }
+      loopNote(d, "");
+      d.loopIn = null;  // a counted loop takes the place of any In he had tapped
+      if (going) {
+        // A saved loop of his made longer or shorter is moved in place when saved again.
+        const saved = going.slot !== null ? (g.loops || []).find(v => v.slot === going.slot) : null;
+        const replaces = going.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null);
+        d.loop = {a, b: +end.toFixed(3), bars: +b.dataset.loop, slot: null, replaces};
+        Exact.changeLoop(d.loop.a, d.loop.b);
+        showDeck();
+        return;
+      }
+      startLoop(d, {a, b: end, bars: +b.dataset.loop, slot: null});
+      return;
+    }
+    if (b.classList.contains("loopin")) {  // where a loop of his own length starts
+      const t = deckPos();
+      d.loopIn = snap && g && g.beats.length ? nearestIn(g.beats, t) : t;
+      loopNote(d, "Loop in at " + stamp(d.loopIn) + ". Tap Out where it should end.");
+      showDeck();
+      return;
+    }
+    if (b.classList.contains("loopout")) {
+      const t = deckPos(), out = snap && g && g.beats.length ? nearestIn(g.beats, t) : t;
+      const a = d.loopIn !== null && d.loopIn !== undefined ? d.loopIn : (d.loop ? d.loop.a : null);
+      if (a === null || out <= a + 0.2) { loopNote(d, a === null ? "Tap In first, where the loop starts." : "Out has to be after In."); return; }
+      const barLen = g && g.bpm > 0 ? 240 / g.bpm : 2, length = (out - a) / barLen;
+      const half = Math.round(length * 2) / 2;  // a count only names it; past 64 bars it is "Loop"
+      const whole = Math.abs(length * 2 - half * 2) < 0.06 && half >= 0.5 && half <= 64 ? half : null;
+      const going = d.loop && Exact.loaded === d.id && Exact.loop ? d.loop : null;
+      const saved = going && going.slot !== null ? (g.loops || []).find(v => v.slot === going.slot) : null;
+      const replaces = going && Math.abs(going.a - a) < 0.002 ? (going.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null)) : null;
+      d.loopIn = null;
+      loopNote(d, "");
+      if (going && Math.abs(going.a - a) < 0.002) {
+        d.loop = {a, b: +out.toFixed(3), bars: whole, slot: null, replaces};
+        Exact.changeLoop(a, d.loop.b);
+        showDeck();
+      } else startLoop(d, {a, b: +out.toFixed(3), bars: whole, slot: null});
+      return;
+    }
+    if (b.classList.contains("lyricline")) {  // the deck's line goes to where this is sung
+      go(+b.dataset.at, deckPlaying());
+      showDeck();
+      return;
+    }
+    if (b.classList.contains("delcue") && d.sel) {
+      if (confirm("Delete " + d.name + "? The tool will not put it back.")) {
+        cueEdit(d, "/tracks/" + d.id + "/cues/" + d.sel + "/delete", {was: d.from, name: d.name}, true);
+      }
+      return;
+    }
+    if (b.classList.contains("addcue") && d.adding) {
+      const t = deckPos(), at = snap && g && g.beats.length ? nearestIn(g.beats, t) : t;
+      cueEdit(d, "/tracks/" + d.id + "/cues/" + d.adding + "/add", {seconds: +at.toFixed(3), name: box.querySelector(".newname").value}, true);
+      return;
+    }
+    if (b.classList.contains("canceladd")) { d.adding = null; showDeck(); return; }
+    if (b.dataset.shift && d.loop && g) {
+      // The loop going round, one beat earlier or later, the same length. A saved loop of
+      // his that is shifted is moved: Save loop writes the new one and takes the old one out.
+      const beats = g.beats, L = d.loop;
+      if (beats.length < 2) return;
+      let i = 0;
+      for (let k = 1; k < beats.length; k++) if (Math.abs(beats[k] - L.a) < Math.abs(beats[i] - L.a)) i = k;
+      const k = i + +b.dataset.shift;
+      const by = k >= 0 && k < beats.length ? beats[k] - beats[i] : null;
+      if (by === null || L.a + by < 0 || L.b + by > g.duration) {
+        loopNote(d, "The loop cannot go past the " + (+b.dataset.shift < 0 ? "start" : "end") + " of the track.");
+        return;
+      }
+      loopNote(d, "");
+      const saved = L.slot !== null ? (g.loops || []).find(v => v.slot === L.slot) : null;
+      // Its count read back the way the server names it: "1/2 bar", "1.5 bars", "Loop" (none).
+      const named = saved ? (saved.name === "1/2 bar" ? 0.5 : parseFloat(saved.name)) : NaN;
+      const bars = L.bars || (Number.isFinite(named) && named >= 0.5 && named <= 64 ? named : null);
+      const replaces = L.replaces || (saved && saved.mine ? {slot: saved.slot, start: saved.start} : null);
+      d.loopIn = null;
+      startLoop(d, {a: +(L.a + by).toFixed(3), b: +(L.b + by).toFixed(3), bars, slot: null, replaces});
+      return;
+    }
+    if (b.classList.contains("loopplay")) {
+      const l = (g ? g.loops || [] : []).find(v => v.slot === +b.dataset.slot);
+      if (l) { d.loopIn = null; startLoop(d, {a: l.start, b: l.end, bars: null, slot: l.slot}); }
+      return;
+    }
+    if (b.classList.contains("loopoff")) { d.loop = null; d.loopIn = null; Exact.clearLoop(); showDeck(); return; }
+    if (b.classList.contains("loopsave") && d.loop) {
+      const L = d.loop, old = L.replaces;
+      if (old) changeLoops(d, "/tracks/" + d.id + "/loops/" + old.slot + "/move", {was: old.start, start: L.a, end: L.b, bars: L.bars}, L);
+      else changeLoops(d, "/tracks/" + d.id + "/loops", {start: L.a, end: L.b, bars: L.bars}, L);
+      return;
+    }
+    if (b.classList.contains("loopdel")) { changeLoops(d, "/tracks/" + d.id + "/loops/" + b.dataset.slot + "/remove", {start: +b.dataset.start}, null); return; }
+    if (b.classList.contains("pp")) {
+      Exact.unlock();
+      if (deckPlaying()) pause();
+      else if (d.src === "audio") audio.play();
+      else if (Exact.loaded === d.id) Exact.resume();
+      else playAt(d.id, d.row, deckPos(), "from " + stamp(deckPos()).slice(0, -3));
+    } else if (b.dataset.zoom) {
+      d.zoom = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, ZOOMS.indexOf(d.zoom) + +b.dataset.zoom))];
+    } else if (b.classList.contains("shut")) {
+      closeDeck(); return;
+    } else if (b.dataset.step && g) {
+      // One beat or one bar from where the cue is, and hear it from there.
+      const list = b.dataset.step.endsWith("bar") ? g.bars : g.beats, from = d.pending === null ? d.from : d.pending;
+      const next = b.dataset.step[0] === "-" ? [...list].reverse().find(v => v < from - 0.01) : list.find(v => v > from + 0.01);
+      if (next !== undefined) { d.pending = next; d.src = "exact"; playAt(d.id, d.row, next, d.name + " at " + stamp(next)); }
+    } else if (b.classList.contains("here")) {
+      // The cue goes where the line is now. With Snap on, that is the nearest beat.
+      const t = deckPos();
+      d.pending = limit(snap && g && g.beats.length ? nearestIn(g.beats, t) : t);
+    } else if (b.classList.contains("cancel")) {
+      d.pending = null;
+    } else if (b.classList.contains("save") && d.pending !== null) {
+      saveCue(d);
+      return;
+    }
+    showDeck();
+  });
+}
+setInterval(() => { if (deck && deck.box.isConnected) showDeck(); }, 60);
+
+// ---- Loops. He sets them; the tool never picks one. A bar count starts that many bars
+// going round from the cue being worked on, or from the line, on the exact player, where
+// the join is sample to sample. Save writes it into the file as a Serato saved loop, in
+// the first free slot. A loop that was set in the DJ software shows here too and can be
+// played, but only a loop saved here can be deleted here.
+function loopNote(d, text) { d.box.querySelector(".loopnote").textContent = text; }
+async function startLoop(d, loop) {
+  Exact.unlock();
+  try {
+    await handOver(d);
+    if (Exact.loaded !== d.id) await Exact.load(d.id);
+  } catch (e) { loopNote(d, "Could not load the preview."); return; }
+  if (deck !== d || Exact.loaded !== d.id) return;
+  audio.hidden = true; stopCue.hidden = false;
+  document.getElementById("player").hidden = false;
+  document.getElementById("now").textContent = d.row.querySelector(".play").dataset.name + " \u00b7 loop from " + stamp(loop.a).slice(0, -3);
+  d.src = "exact"; d.loop = loop;
+  Exact.setLoop(loop.a, loop.b);
+  showDeck();
+}
+async function changeLoops(d, url, body, kept) {
+  if (d.saving) return;  // one change at a time: a second tap would save the loop twice
+  d.saving = true;
+  loopNote(d, "");
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok) {
+      loopNote(d, await problem(r));
+      if (kept && kept.replaces && r.status === 409) kept.replaces = null;  // changed elsewhere: Save makes a new one
+      return;
+    }
+    const loops = (await r.json()).loops;
+    const mine = kept ? loops.find(l => Math.abs(l.start - kept.a) < 0.002 && Math.abs(l.end - kept.b) < 0.002) : null;
+    const note = mine ? (kept.replaces ? "Moved. Still loop " : "Saved as loop ") + mine.slot + "." : "";
+    if (mine) kept.replaces = null;
+    if (grids.has(d.id)) grids.get(d.id).loops = loops;
+    if (d.grid) d.grid.loops = loops;
+    if (deck !== d) return;
+    if (mine && d.loop === kept) {  // the one just saved: it has a slot now
+      kept.slot = mine.slot;
+      loopNote(d, note);
+    } else if (d.loop && d.loop.slot !== null && !loops.some(l => l.slot === d.loop.slot)) {
+      d.loop = null; Exact.clearLoop();  // the one going round was deleted
+    }
+    showDeck();
+  } catch (e) { loopNote(d, NO_SERVER); }
+  finally { d.saving = false; }
+}
+
+// ---- Editing cues (R109): rename, delete, add, and dragging one pad onto another. Each
+// sends which cue the page was showing, so a stale row never changes another cue; saved or
+// refused, the row is drawn again from what is true now.
+async function rowEdit(id, url, body) {
+  const rowNow = () => document.getElementById("track-" + id);
+  const row = rowNow(), open = deck && deck.id === id ? deck : null;
+  if (!row) return null;
+  row.classList.add("busy");
+  let note = "", html = null;
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (r.ok) html = await r.text();
+    else {
+      note = await problem(r);
+      const fresh = await fetch("/tracks/" + id + "/row");
+      if (fresh.ok) html = await fresh.text();
+    }
+    if (html) {
+      const t = document.createElement("template");
+      t.innerHTML = html.trim();
+      if (open && deck === open) { carried = open.loop ? {id: String(id), loop: open.loop} : null; deck = null; }
+      swapRow(rowNow(), t.content.firstElementChild);
+      showPlaying();
+      if (open) openDeck(id, open.src);
+    }
+  } catch (e) { note = NO_SERVER; }
+  const now = rowNow();
+  if (now) { now.classList.remove("busy"); if (note) now.querySelector(".msg").textContent = note; }
+  return note;
+}
+async function cueEdit(d, url, body, clear) {
+  const note = await rowEdit(d.id, url, body);
+  // After a delete or an add, nothing is chosen on the new deck; after a rename the same
+  // pad stays chosen, under its new name.
+  if (deck && deck.id === d.id && !note && !clear) {
+    const chip = deck.row.querySelector('button.cue[data-pad="' + d.sel + '"]');
+    if (chip) openDeck(d.id, deck.src, chip);
+  }
+}
+
+// Drag a cue code onto another pad to swap the two (or onto an empty pad, shown while the
+// track's deck is open, to move it there). A tap with no drag plays the cue as before.
+let dragging = null, dragged = false;
+document.getElementById("tracks").addEventListener("pointerdown", ev => {
+  if (dragging && dragging.on) return;  // one drag at a time: a second finger is ignored
+  const chip = ev.target.closest("button.cue");
+  if (!chip || chip.disabled || chip.classList.contains("empty") || chip.dataset.pad === "0") return;
+  dragging = {chip, x: ev.clientX, y: ev.clientY, id: ev.pointerId, on: false, over: null};
+});
+addEventListener("pointermove", ev => {
+  const g = dragging;
+  if (!g || ev.pointerId !== g.id) return;
+  const dx = ev.clientX - g.x, dy = ev.clientY - g.y;
+  if (!g.on) {
+    if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { dragging = null; return; }  // a scroll
+    if (Math.abs(dx) < 10) return;
+    g.on = true;
+    g.chip.classList.add("dragging");
+  }
+  g.chip.style.transform = "translate(" + dx + "px, " + dy + "px)";
+  const under = document.elementFromPoint(ev.clientX, ev.clientY);
+  const target = under && under.closest("button.cue");
+  const ok = target && target !== g.chip && target.closest(".cuerow") === g.chip.closest(".cuerow") && target.dataset.pad !== "0";
+  if (g.over && g.over !== target) g.over.classList.remove("drop");
+  g.over = ok ? target : null;
+  if (g.over) g.over.classList.add("drop");
+});
+function endDrag(ev) {
+  const g = dragging;
+  if (!g || ev.pointerId !== g.id) return;
+  dragging = null;
+  if (!g.on) return;
+  g.chip.classList.remove("dragging"); g.chip.style.transform = "";
+  if (g.over) g.over.classList.remove("drop");
+  dragged = true; setTimeout(() => { dragged = false; }, 300);  // the tap that ends a drag plays nothing
+  if (ev.type !== "pointerup" || !g.over) return;
+  const row = g.chip.closest(".track");
+  rowEdit(row.dataset.id, "/tracks/" + row.dataset.id + "/cues/" + g.chip.dataset.pad + "/swap",
+          {was: +g.chip.dataset.seconds, name: g.chip.dataset.name, to: +g.over.dataset.pad});
+}
+addEventListener("pointerup", endDrag);
+addEventListener("pointercancel", endDrag);
+
+// Save a moved cue. The page says which cue it was showing on that pad (its name and where
+// it was), so the server can refuse if that cue has changed since this row was drawn, and
+// never moves a different one. Saved or refused, the row is drawn again from what is true
+// now, and a move that was refused is dropped, not tried again on whatever is there.
+async function saveCue(d) {
+  const id = d.id, src = d.src;
+  const rowNow = () => document.getElementById("track-" + id);
+  rowNow().classList.add("busy");
+  let note = "";
+  try {
+    const r = await fetch("/tracks/" + id + "/cues/" + d.sel, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({seconds: d.pending, was: d.from, name: d.name})});
+    let html = null;
+    if (r.ok) html = await r.text();
+    else {
+      note = await problem(r);
+      const fresh = await fetch("/tracks/" + id + "/row");
+      if (fresh.ok) html = await fresh.text();
+    }
+    if (html) {
+      const t = document.createElement("template");
+      t.innerHTML = html.trim();
+      if (deck === d) { carried = d.loop ? {id: String(id), loop: d.loop} : null; deck = null; }  // its box goes with the old row
+      swapRow(rowNow(), t.content.firstElementChild);
+      showPlaying();
+      openDeck(id, src);
+    }
+  } catch (e) { note = NO_SERVER; }
+  const row = rowNow();
+  if (row) { row.classList.remove("busy"); if (note) row.querySelector(".msg").textContent = note; }
+}
+
+// Beat click: a short blip on every beat the tool found, higher on bar lines, placed on the
+// same clock that plays the track, so it lands on the beat's own sample.
+function blip(at, strong) {
+  const ctx = Exact.clock, osc = ctx.createOscillator(), gain = ctx.createGain();
+  at = Math.max(at, ctx.currentTime);
+  osc.frequency.value = strong ? 1760 : 1100;
+  gain.gain.setValueAtTime(strong ? 0.5 : 0.3, at);
+  gain.gain.exponentialRampToValueAtTime(0.001, at + 0.04);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(at); osc.stop(at + 0.05);
+}
+setInterval(() => {
+  const d = deck;
+  if (!d || !d.grid || !d.box.isConnected || !d.box.querySelector(".click").checked) return;
+  if (d.src !== "exact" || !Exact.playing || Exact.loaded !== d.id) return;
+  const beats = d.grid.beats, now = Exact.time(), going = Exact.loop;
+  if (going) {  // the beats inside the loop, each time round
+    // The clock time that `now` is heard at: just ahead of the clock's own time for the
+    // moment after a start, when the stems are told to begin a hair late.
+    const at = Math.max(Exact.clock.currentTime, Exact.when(now));
+    for (const beat of beats) {
+      if (beat < going.a - 0.005 || beat >= going.b - 0.005) continue;
+      let wait = beat - now;
+      if (wait < -0.005) wait += going.b - going.a;
+      if (wait >= 0.12 || at - (clicked.get(beat) || -1) < 0.3) continue;
+      clicked.set(beat, at + wait);
+      blip(at + wait, !!d.barSet && d.barSet.has(beat.toFixed(3)));
+    }
+    return;
+  }
+  while (nextBeat < beats.length && beats[nextBeat] < now - 0.005) nextBeat++;
+  while (nextBeat < beats.length && beats[nextBeat] - now < 0.12) {
+    blip(Exact.when(beats[nextBeat]), !!d.barSet && d.barSet.has(beats[nextBeat].toFixed(3)));
+    nextBeat++;
+  }
+}, 25);
+
+// ---- The current song: the one he last played or touched. It is remembered across a
+// reload, the list opens on it, and a button brings it back when it has scrolled away.
+let current = null;
+try { current = localStorage.getItem("trackprep.current"); } catch (e) {}
+const goCurrent = document.getElementById("go-current");
+function checkCurrent() {  // the button shows only while the current song is out of sight
+  const row = current && document.getElementById("track-" + current);
+  if (!row || row.hidden) { goCurrent.hidden = true; return; }
+  const box = row.getBoundingClientRect();
+  goCurrent.hidden = box.top < innerHeight && box.bottom > 0;
+}
+let checking = null;
+function checkCurrentSoon() { if (!checking) checking = setTimeout(() => { checking = null; checkCurrent(); }, 120); }
+addEventListener("scroll", checkCurrentSoon, {passive: true});
+addEventListener("resize", checkCurrentSoon);
+function markCurrent() {
+  for (const row of document.querySelectorAll(".track.current")) row.classList.remove("current");
+  const row = current && document.getElementById("track-" + current);
+  if (row) row.classList.add("current");
+  checkCurrent();
+}
+function setCurrent(id) {
+  if (String(id) === current) return;
+  current = String(id);
+  try { localStorage.setItem("trackprep.current", current); } catch (e) {}
+  markCurrent();
+}
+function showCurrent() {  // a jump, not a glide: it is there at once
+  const row = current && document.getElementById("track-" + current);
+  if (!row) return;
+  if (row.hidden) { find.value = ""; applyFind(document); }
+  row.scrollIntoView({block: "center", behavior: "auto"});
+  checkCurrent();
+}
+goCurrent.addEventListener("click", showCurrent);
+document.getElementById("now").addEventListener("click", showCurrent);
+
+// ---- Find a song: show only the rows whose name has every word typed.
+const find = document.getElementById("find");
+function applyFind(root) {
+  const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = root.matches && root.matches(".track") ? [root] : root.querySelectorAll(".track");
+  for (const row of rows) {
+    const name = row.querySelector(".play").dataset.name.toLowerCase();
+    row.hidden = !words.every(w => name.includes(w)) && !(deck && deck.id === row.dataset.id);
+  }
+}
+find.addEventListener("input", () => {
+  applyFind(document);
+  // Bring the top of what was found up under the search box.
+  const top = document.getElementById("tracks").getBoundingClientRect().top + scrollY;
+  scrollTo(0, Math.max(0, top - document.getElementById("topbar").offsetHeight - 4));
+  checkCurrent();
+});
+document.addEventListener("keydown", ev => {  // "/" jumps to the search box
+  if (ev.key !== "/" || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
+  ev.preventDefault();
+  find.focus(); find.select();
+});
+
+// Putting a fresh row in place of an old one must not move what he is looking at. Where the
+// browser does not hold the view still by itself, a change of height above the view is
+// made up for here.
+const HOLDS_STILL = window.CSS && CSS.supports && CSS.supports("overflow-anchor", "auto");
+function swapRow(row, fresh) {
+  const before = row.getBoundingClientRect();
+  const tags = row.querySelector("details.tags");
+  if (tags && tags.open) fresh.querySelector("details.tags").open = true;  // stay as it was
+  row.replaceWith(fresh);
+  if (!HOLDS_STILL && before.bottom < 0) scrollBy(0, fresh.getBoundingClientRect().height - before.height);
+  watchWaves(fresh);
+  applyFind(fresh);
+  if (fresh.id === "track-" + current) markCurrent();
+}
+
+// The mood tags sit in a drop-down. On a phone it starts closed to keep each song short;
+// on a wide screen it is always open.
+const WIDE = matchMedia("(min-width: 700px)").matches;
+function openTags(root) {
+  if (WIDE) for (const d of root.querySelectorAll("details.tags")) d.open = true;
+}
+openTags(document);
 
 function showPlaying() {
   for (const b of document.querySelectorAll(".play")) {
@@ -153,7 +1158,7 @@ async function change(id, url, body) {
     if (!r.ok) { rowNow().querySelector(".msg").textContent = await problem(r); return; }
     const t = document.createElement("template");
     t.innerHTML = (await r.text()).trim();
-    rowNow().replaceWith(t.content.firstElementChild);
+    swapRow(rowNow(), t.content.firstElementChild);
     showPlaying();
   } catch (e) {
     rowNow().querySelector(".msg").textContent = NO_SERVER;
@@ -163,71 +1168,148 @@ async function change(id, url, body) {
 }
 
 document.getElementById("tracks").addEventListener("click", (e) => {
+  const wave = e.target.closest("canvas.wave");
+  if (wave) {  // tap the small waveform to play from there
+    const row = wave.closest(".track"), at = e.offsetX / wave.clientWidth * +wave.dataset.duration;
+    setCurrent(row.dataset.id);
+    playAt(row.dataset.id, row, at, "from " + stamp(at).slice(0, -3));
+    openDeck(row.dataset.id, "exact");
+    return;
+  }
   const b = e.target.closest("button");
   if (!b) return;
   const id = b.closest(".track").dataset.id;
+  setCurrent(id);
+  if (b.closest(".deck")) return;
   if (b.classList.contains("play")) {
     if (playing === id && !audio.paused) { audio.pause(); return; }
-    if (playing !== id) {
-      playing = id;
-      audio.src = "/audio/" + id;
-      document.getElementById("now").textContent = b.dataset.name;
-      document.getElementById("player").hidden = false;
-    }
+    if (playing !== id || audio.hidden) loadTrack(id, b.dataset.name);
     audio.play();
+    openDeck(id, "audio");
+  } else if (b.classList.contains("cue")) {
+    if (dragged) return;
+    if (b.classList.contains("empty")) { openDeck(id, deck && deck.id === id ? deck.src : "exact", b); return; }
+    playCue(id, b);
+    openDeck(id, "exact", b);
   } else if (b.classList.contains("chip")) {
     change(id, "/tracks/" + id + "/words/" + encodeURIComponent(b.dataset.word));
   } else if (b.classList.contains("nudge")) {
     change(id, "/tracks/" + id + "/energy", {delta: Number(b.dataset.delta)});
   } else if (b.classList.contains("confirm")) {
     change(id, "/tracks/" + id + "/confirm");
+  } else if (b.classList.contains("edit-name")) {
+    const form = b.closest(".track").querySelector(".name-form");
+    form.hidden = !form.hidden;
+    if (!form.hidden) form.elements.artist.focus();
+  } else if (b.classList.contains("cancel-name")) {
+    b.closest(".name-form").hidden = true;
+  } else if (b.classList.contains("edit-key")) {
+    const key = prompt("Key, as a Camelot code like 8A or a key like Am:", b.dataset.key);
+    if (key !== null && key.trim()) change(id, "/tracks/" + id + "/key", {key: key.trim()});
+  } else if (b.classList.contains("remove-track")) {
+    if (confirm('Remove "' + b.dataset.name + '" from the set? Its file moves to Needs attention. Nothing is deleted.')) removeTrack(id);
   }
 });
 
-// Vocabulary: after a change, fetch this page again and swap in the rows and the word list,
-// so the player keeps playing and the scroll position stays.
-async function vocabulary(method, url, body) {
-  const msg = document.getElementById("vocab-msg");
-  msg.textContent = "";
+document.getElementById("tracks").addEventListener("submit", (e) => {
+  const form = e.target.closest(".name-form");
+  if (!form) return;
+  e.preventDefault();
+  const id = form.closest(".track").dataset.id;
+  change(id, "/tracks/" + id + "/name", {artist: form.elements.artist.value,
+    title: form.elements.title.value, version: form.elements.version.value});
+});
+
+async function removeTrack(id) {
+  const row = document.getElementById("track-" + id);
+  row.classList.add("busy");
   try {
-    const r = await fetch(url, {method, headers: {"Content-Type": "application/json"},
-                                body: body ? JSON.stringify(body) : null});
-    if (!r.ok) { msg.textContent = await problem(r); return false; }
-    const skipped = (await r.json()).skipped;
-    const fresh = new DOMParser().parseFromString(await (await fetch(location.href)).text(), "text/html");
-    for (const sel of ["#tracks", "#word-list"]) {
-      document.querySelector(sel).replaceChildren(...fresh.querySelector(sel).childNodes);
-    }
-    showPlaying();
-    if (skipped.length) {
-      msg.textContent = "These files could not be updated and still show the old word: " +
-        skipped.map((s) => s.name).join("; ") +
-        ". Tap Looks right on those rows to write them again.";
-    }
-    return true;
+    const r = await fetch("/tracks/" + id, {method: "DELETE"});
+    if (!r.ok) { row.querySelector(".msg").textContent = await problem(r); row.classList.remove("busy"); return; }
+    if (playing === id) { audio.pause(); document.getElementById("player").hidden = true; playing = null; }
+    row.remove();
   } catch (e) {
-    msg.textContent = NO_SERVER;
-    return false;
+    row.querySelector(".msg").textContent = NO_SERVER;
+    row.classList.remove("busy");
   }
 }
 
-document.getElementById("word-list").addEventListener("click", (e) => {
-  const b = e.target.closest("button");
-  if (!b) return;
-  const word = b.dataset.word, url = "/vocabulary/" + encodeURIComponent(word);
-  if (b.classList.contains("rename")) {
-    const to = prompt('Rename "' + word + '" to:', word);
-    if (to !== null && to.trim() !== word) vocabulary("POST", url + "/rename", {to});
-  } else if (b.classList.contains("remove")) {
-    if (confirm('Remove "' + word + '"? It comes off every track that has it.')) vocabulary("DELETE", url);
+// What the tool is working on right now, in one line, with a link to the full picture.
+async function working() {
+  const line = document.getElementById("working");
+  try {
+    const p = await (await fetch("/progress")).json();
+    refreshUpdated(p.cues);
+    const behind = p.cues && p.cues.current < p.cues.total;
+    const drawing = p.waveforms && p.waveforms.ready < p.waveforms.total;
+    const writing = p.lyrics && !p.lyrics.off && p.lyrics.doing;
+    if (!(p.running && (p.current || p.waiting.length || behind)) && !drawing && !writing) { line.hidden = true; return; }
+    line.replaceChildren();
+    if (p.current || p.waiting.length) {
+      line.append(p.current
+        ? "Processing " + p.current.file + " -- step " + p.current.number + " of " + p.current.of +
+          ", " + p.current.step + ". " + p.waiting.length + " waiting. "
+        : p.waiting.length + " waiting to be processed. ");
+      const a = document.createElement("a");
+      a.href = "/status"; a.textContent = "See the queue";
+      line.append(a, " ");
+    }
+    if (behind) {
+      line.append("Cue model v" + p.cues.version + ": " + p.cues.current + " of " + p.cues.total +
+                  " tracks updated" + (p.cues.doing ? ", now " + p.cues.doing : "") + ". ");
+    }
+    if (drawing) line.append("Waveforms ready: " + p.waveforms.ready + " of " + p.waveforms.total + ". ");
+    if (writing) line.append("Lyrics: " + p.lyrics.ready + " of " + p.lyrics.total + " tracks" + (p.lyrics.doing ? ", now " + p.lyrics.doing : "") + ".");
+    line.hidden = false;
+  } catch (e) { line.hidden = true; }
+}
+// When the cue worker has updated a track, fetch its row again so the list shows the new
+// cues without a reload. A track being played or edited here is left until it is not.
+let seenUpdate = null;
+const owed = new Set();  // rows updated while they were open on the deck or busy: redrawn later
+async function refreshUpdated(cues) {
+  if (!cues) return;
+  const fresh = cues.updated.filter(u => seenUpdate !== null && u[0] > seenUpdate);
+  if (cues.updated.length) seenUpdate = Math.max(seenUpdate || 0, ...cues.updated.map(u => u[0]));
+  else if (seenUpdate === null) seenUpdate = 0;
+  for (const [, id] of fresh) owed.add(String(id));
+  for (const id of [...owed]) {
+    const row = document.getElementById("track-" + id);
+    if (!row) { owed.delete(id); continue; }
+    // A track on the deck with a move pending is left alone: Save checks it on the server.
+    // A row he is working on is left until he is done: a move, an add or a rename under way,
+    // or a cue code being dragged. It stays owed and is redrawn on a later poll.
+    const open = deck && deck.id === id;
+    if (row.classList.contains("busy") || (open && (deck.pending !== null || deck.adding || deck.sel !== null))
+        || (dragging && dragging.on && dragging.chip.closest(".track") === row)) continue;
+    owed.delete(id);
+    try {
+      const r = await fetch("/tracks/" + id + "/row");
+      if (!r.ok) { owed.add(id); continue; }
+      const t = document.createElement("template");
+      t.innerHTML = (await r.text()).trim();
+      const reopen = deck && deck.id === id ? deck.src : null;
+      if (reopen) { carried = deck.loop ? {id: String(id), loop: deck.loop} : null; deck = null; }
+      swapRow(row, t.content.firstElementChild);
+      showPlaying();
+      if (reopen) openDeck(id, reopen);
+    } catch (e) { owed.add(id); }
   }
-});
+}
+working();
+setInterval(working, 5000);
+// Back from the settings page (mood words changed there): draw the page afresh.
+addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+markCurrent();
+// Open the list on the current song, not wherever the browser last left the page. Done
+// now and again once everything has loaded, in case the layout settles in between.
+if (current && !location.hash && document.getElementById("track-" + current)) {
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  showCurrent();
+  addEventListener("load", showCurrent, {once: true});
+  setTimeout(() => { if (!Exact.loaded) Exact.load(current).catch(() => {}); }, 1500);
+}
 
-document.getElementById("add-word").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const input = e.target.elements.word;
-  if (await vocabulary("POST", "/vocabulary", {word: input.value})) input.value = "";
-});
 </script>
 </body>
 </html>
