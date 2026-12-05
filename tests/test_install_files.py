@@ -121,7 +121,8 @@ def test_checklist_covers_every_laptop_item_with_a_tick_box_and_an_observation_l
 
 
 def test_readme_is_short():
-    assert len(README.read_text(encoding="utf-8").splitlines()) <= 240
+    # 280 since the overview and its screenshots went in at the top (2026-12-03).
+    assert len(README.read_text(encoding="utf-8").splitlines()) <= 280
 
 
 # -- the login-PATH step of install_wsl.sh, run for real against a temporary HOME -----------

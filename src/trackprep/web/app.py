@@ -11,7 +11,7 @@ import logging
 import statistics
 from datetime import datetime
 from typing import Callable, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -45,6 +45,9 @@ from trackprep.web.corrections import (
 log = logging.getLogger(__name__)
 
 EVERY_TRACK = -1
+# How the review page can be ordered (R116), in the order the choices show.
+SORTS = {"new": "Newest", "old": "Oldest", "bpm": "BPM", "key": "Key", "energy": "Energy",
+         "name": "Name"}
 NO_PLAYLIST = "No playlist is set in the config file."
 NO_SUCH_PAIR = "That song or file is no longer there. Reload the page."
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -196,9 +199,12 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
         return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
     @app.get("/", response_class=HTMLResponse)
-    def review_page(show: Literal["all", "flagged", "unchecked"] = "all") -> HTMLResponse:
-        """Every track on one page, newest first (Jason asked for no older and newer pages;
-        the covers load as they scroll into view)."""
+    def review_page(show: Literal["all", "flagged", "unchecked"] = "all",
+                    sort: Literal["new", "old", "bpm", "key", "energy", "name"] = "new",
+                    word: str = "") -> HTMLResponse:
+        """Every track on one page (Jason asked for no older and newer pages; the covers
+        load as they scroll into view), newest first unless another order is picked, and
+        only those with one mood word when one is picked (R116)."""
         every = [_row(store, t) for t in store.recent_tracks(limit=EVERY_TRACK)]
         counts = {"all": len(every), "flagged": sum(bool(r["flags"]) for r in every),
                   "unchecked": sum(not r["confirmed"] for r in every)}
@@ -206,9 +212,25 @@ def create_app(settings: Settings, store: Store, mood_model: MoodModel,
             every = [r for r in every if r["flags"]]
         elif show == "unchecked":
             every = [r for r in every if not r["confirmed"]]
+        word_counts = {}
+        for r in every:
+            for w in r["words"]:
+                word_counts[w] = word_counts.get(w, 0) + 1
+        if word:
+            every = [r for r in every if word in r["words"]]
+        every = sort_rows(every, sort)
+
+        def url(**change) -> str:
+            now = {"show": show, "sort": sort, "word": word, **change}
+            kept = {k: v for k, v in now.items()
+                    if v and v != {"show": "all", "sort": "new"}.get(k)}
+            return "/?" + urlencode(kept) if kept else "/"
+
         # Not kept by the browser: back from the settings page, the mood words are current.
         return HTMLResponse(_render(rows=every, vocabulary=store.vocabulary(), show=show,
-                                    counts=counts, cue_names=list(HOT_NAMES)),
+                                    counts=counts, cue_names=list(HOT_NAMES), sort=sort,
+                                    sorts=SORTS, word=word, url=url,
+                                    word_counts=sorted(word_counts.items())),
                             headers={"Cache-Control": "no-cache"})
 
     @app.get("/settings", response_class=HTMLResponse)
@@ -489,6 +511,50 @@ def _track(store: Store, track_id: int) -> dict:
         raise NotFound(NO_SUCH_TRACK) from None
 
 
+def sort_rows(rows: list[dict], sort: str) -> list[dict]:
+    """`rows` (newest first, as the store gives them) in the order `sort` names (R116). Each
+    order falls back on newest first between equals; a row with no value goes last."""
+    def newest(r):  # date added, then the order they were processed
+        return (r["added"] or "", r["id"])
+
+    rows = sorted(rows, key=newest, reverse=True)
+    if sort == "old":
+        return sorted(rows, key=lambda r: (r["added"] is None, r["added"] or "", r["id"]))
+    if sort == "bpm":
+        return sorted(rows, key=lambda r: (not r["bpm"], r["bpm"] or 0))
+    if sort == "key":
+        return sorted(rows, key=lambda r: (r["camelot"] is None, _wheel(r["camelot"]),
+                                           r["bpm"] or 0))
+    if sort == "energy":
+        return sorted(rows, key=lambda r: -(r["energy"] or 0))
+    if sort == "name":
+        return sorted(rows, key=lambda r: (r["artist"].casefold(), r["title"].casefold()))
+    if sort == "new":
+        return sorted(rows, key=lambda r: r["added"] is None)  # stable: blanks last
+    return rows
+
+
+def _wheel(code: str | None) -> tuple[int, str]:
+    """A Camelot code's place round the wheel: 1A, 1B, 2A, 2B, ... 12B."""
+    if not code:
+        return (99, "")
+    try:
+        return (int(code[:-1]), code[-1])
+    except ValueError:
+        return (99, code)
+
+
+def _added_label(added: str | None) -> str:
+    """`2026-12-05T21:14:03` -> `5 Dec 2026`; blank when not known."""
+    if not added:
+        return ""
+    try:
+        when = datetime.fromisoformat(added)
+    except ValueError:
+        return ""
+    return f"{when.day} {when:%b %Y}"
+
+
 def _row(store: Store, track: dict) -> dict:
     """What one row shows."""
     try:
@@ -510,6 +576,7 @@ def _row(store: Store, track: dict) -> dict:
             "mixes_with": mixes_with(code), "bpm": round(track["analysis"].bpm),
             "flags": track["flags"], "duration": round(track["analysis"].duration, 3),
             "cues_behind": track["cue_version"] < MODEL_VERSION,
+            "added": track.get("added"), "added_label": _added_label(track.get("added")),
             "wave": _wave(track["analysis"]),
             # What the second key listener heard, when it clearly differs (R114).
             "key2": _second_key(track, code),

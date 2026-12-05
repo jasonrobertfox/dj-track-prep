@@ -6,7 +6,8 @@
     <div class="name">{{ t.name }} <span class="badge">Confirmed</span>
       <div class="facts">
         {%- if t.camelot %}<b class="key">{{ t.camelot }}</b> {{ t.key }}{% if t.key2 %} <span class="key2" title="A second key listener hears {{ t.key2 }}">(or {{ t.key2 }}?)</span>{% endif %} &middot; mixes with {{ t.mixes_with | join(", ") }}{% else %}no key{% if t.key2 %} <span class="key2">({{ t.key2 }}?)</span>{% endif %}{% endif %}
-        {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}</div>
+        {%- if t.bpm %} &middot; {{ t.bpm }} BPM{% endif %}
+        {%- if t.added_label %} &middot; <span class="added" title="Added to the library">added {{ t.added_label }}</span>{% endif %}</div>
     </div>
   </div>
   {%- if t.cues %}
@@ -167,6 +168,9 @@
   .filters a { color: var(--text); text-decoration: none; border: 1px solid var(--line); border-radius: 22px;
                padding: 9px 14px; background: #2a2a2a; }
   .filters a.on { background: var(--accent); border-color: var(--accent); }
+  .filters .label { align-self: center; font-size: 0.8em; opacity: 0.7; min-width: 3.2em; }
+  .filters.sort a, .filters.words a { font-size: 0.85em; }
+  .facts .added { opacity: 0.75; }
   #working { background: var(--card); border-left: 5px solid var(--accent); border-radius: 8px;
              padding: 8px 10px; margin: 0 0 12px; font-size: .9em; }
   #working[hidden] { display: none; }
@@ -221,11 +225,34 @@
 
 <p id="working" hidden></p>
 <div id="topbar"><input id="find" type="search" placeholder="Find a song" autocomplete="off" aria-label="Find a song by name"></div>
+{%- set url = url if url is defined else none %}
+{%- if url %}
+<nav class="filters">
+  <a href="{{ url(show='all') }}"{% if show == "all" %} class="on"{% endif %}>All {{ counts.all }}</a>
+  <a href="{{ url(show='flagged') }}"{% if show == "flagged" %} class="on"{% endif %}>Flagged {{ counts.flagged }}</a>
+  <a href="{{ url(show='unchecked') }}"{% if show == "unchecked" %} class="on"{% endif %}>Not checked {{ counts.unchecked }}</a>
+</nav>
+<nav class="filters sort" aria-label="Order">
+  <span class="label">Sort</span>
+  {%- for key, label in sorts.items() %}
+  <a href="{{ url(sort=key) }}"{% if sort == key %} class="on"{% endif %}>{{ label }}</a>
+  {%- endfor %}
+</nav>
+{%- if word_counts %}
+<nav class="filters words" aria-label="Mood">
+  <span class="label">Mood</span>
+  {%- for w, n in word_counts %}
+  <a href="{{ url(word='' if word == w else w) }}"{% if word == w %} class="on"{% endif %}>{{ w }} {{ n }}</a>
+  {%- endfor %}
+</nav>
+{%- endif %}
+{%- else %}
 <nav class="filters">
   <a href="/"{% if show == "all" %} class="on"{% endif %}>All {{ counts.all }}</a>
   <a href="/?show=flagged"{% if show == "flagged" %} class="on"{% endif %}>Flagged {{ counts.flagged }}</a>
   <a href="/?show=unchecked"{% if show == "unchecked" %} class="on"{% endif %}>Not checked {{ counts.unchecked }}</a>
 </nav>
+{%- endif %}
 
 <ul id="tracks">
 {%- for t in rows %}

@@ -246,6 +246,7 @@ def serve(settings: Settings, pipeline: Pipeline) -> None:
         if app.state.lyricist is not None:
             app.state.lyricist.start(stop)  # lyrics from each vocals stem (R111)
         _start_playlist_reader(settings, stop)
+        _start_added_backfill(settings)
         try:
             _run_web_server(app)
         finally:
@@ -279,6 +280,21 @@ def _start_playlist_reader(settings: Settings, stop: threading.Event) -> None:
     threading.Thread(target=loop, name=PLAYLIST_THREAD, daemon=True).start()
 
 
+def _start_added_backfill(settings: Settings) -> None:
+    """Fill in the date added of tracks processed before it was kept (R116), once, on a
+    background thread. Reads `Originals`; changes no file."""
+    from trackprep import added
+
+    def fill() -> None:
+        try:
+            with Store(settings.db_path, settings.mood_prompts) as store:
+                added.backfill(store, settings.originals)
+        except Exception:
+            log.exception("filling in the date added failed")
+
+    threading.Thread(target=fill, name="date-added", daemon=True).start()
+
+
 def _page(settings: Settings, args: argparse.Namespace) -> int:
     """The review and status pages on their own: no watcher and no models, so it starts
     anywhere the core install runs."""
@@ -291,6 +307,7 @@ def _page(settings: Settings, args: argparse.Namespace) -> int:
               "(song status). Nothing is being processed. Press Ctrl+C to stop.", flush=True)
         stop = threading.Event()
         _start_playlist_reader(settings, stop)
+        _start_added_backfill(settings)
         app = create_app(settings, store, mood_model)
         app.state.preparer.start(stop)  # previews and waveforms made ahead of time (R101)
         try:

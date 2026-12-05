@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from trackprep.added import added_now
 from trackprep.config import DEFAULT_MOOD_PROMPTS, DEFAULT_SCALES, DEFAULT_VOCABULARY
 from trackprep.models import Analysis, Cue, Leveling, Loop, Section, TrackName
 
@@ -183,6 +184,8 @@ class Store:
                     "ALTER TABLE tracks ADD COLUMN cue_version INTEGER NOT NULL DEFAULT 0")
             if "checks" not in columns:  # made before the second opinions on key and grid (R114)
                 self._db.execute("ALTER TABLE tracks ADD COLUMN checks TEXT")
+            if "added" not in columns:  # made before the date added was kept (R116)
+                self._db.execute("ALTER TABLE tracks ADD COLUMN added TEXT")
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(cues)")}
             if "edited" not in columns:  # a database made before cues could be moved by hand
                 self._db.execute("ALTER TABLE cues ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
@@ -240,10 +243,10 @@ class Store:
     def add_track(self, file_hash: str, path: Path, name: TrackName, analysis: Analysis) -> int:
         with self._db:
             cur = self._db.execute(
-                "INSERT INTO tracks (file_hash, path, artist, title, version, analysis)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO tracks (file_hash, path, artist, title, version, analysis, added)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (file_hash, str(path), name.artist, name.title, name.version,
-                 json.dumps(asdict(analysis))))
+                 json.dumps(asdict(analysis)), added_now()))
         return cur.lastrowid
 
     def _row_to_track(self, row: sqlite3.Row) -> dict:
@@ -260,6 +263,7 @@ class Store:
             "measured_lufs": row["measured_lufs"],
             "flags": json.loads(row["flags"]) if row["flags"] else [],
             "cue_version": row["cue_version"],
+            "added": row["added"],
             "checks": json.loads(row["checks"]) if "checks" in row.keys() and row["checks"] else None,
         }
 
@@ -369,6 +373,21 @@ class Store:
         rows = self._db.execute("SELECT * FROM tracks ORDER BY id DESC LIMIT ? OFFSET ?",
                                 (limit, offset))
         return [self._row_to_track(r) for r in rows]
+
+    # -- date added (R116) ----------------------------------------------------
+
+    @_locked
+    def tracks_without_added(self) -> list[dict]:
+        """Tracks processed before the date added was kept, oldest first."""
+        rows = self._db.execute("SELECT * FROM tracks WHERE added IS NULL ORDER BY id")
+        return [self._row_to_track(r) for r in rows]
+
+    @_locked
+    def set_added(self, track_id: int, added: str) -> None:
+        """Fill in a track's date added. Never changes one that is already set."""
+        with self._db:
+            self._db.execute("UPDATE tracks SET added = ? WHERE id = ? AND added IS NULL",
+                             (added, track_id))
 
     # -- cue model version ---------------------------------------------------
 

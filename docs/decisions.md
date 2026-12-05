@@ -1008,6 +1008,24 @@ Made with Jason in Claude Code, after the first build.
   *If wrong:* a `uv sync` run from inside the Claude app may install a Python under
   `AppData` again and point the venv back at it; set `UV_PYTHON_INSTALL_DIR` to a folder
   outside `AppData`, or fix `pyvenv.cfg` again. Not yet tried: an actual logoff and logon.
+- **R116 (2026-12-05): date added, and the review page sorts and filters by mood.** Jason
+  asked to sort the songs by key, BPM, time added and tag, on the review page with the
+  previews.
+  - Each track now keeps when it was added (`tracks.added`, local time). New tracks get
+    the time they are saved. Older ones are filled in once at start-up, on a background
+    thread, from the creation date of their copy in `Originals`, matched by content hash:
+    that copy is made when the song comes in and never written again. The `Set Bucket`
+    file is no good for this, because every tag save makes it anew; it is only the fallback
+    when no original matches. On the real library: 129 on 30 Nov, the rest since.
+  - Sort: Newest (the default, as before), Oldest, BPM (slowest first), Key (round the
+    Camelot wheel, 1A, 1B, 2A ... then BPM), Energy (highest first), Name (artist). Mood
+    filter: one word at a time, with counts. Both are in the page's address, so a link or
+    a home-screen shortcut keeps them. Each row shows "added 5 Dec 2026".
+  - Not in this: genres (waiting on a Discogs test; MusicBrainz gave the original artist's
+    genre for remixes), mix pairs on the page (Jason keeps them in
+    `DJ Music\mix-pairs.txt` for now), a key filter.
+  *If wrong:* a creation date Google Drive reset (a re-download of the whole Drive) would
+  put every older song on that day; the order among them would still follow processing.
 
 Not done yet, agreed or proposed in the same session:
 
