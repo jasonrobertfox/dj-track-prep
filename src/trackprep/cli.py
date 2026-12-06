@@ -29,11 +29,11 @@ from trackprep.camelot import to_camelot
 from trackprep.cues import (MODEL_VERSION, START_PAD, hot_cues, moved_removals, paint, palette,
                             pick_cues, with_edited)
 from trackprep.energy import bar_bands, bar_levels, energy_score
-from trackprep.agreement import checked_cues
-from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS, UNSURE_CUES_START
+from trackprep.agreement import checked_cues, with_cue_flags
+from trackprep.flags import FLAG_NO_KEY, FLAG_NO_MOODS
 from trackprep.loudness import STEP_DB
 from trackprep.moods import ModelsUnavailable, MoodModel, baseline_from
-from trackprep.pipeline import (Pipeline, ProcessResult, configure_logging, cue_flags,
+from trackprep.pipeline import (Pipeline, ProcessResult, configure_logging,
                                 key_flags)
 from trackprep.playlist import PlaylistError
 from trackprep.progress import Progress
@@ -681,8 +681,8 @@ def _rewrite_cues(settings: Settings, args: argparse.Namespace) -> int:
                 if args.repick and args.replace:
                     store.save_cues(track["id"], cues, moved=moved)
                     store.set_cue_version(track["id"], MODEL_VERSION)
-                    flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
-                    store.set_flags(track["id"], flags + cue_flags(cues))
+                    store.set_flags(track["id"], with_cue_flags(track["flags"], cues,
+                                                                track["analysis"].bpm))
             except serato.OldMarkersOnly:
                 print(f"{path.name}: {OLD_MARKERS_ONLY}")
             except Exception as e:

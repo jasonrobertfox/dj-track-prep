@@ -20,14 +20,14 @@ import time
 from collections import deque
 
 from trackprep import serato
-from trackprep.agreement import checked_cues, unsure_names
+from trackprep.agreement import checked_cues, with_cue_flags
 from trackprep.analysis import ANALYSIS_SR, load_audio
 from trackprep.camelot import to_camelot
 from trackprep.cues import (MODEL_VERSION, START_PAD, as_in_file, hot_cues, marks, moved_removals,
                             paint, palette, with_edited)
 from trackprep.energy import bar_bands, bar_levels
 from trackprep.checks import VERSION as CHECKS_VERSION, check as run_checks
-from trackprep.flags import FLAG_UNSURE_CUES, UNSURE_CUES_START, check_flags
+from trackprep.flags import check_flags
 from trackprep.structure import stems_folder
 from trackprep.store import Store
 from trackprep.twoway import STALE, adopt
@@ -59,6 +59,7 @@ class Recuer:
         self._in_use: dict[int, float] = {}  # in use when reached: when to try it again
         self._unpainted: set[int] = set()  # recolored in the DJ software: left as they are
         self._titled: set[int] = set()  # looked at for the key in the title this run
+        self._flagged: set[int] = set()  # cue flags brought up to the current rules this run
         self._adopt_at = -1  # where the look for Serato's changes has got to
         self._updated: deque[tuple[int, int]] = deque(maxlen=RECENT)  # (sequence, track id)
         self._sequence = 0
@@ -92,7 +93,7 @@ class Recuer:
         track = self.store.next_behind(MODEL_VERSION, skip=self._skip | waiting)
         if track is None:
             return (self._adopt_some(waiting) or self._paint_one(waiting) or self._title_one(waiting)
-                    or self._check_one(waiting))
+                    or self._flag_one(waiting) or self._check_one(waiting))
         track_id, path = track["id"], track["path"]
         self.doing = path.name
         try:
@@ -135,12 +136,8 @@ class Recuer:
                     if in_file != marks(cues):
                         serato.write_cues(path, cues, replace=True)
                     self.store.save_cues(track_id, cues, moved=moved)
-                    flags = [f for f in self.store.get_track(track_id)["flags"]
-                             if not f.startswith(UNSURE_CUES_START)]
-                    unsure = unsure_names(cues)
-                    if unsure:
-                        flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
-                    self.store.set_flags(track_id, flags)
+                    self.store.set_flags(track_id, with_cue_flags(
+                        self.store.get_track(track_id)["flags"], cues, bpm))
                 elif cues != saved or moved:  # no hot cue changes: only what the store notes
                     self.store.save_cues(track_id, cues, moved=moved)
                 if not left_alone:
@@ -237,12 +234,9 @@ class Recuer:
                         return True
                     cues, gone = taken
                     self.store.save_cues(track_id, cues, removed=gone)
-                    flags = [f for f in self.store.get_track(track_id)["flags"]
-                             if not f.startswith(UNSURE_CUES_START)]
-                    unsure = unsure_names(cues)
-                    if unsure:
-                        flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
-                    self.store.set_flags(track_id, flags)
+                    fresh = self.store.get_track(track_id)
+                    self.store.set_flags(track_id, with_cue_flags(fresh["flags"], cues,
+                                                                  fresh["analysis"].bpm))
                 log.info("%s: took the cues changed in Serato into the record", path.name)
                 self._sequence += 1
                 self._updated.append((self._sequence, track_id))
@@ -254,8 +248,9 @@ class Recuer:
         return False
 
     def _title_one(self, waiting: set[int]) -> bool:
-        """Put the key in front of one track's title tag, where the title is still the
-        tool's own (R113). A title changed in the DJ software is left as it is."""
+        """Put the key at the end of one track's title tag, where the title is still the
+        tool's own (R113, R117: tracks titled with the key in front move it to the end). A
+        title changed in the DJ software is left as it is."""
         for track in self.store.recent_tracks(limit=-1):
             track_id, path = track["id"], track["path"]
             if track_id in self._titled or track_id in self._skip or track_id in waiting:
@@ -271,13 +266,38 @@ class Recuer:
                     if now == want or now is None or without_key(now) != title_text(fresh["name"]):
                         continue
                     write_title(path, want)
-                log.info("%s: the key is in front of its title", path.name)
+                log.info("%s: the key is at the end of its title", path.name)
                 return True
             except PermissionError:
                 self._titled.discard(track_id)
                 self._in_use[track_id] = time.monotonic() + RETRY_SECONDS
             except Exception:
                 log.exception("%s: could not put the key in its title", path.name)
+        return False
+
+    def _flag_one(self, waiting: set[int]) -> bool:
+        """Bring one track's cue flags up to the current rules from the cues it has (R117),
+        so a change to what is flagged (the breakdown length, say) needs only a restart,
+        not a re-pick. Only the record changes. A track he has confirmed keeps its flags:
+        he has looked."""
+        for track in self.store.recent_tracks(limit=-1):
+            track_id = track["id"]
+            if track_id in self._flagged or track_id in self._skip or track_id in waiting:
+                continue
+            self._flagged.add(track_id)
+            with self.lock:
+                try:
+                    if self.store.get_tags(track_id)[2]:
+                        continue
+                except KeyError:
+                    pass
+                fresh = self.store.get_track(track_id)
+                flags = with_cue_flags(fresh["flags"], self.store.get_cues(track_id),
+                                       fresh["analysis"].bpm)
+                if sorted(flags) == sorted(fresh["flags"]):
+                    continue
+                self.store.set_flags(track_id, flags)
+            return True
         return False
 
     def _check_one(self, waiting: set[int]) -> bool:

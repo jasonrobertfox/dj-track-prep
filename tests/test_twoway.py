@@ -91,8 +91,17 @@ def test_a_recolor_on_the_settings_page_leaves_a_serato_color_alone(store, proce
     assert next(c for c in serato.read_cues(path) if c.pad == in_file[0].pad).color == "#0044CC"
 
 
+def _free_pad_8(store, track_id, path) -> None:
+    """The model fills all eight pads on the test track (R117): take pad 8 off, in the file
+    and the record, so a test can put a cue of its own there."""
+    left = [c for c in store.get_cues(track_id) if c.pad != 8]
+    serato.write_cues(path, left, replace=True)
+    store.save_cues(track_id, left)
+
+
 def test_a_page_edit_takes_seratos_changes_first_instead_of_refusing(client, store, processed_track):
     track_id, path = processed_track
+    _free_pad_8(store, track_id, path)
     in_file = serato.read_cues(path)
     moved = Cue(in_file[0].pad, in_file[0].seconds + 2.0, in_file[0].name, in_file[0].color)
     serato.write_cues(path, [moved] + in_file[1:], replace=True)
@@ -123,9 +132,12 @@ def test_a_re_pick_keeps_what_he_changed_in_serato(store, processed_track, monke
 
 def test_the_title_has_the_key_in_front_and_reading_it_takes_the_key_off():
     name = TrackName("Gotye", "Somebody", "4FRNT Remix")
-    assert title_text(name, "8A") == "8A - Somebody (4FRNT Remix)"
+    assert title_text(name, "8A") == "Somebody (4FRNT Remix) - 8A"  # at the end (R117)
     assert title_text(name) == "Somebody (4FRNT Remix)"
-    assert without_key("12B - Somebody") == "Somebody" and without_key("Track 5 - Somebody") == "Track 5 - Somebody"
+    assert without_key("Somebody - 12B") == "Somebody"
+    assert without_key("12B - Somebody") == "Somebody"  # where R113 put it
+    assert without_key("Track 5 - Somebody") == "Track 5 - Somebody"
+    assert without_key("Somebody - Part 2") == "Somebody - Part 2"
 
 
 def test_a_new_track_gets_the_key_in_its_title(store, processed_track):
@@ -205,9 +217,9 @@ def test_a_time_not_on_a_whole_millisecond_is_not_a_change():
 def test_the_worker_puts_the_current_cues_back_over_an_older_copy(store, processed_track):
     track_id, path = processed_track
     saved = store.get_cues(track_id)
-    older = [Cue(c.pad, c.seconds - 2.0, c.name, c.color) for c in saved if c.pad >= 1]
+    older = [Cue(c.pad, c.seconds + 2.0, c.name, c.color) for c in saved if c.pad >= 1]
     serato.write_cues(path, older, replace=True)
-    store.save_cues(track_id, [Cue(c.pad, c.seconds - 2.0, c.name, c.color) if c.pad >= 1 else c
+    store.save_cues(track_id, [Cue(c.pad, c.seconds + 2.0, c.name, c.color) if c.pad >= 1 else c
                                for c in saved])  # as if the tool had written these once
     store.save_cues(track_id, saved)  # and the current ones since
     worker = Recuer(store, threading.Lock(), embedder=object())
@@ -217,6 +229,7 @@ def test_the_worker_puts_the_current_cues_back_over_an_older_copy(store, process
 
 def test_a_cue_from_serato_renamed_on_the_page_takes_the_names_color(client, store, processed_track):
     track_id, path = processed_track
+    _free_pad_8(store, track_id, path)
     in_file = serato.read_cues(path)
     serato.write_cues(path, in_file + [Cue(8, 99.0, "", "#CC0000")], replace=True)
     Recuer(store, threading.Lock(), embedder=object())._adopt_some(set())
@@ -226,3 +239,16 @@ def test_a_cue_from_serato_renamed_on_the_page_takes_the_names_color(client, sto
     assert r.status_code == 200
     now = next(c for c in store.get_cues(track_id) if c.pad == 8)
     assert now.name.startswith("Breakdown") and (now.by, now.color) == (None, "#00CCCC")
+
+
+def test_the_worker_moves_a_key_in_front_of_the_title_to_its_end(store, processed_track):
+    """R117: titles written as "8A - Song" become "Song - 8A", so they sort by name."""
+    from trackprep.camelot import to_camelot
+    track_id, path = processed_track
+    t = store.get_track(track_id)
+    key = to_camelot(t["analysis"].key)
+    tags = ID3(path)
+    tags.setall("TIT2", [TIT2(encoding=3, text=[f"{key} - {title_text(t['name'])}"])])
+    tags.save(path)
+    assert Recuer(store, threading.Lock(), embedder=object())._title_one(set()) is True
+    assert read_title(path) == f"{title_text(t['name'])} - {key}"

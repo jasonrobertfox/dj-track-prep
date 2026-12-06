@@ -27,14 +27,14 @@ import soundfile as sf
 from trackprep.analysis import SURE_KEY_CORRELATION, analyze
 from trackprep.artwork import choose_art
 from trackprep.config import Settings
-from trackprep.agreement import checked_cues, unsure_names
+from trackprep.agreement import checked_cues, cue_flags
 from trackprep.cues import MODEL_VERSION, START_PAD, paint, palette
 from trackprep.structure import stems_folder
 from trackprep.loudness import STEP_DB, level
 from trackprep.models import Analysis, Cue, Leveling, Metadata, TrackName
 from trackprep.flags import (
     FLAG_NO_NAME, FLAG_NAME_GUESSED, FLAG_NO_MOODS, FLAG_NO_KEY, FLAG_WEAK_KEY,
-    FLAG_NO_TEMPO, FLAG_LONG, FLAG_SHORT, FLAG_NOT_LEVELED, FLAG_UNSURE_CUES,
+    FLAG_NO_TEMPO, FLAG_LONG, FLAG_SHORT, FLAG_NOT_LEVELED,
 )
 from trackprep.moods import Embedder, MoodModel, baseline_from
 from trackprep.progress import UNPACKING, Progress
@@ -193,7 +193,7 @@ class Pipeline:
             track_id = self._save(file_hash, final, name, analysis, cues, vec, moods, art_source,
                                   cover_hash, leveling,
                                   _flags(name, name_source, analysis, leveling, moods)
-                                  + cue_flags(cues))
+                                  + cue_flags(cues, analysis.bpm))
         except _Park as e:
             return self._park(inbox_file, e.reason)
         except Exception:
@@ -395,10 +395,6 @@ def _with_the_files_own_start(cues: list[Cue], kept: float | None, duration: flo
             if c.pad == START_PAD and round(c.seconds, 3) != kept else c for c in cues]
 
 
-def cue_flags(cues: list[Cue]) -> list[str]:
-    """The flag a track earns when some of its cues are only the section model's word."""
-    names = unsure_names(cues)
-    return [FLAG_UNSURE_CUES.format(names=", ".join(names))] if names else []
 
 
 def key_flags(analysis: Analysis) -> list[str]:

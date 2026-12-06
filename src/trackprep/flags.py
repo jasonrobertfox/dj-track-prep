@@ -36,6 +36,10 @@ def check_flags(flags: list[str], result: dict, first_key: str | None) -> list[s
     return kept
 FLAG_UNSURE_CUES = "Cues marked ? are a guess; nothing else heard a change there: {names}."
 UNSURE_CUES_START = "Cues marked ?"  # how every unsure-cues flag begins
+# The first breakdown to the drop out of it is normally 32 bars (R117).
+FLAG_BREAKDOWN_BARS = "Breakdown to drop is {bars} bars, not the standard 32. Listen to it."
+BREAKDOWN_BARS_START = "Breakdown to drop is"
+CUE_FLAG_STARTS = (UNSURE_CUES_START, BREAKDOWN_BARS_START)  # the flags that follow the cues
 FLAG_LONG = "A long one ({minutes} minutes): cue placement is rougher."
 FLAG_SHORT = "Very short ({seconds} seconds). Is it a whole song?"
 FLAG_NOT_LEVELED = "Not leveled: {note}."

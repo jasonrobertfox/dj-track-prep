@@ -1026,6 +1026,43 @@ Made with Jason in Claude Code, after the first build.
     `DJ Music\mix-pairs.txt` for now), a key filter.
   *If wrong:* a creation date Google Drive reset (a re-download of the whole Drive) would
   put every older song on that day; the order among them would still follow processing.
+- **R117 (2026-12-05): key at the end of the title, jobs for pads 1 to 3, breakdown length,
+  name cleanup.** Jason: "we want the key code in the title after not before cause it's
+  impossible to sort", and re-cue every track he has not set by hand with pad 1 "at the
+  first major beat / kick drum", pad 2 the first breakdown, pad 3 the first drop, pad 4 "the
+  next whatever we defaulted to before", and "make sure the breakdown to drop is a standard
+  length of 32 bars, if not it needs to be highlighted".
+  - Title tag: "Song (Remix) - 8A" (was "8A - Song (Remix)", R113). The background worker
+    moves the key on every title that is still the tool's own; a title changed in Serato
+    is left alone, as before. Reading a title takes the key off either end.
+  - Cue model 4. Pad 1 Beat in on every track: the first bar of the first run of four bars
+    with the kick and bass in (bass less than 8 dB under the track's full bass, the same
+    measure as R82). Without bar levels, the first bar (after a beatless opening, the
+    first bar with a beat). Pad 2 the first Breakdown. Pad 3 the Drop out of it: the first
+    drop after the first breakdown, so a drop before any breakdown (a stripped intro, then
+    the kick) does not take it. Pad 4 the most useful of the rest, picked as pads 1 to 4
+    were before: normally the way out. Pads 5 to 8 the rest, in time order.
+  - My calls: a pad whose job nothing fills (no breakdown, no drop) takes the next most
+    useful cue rather than standing empty, since on the 4-pad DDJ-SB2 an empty pad is a
+    lost one; the track's cue names show what is there. Where the kick first comes in on
+    a drop (stripped intro), that bar is pad 1's Beat in and gets no second cue. A pad's
+    job keeps an unsure pick (marked "?").
+  - Breakdown length: the bars from the first Breakdown cue to the first Drop cue after it,
+    whoever placed them. Anything more than a bar off 32 is flagged with the count. Measured
+    on the library before the re-cue (without the second listeners): of 124 tracks with
+    such a pair, 46 are 8 bars, 20 are 16, 9 are 32, the rest scattered. A strict 32 flags
+    about 115 tracks; Jason was asked whether 8 and 16 should pass too. The worker brings
+    every track's cue flags up to the current rule once a run from the cues it has
+    (`Recuer._flag_one`), so changing the rule needs only a restart. A confirmed track
+    keeps its flags.
+  - Names: a "(192k)" bracket and "(Music Video)" are junk; a title's last " - X" goes when
+    X is the artist or an uploader ("... Records", "... Music"); an uploader as the artist
+    ("Defected Records" / "Fatboy Slim 'Praise You'") gives way to the artist in the title.
+    On the library this changes exactly the six names that came through with these, and no
+    other. Applies to new tracks; the six (and three named by hand) are renamed through the
+    review page's own rename.
+  *If wrong:* the kick measure is the bass band, so a bassline that comes in before the kick
+  puts Beat in early. The 32-bar flag could swamp the flagged list.
 
 Not done yet, agreed or proposed in the same session:
 

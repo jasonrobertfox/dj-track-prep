@@ -20,6 +20,17 @@ def client(settings, store):
         yield c
 
 
+@pytest.fixture
+def processed_track(processed_track, store):
+    """The test track with pad 8 free: the model fills all eight pads on it (R117), and
+    these tests add and drag cues onto an empty pad."""
+    track_id, path = processed_track
+    left = [c for c in store.get_cues(track_id) if c.pad != 8]
+    serato.write_cues(path, left, replace=True)
+    store.save_cues(track_id, left)
+    return track_id, path
+
+
 def on(store, track_id, pad):
     return next((c for c in store.get_cues(track_id) if c.pad == pad), None)
 
@@ -42,7 +53,7 @@ def test_the_row_shows_the_pads_in_order_each_with_its_time(client, processed_tr
     assert pads == sorted(pads) and pads[0] == 0 and pads[1:] == list(range(1, 9))  # with the empty one
     start = on(store, track_id, 0)
     assert f"<small>{int(start.seconds) // 60}:{int(start.seconds) % 60:02d}</small>" in row
-    assert 'class="cue empty" data-pad="8"' in row  # seven hot cues: pad 8 is free
+    assert 'class="cue empty" data-pad="8"' in row  # pad 8 is free (see the fixture)
 
 
 # --- add ------------------------------------------------------------------------------------

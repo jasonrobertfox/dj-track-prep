@@ -147,3 +147,23 @@ def test_format_overlong_name_is_capped():
     name = format_filename(TrackName("A" * 300, "B" * 300, "C" * 300))
     _assert_windows_legal(name)
     assert name.startswith("A")
+
+
+# --- what converter sites and uploaders leave in a name (R117) -------------------------
+
+@pytest.mark.parametrize("artist_tag, title_tag, artist, title, version", [
+    ("Chico Rose x 71 Digits", "Somebody's Watching Me - Spinnin' Records (192k)",
+     "Chico Rose x 71 Digits", "Somebody's Watching Me", None),
+    ("Baby Bash", "Suga Suga ft. Frankie J - Bashtown Music (192k)", "Baby Bash", "Suga Suga ft. Frankie J", None),
+    ("The Magician", "Sunlight feat. Years & Years - The Magician (192k)",
+     "The Magician", "Sunlight feat. Years & Years", None),
+    ("Defected Records", "Fatboy Slim 'Praise You' (Purple Disco Machine Remix)",
+     "Fatboy Slim", "Praise You", "Purple Disco Machine Remix"),
+    ("RALPH FELIX & SDJM", "The Heat (I Wanna Dance With Somebody) (Music Video)",
+     "RALPH FELIX & SDJM", "The Heat (I Wanna Dance With Somebody)", None),
+    # Left alone: a title with a dash of its own, and a bracket that is not a bit rate.
+    ("Artist", "Song - Part 2", "Artist", "Song - Part 2", None),
+    ("Artist", "Song (100k Edit)", "Artist", "Song", "100k Edit"),
+])
+def test_uploader_leftovers_come_off(artist_tag, title_tag, artist, title, version):
+    assert clean_name("x.mp3", artist_tag, title_tag) == TrackName(artist, title, version)

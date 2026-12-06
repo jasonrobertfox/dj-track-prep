@@ -50,8 +50,10 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
   `trackprep reguess` redoes embeddings, mood guesses and missing keys for processed tracks.
 - Key tags are Camelot codes (`8A`); names come from the playlist entry when one clearly
   belongs to the file; each track carries review flags. See R57-R61.
-- Cues, up to eight hot cues: the best four on pads 1 to 4 in time order (Jason's
-  controller is a 4-pad DDJ-SB2), the rest on 5 to 8. The Start is a marker of its own
+- Cues, up to eight hot cues. Pads 1 to 4 (Jason's controller is a 4-pad DDJ-SB2) have
+  jobs (R117): 1 Beat in where the kick first comes in, 2 the first Breakdown, 3 the Drop
+  out of it, 4 the most useful of the rest; the rest on 5 to 8 in time order. A first
+  breakdown to drop that is not 32 bars is flagged. The Start is a marker of its own
   (pad 0 in the record, never a hot cue, R106); it is also kept in the file as the text
   tag `TXXX:TRACKPREP_START` (R107). Names come from one set of
   eight (`cues.NAMES`): Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro, Cue. Do not
@@ -152,7 +154,8 @@ Each of these was a bug or a near miss during the build.
   the real name in one step.
 - **Leveling keeps a change only if every check passes**, and only ever touches the pipeline's
   private working copy. A refusal leaves the track at its own level; it never fails the track.
-- **The title tag starts with the key** ("8A - Song", R113); the file name does not. A title
+- **The title tag ends with the key** ("Song - 8A", R117; it was at the front, R113); the
+  file name does not. A title
   changed in the DJ software is never rewritten.
 - **Never overwrite a cue that exists.** Auto cues fill empty pads only. `rewrite-cues` needs
   `--replace` to do otherwise. The one exception is what Jason does himself on the review page:

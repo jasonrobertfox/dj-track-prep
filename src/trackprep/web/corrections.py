@@ -29,9 +29,10 @@ from trackprep.camelot import from_camelot, to_camelot
 from trackprep.cues import (ADDED, CUE, HOT_NAMES, MAX_CUES, SERATO_COLORS, START_PAD, UNSURE,
                             _parts, as_in_file, color_of, marks, next_name, paint, palette,
                             standard_name, stands_in)
+from trackprep.agreement import with_cue_flags
 from trackprep.flags import (
-    FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME, FLAG_UNSURE_CUES,
-    KEY_SUGGESTED_START, KEYS_DIFFER_START, UNSURE_CUES_START, WEAK_KEY_START,
+    FLAG_NAME_GUESSED, FLAG_NO_KEY, FLAG_NO_MOODS, FLAG_NO_NAME,
+    KEY_SUGGESTED_START, KEYS_DIFFER_START, WEAK_KEY_START,
 )
 from trackprep.models import Cue, Loop, TrackName
 from trackprep.twoway import STALE, adopt
@@ -312,11 +313,8 @@ class Corrections:
                     with contextlib.suppress(OSError, MutagenError, ValueError):
                         write_start(path, shown.seconds)
                 raise
-            unsure = [c.name[: -len(UNSURE)] for c in moved if c.name.endswith(UNSURE)]
-            flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
-            if unsure:
-                flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
-            self.store.set_flags(track_id, flags)
+            self.store.set_flags(track_id, with_cue_flags(track["flags"], moved,
+                                                          track["analysis"].bpm))
 
     # -- saved loops (R108) -------------------------------------------------------------
     # Jason sets these by hand; the tool never picks one. What a track's file holds is the
@@ -571,11 +569,8 @@ class Corrections:
                 log.warning("%s: could not write the cues: %s", path.name, e)
                 raise Conflict(FILE_LOCKED) from e
             self.store.save_cues(track_id, new, removed=removed or [])
-            unsure = [c.name[: -len(UNSURE)] for c in new if c.name.endswith(UNSURE)]
-            flags = [f for f in track["flags"] if not f.startswith(UNSURE_CUES_START)]
-            if unsure:
-                flags.append(FLAG_UNSURE_CUES.format(names=", ".join(unsure)))
-            self.store.set_flags(track_id, flags)
+            self.store.set_flags(track_id, with_cue_flags(track["flags"], new,
+                                                          track["analysis"].bpm))
 
     def _take_serato(self, track_id: int, path) -> list[Cue]:
         """The track's cues, after taking into the record any change made in Serato since

@@ -2,9 +2,10 @@
 
 The start is a marker of its own: where the track begins. It is not a hot cue and takes no
 pad (R106), so all eight pads are for places in the music. Pads 1 to 4 are what a 4-pad
-controller shows, so they hold the four most useful cues, in time order: normally the first
-drop, the first breakdown, the way out and one more. Pads 5 to 8 hold the rest, also in
-time order. A repeat is numbered (Drop 2).
+controller shows, and each has a fixed job (R117): pad 1 is where the kick first comes in
+(Beat in), pad 2 the first Breakdown, pad 3 the Drop out of it, and pad 4 the most useful
+of the rest (normally the way out). A job with nothing to fill it goes to the next most
+useful cue. Pads 5 to 8 hold the rest, in time order. A repeat is numbered (Drop 2).
 
 There is one short, fixed set of names (`NAMES`, R106). Where the kick and bass go is
 measured from the audio: a section with them stripped out is a Breakdown, and the section
@@ -30,7 +31,10 @@ from trackprep.models import Analysis, Cue, Section
 #      model's own bar and kept none.
 #   3  R107: the picks are the same as 2. The start marker is also written into the file
 #      as a tag, and raising the version is how every track gets visited once to get it.
-MODEL_VERSION = 3
+#   4  R117: fixed jobs for pads 1 to 3: Beat in where the kick first comes in and stays
+#      (always, not only after a beatless opening), the first Breakdown, the Drop out of
+#      it. Pad 4 is the most useful of the rest, as pads 1 to 4 were chosen before.
+MODEL_VERSION = 4
 
 MIN_DURATION = 30.0  # seconds; shorter tracks get the start cue only
 MAX_DURATION = 15 * 60.0  # seconds; longer tracks get the start cue only
@@ -41,6 +45,8 @@ MIN_GAP_BARS = 4
 BEATS_PER_BAR = 4
 MAX_CUES = 8
 MAIN_PADS = 4  # the pads a small controller has
+STANDARD_BREAKDOWN_BARS = 32  # first breakdown to the drop out of it (R117)
+BREAKDOWN_SLACK_BARS = 1  # the section model can be a bar out either way
 # A first beat later than this means the track opens without one: the start cue goes to the
 # top of the file and the first bar gets a cue of its own.
 LATE_FIRST_BEAT = 4.0  # seconds
@@ -199,7 +205,8 @@ def drop_spots(a: Analysis) -> list[float]:
 def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
               moved: dict[float, float] | None = None) -> list[Cue]:
     """Choose the start marker (pad 0, not a hot cue) and at most eight hot cues for `a`:
-    the best four on pads 1 to 4 in time order, the rest on pads 5 to 8 in time order.
+    Beat in, the first Breakdown and the Drop out of it on pads 1 to 3, the most useful of
+    the rest on pad 4, and the others on pads 5 to 8 in time order (see `_to_cues`).
 
     `votes` is what `agreement.votes` heard at each of `spots(a)`. A section change that
     got 0 votes is only the section model's word: it is chosen after every other one, and
@@ -239,14 +246,24 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
     def unsure(spot: float) -> bool:
         return votes.get(_snap(spot, a)) == 0
 
-    if beat_in is not None:
-        keep(beat_in, BEAT_IN, BEAT_IN)
+    # Pad 1: where the kick first comes in and stays. Without bar levels to tell, the
+    # first bar (after a beatless opening, the first bar with a beat).
+    kick = _first_kick(a)
+    keep(kick if kick is not None else (beat_in if beat_in is not None else start),
+         BEAT_IN, BEAT_IN)
 
     if len(a.sections) < MIN_SECTIONS:
         _keep_energy_changes(a, keep)
         return _to_cues(start, kept)
 
     later = groups(a)[1:]  # the first group is where the start cue already is
+    # Pads 2 and 3: the first breakdown, and the drop out of it (the first drop after it).
+    breakdown = next((g for g in later if g[2] == BREAKDOWN), None)
+    drop = next((g for g in later if g[2] == DROP and breakdown is not None and g[0] > breakdown[0]),
+                None) or next((g for g in later if g[2] == DROP), None)
+    for group in (breakdown, drop):
+        if group is not None:
+            keep(*group)
     if later:
         keep(*later[-1])  # the place to mix out from: the outro, or whatever comes last
     rounds: dict[str, list[tuple[float, str, str]]] = {}
@@ -260,6 +277,43 @@ def pick_cues(a: Analysis, votes: dict[float, int | None] | None = None,
     for group in sorted(order, key=lambda g: unsure(g[0])):  # stable: the unsure ones last
         keep(*group)
     return _to_cues(start, kept)
+
+
+def _first_kick(a: Analysis) -> float | None:
+    """Where the kick and bass first come in and stay: the first bar of the first run of
+    `MIN_BARS` bars whose bass is not stripped out (less than `THIN_DB` under the track's
+    full bass). None without bar levels, for a track with no bass to go by, or when the
+    bass never stays in."""
+    bars = sorted(a.bar_levels or [])
+    if len(bars) < 2 * MIN_BARS:
+        return None
+    full_level = _percentile([level for _, level, _ in bars], FULL_PERCENTILE)
+    full_bass = _percentile([bass for _, _, bass in bars], FULL_PERCENTILE)
+    if full_level - full_bass > MAX_BASS_UNDER_LEVEL:
+        return None
+    run = 0
+    for i, (_, _, bass) in enumerate(bars):
+        run = run + 1 if bass - full_bass > THIN_DB else 0
+        if run == MIN_BARS:
+            return bars[i - MIN_BARS + 1][0]
+    return None
+
+
+def breakdown_bars(cues: list[Cue], bpm: float) -> int | None:
+    """How many bars from the first Breakdown cue to the first Drop cue after it, whoever
+    placed them; None when there is no such pair or no tempo."""
+    if bpm <= 0:
+        return None
+    def base(c: Cue) -> str:
+        return _parts(standard_name(c.name))[0]
+    hot = sorted((c for c in cues if c.pad != START_PAD), key=lambda c: c.seconds)
+    down = next((c for c in hot if base(c) == BREAKDOWN), None)
+    if down is None:
+        return None
+    up = next((c for c in hot if base(c) == DROP and c.seconds > down.seconds), None)
+    if up is None:
+        return None
+    return round((up.seconds - down.seconds) * bpm / 60.0 / BEATS_PER_BAR)
 
 
 def _start(a: Analysis) -> tuple[float, float | None]:
@@ -585,9 +639,19 @@ def _twins(mine: list[Cue], picks: list[Cue], tolerance: float,
 
 def _to_cues(start: float, kept: list[tuple[float, str, str]]) -> list[Cue]:
     """The start marker, then the hot cues. `kept` is in the order the cues were chosen,
-    most useful first: the first four go on pads 1 to 4 and the rest on the pads after,
-    each set in time order."""
-    ordered = sorted(kept[:MAIN_PADS]) + sorted(kept[MAIN_PADS:])
+    most useful first. Pad 1 is Beat in, pad 2 the first Breakdown, pad 3 the Drop out of
+    it (the first drop after it; with no breakdown, the first drop), pad 4 the most useful
+    of the rest (R117). A pad whose job nothing fills takes the next most useful cue. The
+    rest go on the pads after, in time order."""
+    beat = next((k for k in kept if k[2] == BEAT_IN), None)
+    breakdown = min((k for k in kept if k[2] == BREAKDOWN), default=None)
+    drops = sorted(k for k in kept if k[2] == DROP)
+    drop = next((k for k in drops if breakdown is not None and k[0] > breakdown[0]),
+                drops[0] if drops else None)
+    jobs = [beat, breakdown, drop, None]
+    rest = [k for k in kept if not any(k is j for j in jobs)]
+    main = [job if job is not None else (rest.pop(0) if rest else None) for job in jobs]
+    ordered = [k for k in main if k is not None] + sorted(rest)
     return [Cue(START_PAD, start, START, COLORS[START])] + [
         Cue(pad, seconds, name, COLORS[kind])
         for pad, (seconds, name, kind) in enumerate(ordered, start=1)]

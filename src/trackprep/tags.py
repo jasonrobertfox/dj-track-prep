@@ -44,27 +44,31 @@ _STEP_DB = 1.5  # one global_gain step, as in loudness.STEP_DB
 log = logging.getLogger(__name__)
 
 
-# The key at the front of the title tag (R113): "8A - Song (Remix)". Serato hides the key
-# column in places, so the key shows wherever the title does, and sorting by title sorts by
-# key. Only the title tag carries it; the file name and the record do not.
-_KEY_IN_TITLE = re.compile(r"^(1[0-2]|[1-9])[AB] - ")
+# The key at the end of the title tag (R117): "Song (Remix) - 8A". Serato hides the key
+# column in places, so the key shows wherever the title does. It was at the front (R113),
+# which made sorting by title sort by key; at the end, titles sort by name. Only the title
+# tag carries it; the file name and the record do not.
+_KEY_IN_FRONT = re.compile(r"^(1[0-2]|[1-9])[AB] - ")  # where R113 put it
+_KEY_AT_END = re.compile(r" - (1[0-2]|[1-9])[AB]$")
 _CAMELOT = re.compile(r"(1[0-2]|[1-9])[AB]")
 
 
 def title_text(name: TrackName, key: str | None = None) -> str:
-    """The title tag for `name`: "Title (Version)", with the Camelot `key` in front when
-    there is one: "8A - Title (Version)"."""
+    """The title tag for `name`: "Title (Version)", with the Camelot `key` at the end when
+    there is one: "Title (Version) - 8A"."""
     title = f"{name.title} ({name.version})" if name.version else name.title
-    return f"{key} - {title}" if key and _CAMELOT.fullmatch(key) else title
+    return f"{title} - {key}" if key and _CAMELOT.fullmatch(key) else title
 
 
 def without_key(title: str | None) -> str | None:
-    """A title tag without the key the tool put in front of it."""
-    return _KEY_IN_TITLE.sub("", title, count=1) if title else title
+    """A title tag without the key the tool put at its end, or at its front (R113)."""
+    if not title:
+        return title
+    return _KEY_AT_END.sub("", _KEY_IN_FRONT.sub("", title, count=1), count=1)
 
 
 def read_basic_tags(path: Path) -> tuple[str | None, str | None]:
-    """(artist, title) from the file's ID3 tag, the title without a key in front; None for
+    """(artist, title) from the file's ID3 tag, the title without the key the tool added; None for
     a missing or blank value."""
     try:
         tags = ID3(path)
@@ -203,7 +207,7 @@ def write_name(path: Path, name: TrackName, artwork: bytes | None = None,
                key: str | None = None) -> None:
     """Write only the artist and title (and, when `artwork` is given, the front cover),
     through `atomic.save_atomically`. For a name the owner corrected on the review page.
-    The title gets the Camelot `key` in front when there is one (R113)."""
+    The title gets the Camelot `key` at its end when there is one (R117)."""
     tags, version = _load_keeping_version(path)
     title = title_text(name, key)
     tags.setall("TPE1", [TPE1(encoding=_UTF8, text=[name.artist])])
@@ -215,7 +219,7 @@ def write_name(path: Path, name: TrackName, artwork: bytes | None = None,
 
 def write_key(path: Path, key: str, name: TrackName | None = None) -> None:
     """Write the key tag, through `atomic.save_atomically`. With the track's `name`, the
-    title tag gets the new key in front too, but only when it holds the tool's own title
+    title tag gets the new key at its end too, but only when it holds the tool's own title
     (with any key, or none): a title changed in the DJ software is left as it is (R113)."""
     tags, version = _load_keeping_version(path)
     tags.setall("TKEY", [TKEY(encoding=_UTF8, text=[key])])

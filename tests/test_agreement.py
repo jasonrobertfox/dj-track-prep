@@ -4,7 +4,7 @@ import pytest
 import soundfile as sf
 
 from trackprep import agreement
-from trackprep.agreement import checked_cues, unsure_names, votes
+from trackprep.agreement import checked_cues, cue_flags, unsure_names, votes
 from trackprep.models import Analysis, Cue, Section
 
 SR = 22050
@@ -64,7 +64,7 @@ def test_a_band_change_at_the_spot_is_a_third_vote(two_part_track):
 def test_the_made_up_change_is_marked_in_the_cues(two_part_track):
     path, a = two_part_track
     cues = checked_cues(path, a, Listener())
-    assert [c.name for c in cues] == ["Start", "Verse?", "Chorus"]
+    assert [c.name for c in cues] == ["Start", "Beat in", "Chorus", "Verse?"]
     assert unsure_names(cues) == ["Verse"]
 
 
@@ -96,7 +96,7 @@ def test_a_failed_check_still_gives_the_cues(two_part_track):
     class Broken:
         def clips(self, clips):
             raise RuntimeError("model fell over")
-    assert [c.name for c in checked_cues(path, a, Broken())] == ["Start", "Verse", "Chorus"]
+    assert [c.name for c in checked_cues(path, a, Broken())] == ["Start", "Beat in", "Chorus", "Verse"]
 
 
 def _kick_track(first_kick_beat: int):
@@ -139,9 +139,24 @@ def test_unsure_names_strips_the_mark():
 
 def test_the_pipeline_flags_unsure_cues_by_name():
     from trackprep.flags import UNSURE_CUES_START
-    from trackprep.pipeline import cue_flags
+    from trackprep.pipeline import cue_flags  # the pipeline uses the one in agreement
     cues = [Cue(1, 0.0, "Start", "#CCCCCC"), Cue(2, 9.0, "Chorus 2?", "#CC0000"),
             Cue(3, 40.0, "Inst?", "#CC8800")]
     (flag,) = cue_flags(cues)
     assert flag.startswith(UNSURE_CUES_START) and flag.endswith(": Chorus 2, Inst.")
     assert cue_flags(cues[:1]) == []
+
+
+def test_a_breakdown_that_is_not_32_bars_to_the_drop_is_flagged():
+    from trackprep.agreement import with_cue_flags
+    from trackprep.flags import BREAKDOWN_BARS_START, FLAG_BREAKDOWN_BARS
+    start = Cue(0, 0.0, "Start", "#CCCCCC")
+    cues = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 96.0, "Drop", "#CC0000")]
+    assert cue_flags(cues, 120.0) == [FLAG_BREAKDOWN_BARS.format(bars=16)]  # 32 s at 120 bpm
+    standard = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 128.0, "Drop", "#CC0000")]
+    assert cue_flags(standard, 120.0) == []
+    near = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 130.0, "Drop", "#CC0000")]
+    assert cue_flags(near, 120.0) == []  # 33 bars: the section model can be a bar out
+    # Brought up to date: the old flag goes when the cues change, other flags stay.
+    flags = with_cue_flags(["Other.", FLAG_BREAKDOWN_BARS.format(bars=16)], standard, 120.0)
+    assert flags == ["Other."] and not any(f.startswith(BREAKDOWN_BARS_START) for f in flags)

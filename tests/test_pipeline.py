@@ -54,7 +54,7 @@ def test_happy_path(pipeline, settings, store, make_mp3):
     tags = mutagen.id3.ID3(r.final_path)
     assert tags["COMM::eng"].text[0].startswith("E")
     assert tags["TCON"].text[0] == "chill"
-    assert tags["TPE1"].text[0] == "Artist" and tags["TIT2"].text[0] == "11B - Song"  # key in front (R113)
+    assert tags["TPE1"].text[0] == "Artist" and tags["TIT2"].text[0] == "Song - 11B"  # key at the end (R117)
 
 
 def test_store_gets_the_whole_record(pipeline, settings, store, make_mp3):

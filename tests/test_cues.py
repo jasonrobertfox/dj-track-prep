@@ -1,6 +1,7 @@
 from dataclasses import replace
 
-from trackprep.cues import NAMES, groups, hot_cues, pick_cues, short_name, spots, standard_name
+from trackprep.cues import (NAMES, breakdown_bars, groups, hot_cues, pick_cues, short_name, spots,
+                            standard_name)
 from trackprep.models import Analysis, Cue, Section
 
 BLOCK = 16.0  # 8 bars at 120 bpm
@@ -28,9 +29,12 @@ def flat_analysis(duration: float, sections=None) -> Analysis:
     return _analysis(duration, sections=sections)
 
 
-def _named(a: Analysis, votes=None, moved=None) -> list[tuple[str, float]]:
-    """(name, seconds) in time order, whatever pad each is on."""
-    return sorted(((c.name, c.seconds) for c in pick_cues(a, votes, moved)), key=lambda c: c[1])
+def _named(a: Analysis, votes=None, moved=None, beat=False) -> list[tuple[str, float]]:
+    """(name, seconds) in time order, whatever pad each is on. Every track has a Beat in
+    cue on pad 1 (R117); it is left out unless `beat`, so a test of section names reads
+    only the sections."""
+    return sorted(((c.name, c.seconds) for c in pick_cues(a, votes, moved)
+                   if beat or c.name != "Beat in"), key=lambda c: c[1])
 
 
 def _pads(a: Analysis, votes=None) -> list[tuple[int, str]]:
@@ -42,19 +46,21 @@ def _secs(*spans):
     return [Section(s, e, label) for s, e, label in spans]
 
 
-def test_the_best_four_are_on_pads_one_to_four_and_the_rest_follow(labelled_analysis):
+def test_pads_one_to_three_have_jobs_and_the_rest_follow(labelled_analysis):
     # intro 0-32, verse 32-64, chorus 64-96, break 96-128, chorus 128-160, bridge 160-192, outro 192-224
+    # Pad 1 Beat in, pad 2 the first breakdown; no drop, so pad 3 takes the most useful of
+    # the rest (the way out) and pad 4 the next. Pads 5 on are in time order (R117).
     cues = pick_cues(labelled_analysis)
     assert [(c.pad, c.name, c.seconds) for c in cues] == [
-        (0, "Start", 0.0), (1, "Verse", 32.0), (2, "Chorus", 64.0), (3, "Breakdown", 96.0),
-        (4, "Outro", 192.0), (5, "Chorus 2", 128.0), (6, "Breakdown 2", 160.0)]
+        (0, "Start", 0.0), (1, "Beat in", 0.0), (2, "Breakdown", 96.0), (3, "Outro", 192.0),
+        (4, "Chorus", 64.0), (5, "Verse", 32.0), (6, "Chorus 2", 128.0), (7, "Breakdown 2", 160.0)]
 
 
 def test_the_start_is_a_marker_of_its_own_and_takes_no_pad(labelled_analysis):
     cues = pick_cues(labelled_analysis)
     assert cues[0] == Cue(0, 0.0, "Start", "#CCCCCC")
     hot = hot_cues(cues)
-    assert "Start" not in [c.name for c in hot] and [c.pad for c in hot] == [1, 2, 3, 4, 5, 6]
+    assert "Start" not in [c.name for c in hot] and [c.pad for c in hot] == [1, 2, 3, 4, 5, 6, 7]
 
 
 def test_every_name_is_from_the_one_standard_set(labelled_analysis):
@@ -83,22 +89,21 @@ def test_an_intro_the_model_hears_later_on_gets_no_cue():
     assert [n for n, _ in _named(a)] == ["Start", "Verse", "Chorus", "Outro"]
 
 
-def test_each_set_of_pads_is_in_time_order(labelled_analysis):
-    cues = hot_cues(pick_cues(labelled_analysis))
-    for pads in (cues[:4], cues[4:]):
-        assert [c.seconds for c in pads] == sorted(c.seconds for c in pads)
+def test_pads_five_on_are_in_time_order(labelled_analysis):
+    cues = hot_cues(pick_cues(labelled_analysis))[4:]
+    assert [c.seconds for c in cues] == sorted(c.seconds for c in cues)
 
 
 def test_fewer_than_four_cues_fill_the_pads_from_one():
     a = _analysis(sections=_secs((0, 96, "intro"), (96, 224, "chorus")))
-    assert _pads(a) == [(0, "Start"), (1, "Chorus")]
+    assert _pads(a) == [(0, "Start"), (1, "Beat in"), (2, "Chorus")]
 
 
 def test_a_beat_in_cue_is_one_of_the_best_four(labelled_analysis):
     a = replace(labelled_analysis, beats=[b for b in labelled_analysis.beats if b >= 17.5],
                 downbeats=[d for d in labelled_analysis.downbeats if d >= 18.0])
-    assert _pads(a)[:5] == [(0, "Start"), (1, "Beat in"), (2, "Chorus"), (3, "Breakdown"),
-                            (4, "Outro")]
+    assert _pads(a)[:5] == [(0, "Start"), (1, "Beat in"), (2, "Breakdown"), (3, "Outro"),
+                            (4, "Chorus")]
 
 
 # --- drops and breakdowns, from where the bass goes ----------------------------------------
@@ -122,7 +127,7 @@ def test_a_stripped_section_is_a_breakdown_and_the_return_is_a_drop():
     # The drop runs on through the full "chorus" after it; the full verse is its own cue.
     assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Breakdown", 64.0), ("Drop", 96.0),
                          ("Verse", 160.0), ("Outro", 192.0)]
-    assert _pads(a)[:5] == [(0, "Start"), (1, "Chorus"), (2, "Breakdown"), (3, "Drop"),
+    assert _pads(a)[:5] == [(0, "Start"), (1, "Beat in"), (2, "Breakdown"), (3, "Drop"),
                             (4, "Outro")]
 
 
@@ -134,7 +139,10 @@ def test_drops_and_breakdowns_are_numbered():
 def test_the_beat_coming_in_after_a_stripped_intro_is_a_drop():
     a = _analysis(sections=_secs((0, 32, "intro"), (32, 128, "chorus"), (128, 224, "verse")),
                   bar_levels=_bars(224.0, thin=[(0, 32)]))
-    assert _named(a)[1] == ("Drop", 32.0)
+    assert [(start, name) for start, name, _ in groups(a)][1] == (32.0, "Drop")
+    # The kick comes in for the first time right there, so pad 1's Beat in marks it and
+    # the drop is not a second cue on the same bar (R117).
+    assert _named(a, beat=True)[1] == ("Beat in", 32.0)
 
 
 def test_the_beat_first_coming_in_on_a_verse_is_not_a_drop():
@@ -152,7 +160,10 @@ def test_a_stripped_opening_keeps_the_models_words():
     a = _analysis(sections=sections, bar_levels=_bars(224.0, thin=[(0, 64)]))
     # The stripped "chorus" before anything full is not a breakdown; the first full section
     # is a drop here because the model calls it an instrumental.
-    assert _named(a) == [("Start", 0.0), ("Chorus", 32.0), ("Drop", 64.0), ("Outro", 160.0)]
+    assert [(start, name) for start, name, _ in groups(a)][1:] == [
+        (32.0, "Chorus"), (64.0, "Drop"), (160.0, "Outro")]
+    assert _named(a, beat=True) == [("Start", 0.0), ("Chorus", 32.0), ("Beat in", 64.0),
+                                    ("Outro", 160.0)]
 
 
 def test_a_stripped_run_that_lasts_to_the_end_is_the_outro():
@@ -219,7 +230,7 @@ def test_a_beat_that_comes_in_within_four_bars_still_gets_its_beat_in_cue(labell
     # the only thing a pad can start the beat from. It is not dropped for being near it.
     a = replace(labelled_analysis, beats=[b for b in labelled_analysis.beats if b >= 6.0],
                 downbeats=[d for d in labelled_analysis.downbeats if d >= 6.0])
-    assert _named(a)[:2] == [("Start", 0.0), ("Beat in", 6.0)]
+    assert _named(a, beat=True)[:2] == [("Start", 0.0), ("Beat in", 6.0)]
 
 
 def test_a_track_with_no_bass_to_go_by_keeps_the_models_words():
@@ -321,15 +332,15 @@ def test_spots_are_where_the_sections_change(labelled_analysis):
 
 def test_a_change_nothing_else_heard_is_marked_and_chosen_last(labelled_analysis):
     votes = {32.0: 2, 64.0: 0, 96.0: 1, 128.0: 2, 160.0: 1, 192.0: 2}
-    # The first chorus got no votes, so the second one takes its place among the best four.
+    # The first chorus got no votes, so the second one takes its place on pad 4.
     assert _pads(labelled_analysis, votes) == [
-        (0, "Start"), (1, "Verse"), (2, "Breakdown"), (3, "Chorus 2"), (4, "Outro"),
-        (5, "Chorus?"), (6, "Breakdown 2")]
+        (0, "Start"), (1, "Beat in"), (2, "Breakdown"), (3, "Outro"), (4, "Chorus 2"),
+        (5, "Verse"), (6, "Chorus?"), (7, "Breakdown 2")]
 
 
 def test_an_unsure_way_out_keeps_its_pad_but_is_marked(labelled_analysis):
     votes = dict.fromkeys(spots(labelled_analysis), 2) | {192.0: 0}
-    assert (4, "Outro?") in _pads(labelled_analysis, votes)
+    assert (3, "Outro?") in _pads(labelled_analysis, votes)
 
 
 def test_a_spot_that_could_not_be_checked_is_not_marked(labelled_analysis):
@@ -342,7 +353,7 @@ def test_unsure_cues_are_the_first_to_go_when_pads_run_out():
               "chorus", "inst", "chorus", "outro"]
     a = _analysis(duration=384.0, sections=[Section(i * 32.0, (i + 1) * 32.0, label)
                                              for i, label in enumerate(labels)])
-    votes = dict.fromkeys(spots(a), 2) | {64.0: 0, 160.0: 0}  # first chorus, the break
+    votes = dict.fromkeys(spots(a), 2) | {64.0: 0, 224.0: 0}  # first chorus, third verse
     names = [c.name for c in hot_cues(pick_cues(a, votes))]
     assert len(names) == 8 and not any(n.endswith("?") for n in names)
 
@@ -425,7 +436,7 @@ def test_long_track_gets_only_the_start(labelled_analysis):
 
 
 def test_exactly_fifteen_minutes_is_not_too_long(labelled_analysis):
-    assert len(pick_cues(replace(labelled_analysis, duration=15 * 60.0))) == 7
+    assert len(pick_cues(replace(labelled_analysis, duration=15 * 60.0))) == 8
 
 
 def test_a_cue_within_four_bars_of_a_kept_one_is_dropped_alone():
@@ -462,7 +473,7 @@ def test_a_first_bar_far_from_the_first_beat_is_not_the_start(labelled_analysis)
 def test_a_beatless_opening_gets_start_at_the_top_and_a_beat_in_cue(labelled_analysis):
     a = replace(labelled_analysis, beats=[b for b in labelled_analysis.beats if b >= 17.5],
                 downbeats=[d for d in labelled_analysis.downbeats if d >= 18.0])
-    assert _named(a)[:3] == [("Start", 0.0), ("Beat in", 18.0), ("Verse", 32.0)]
+    assert _named(a, beat=True)[:3] == [("Start", 0.0), ("Beat in", 18.0), ("Verse", 32.0)]
     assert pick_cues(a)[0] == Cue(0, 0.0, "Start", "#CCCCCC")
 
 
@@ -477,3 +488,37 @@ def test_empty_grid_gives_start_at_zero(labelled_analysis):
 def test_no_tempo_gets_only_the_start(labelled_analysis):
     # Analysis reports bpm 0.0 when it found no beat grid; nothing tempo-based can be placed.
     assert _named(replace(labelled_analysis, bpm=0.0)) == [("Start", 0.0)]
+
+
+# --- the pads' jobs (R117) ---------------------------------------------------------------
+
+def test_beat_in_is_where_the_kick_first_comes_in_and_stays():
+    # A stripped intro until 16 s, a one-bar hit at 4 s that does not stay.
+    bars = [(t, lv, b + (20.0 if t == 4.0 else 0.0)) for t, lv, b in _bars(224.0, thin=[(0, 16)])]
+    a = _analysis(sections=_secs(*DANCE), bar_levels=bars)
+    assert _pads(a)[1] == (1, "Beat in")
+    assert pick_cues(a)[1].seconds == 16.0
+
+
+def test_pad_three_is_the_drop_out_of_the_first_breakdown_not_an_earlier_drop():
+    # Stripped intro, a drop at 32, the first breakdown at 96, the drop out of it at 128.
+    sections = _secs((0, 32, "intro"), (32, 96, "chorus"), (96, 128, "verse"), (128, 192, "chorus"),
+                     (192, 224, "outro"))
+    a = _analysis(sections=sections, bar_levels=_bars(224.0, thin=[(0, 32), (96, 128)]))
+    cues = {c.pad: (c.name, c.seconds) for c in pick_cues(a)}
+    assert cues[2] == ("Breakdown", 96.0) and cues[3] == ("Drop 2", 128.0)
+
+
+def test_an_unsure_breakdown_keeps_its_pad():
+    a = _analysis(sections=_secs(*DANCE), bar_levels=_bars(224.0, thin=[(64, 96)]))
+    votes = dict.fromkeys(spots(a), 2) | {64.0: 0}
+    assert (2, "Breakdown?") in _pads(a, votes)
+
+
+def test_breakdown_bars_counts_from_the_first_breakdown_to_the_drop_after_it():
+    cues = [Cue(0, 0.0, "Start", "#CCCCCC"), Cue(1, 2.0, "Beat in", "#CC0000"),
+            Cue(2, 64.0, "Breakdown?", "#CC0000"), Cue(3, 128.0, "Drop", "#CC0000"),
+            Cue(4, 40.0, "Drop", "#CC0000")]
+    assert breakdown_bars(cues, 120.0) == 32  # 64 s at 120 bpm; the earlier drop does not count
+    assert breakdown_bars(cues[:3], 120.0) is None
+    assert breakdown_bars(cues, 0.0) is None

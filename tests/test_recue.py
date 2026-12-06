@@ -91,7 +91,7 @@ def test_a_track_from_the_model_with_start_on_pad_one_loses_only_that_pad(store,
     """The move to cue model 2: a track saved with Start as hot cue 1 comes out with the
     start as its own marker, the same cues one pad down, and nothing else changed."""
     track_id, path = processed_track
-    v2 = store.get_cues(track_id)
+    v2 = [c for c in store.get_cues(track_id) if c.pad < 8]  # one pad free to move down into
     v1 = [Cue(c.pad + 1, c.seconds, c.name, c.color) for c in v2]
     serato.write_cues(path, v1, replace=True)
     store.save_cues(track_id, v1)
@@ -215,3 +215,25 @@ def test_an_older_page_can_open_a_record_with_a_field_it_does_not_know(store, pr
         data["something_newer"] = [1, 2, 3]
         store._db.execute("UPDATE tracks SET analysis = ? WHERE id = ?", (json.dumps(data), track_id))
     assert store.get_track(track_id)["analysis"].bpm == data["bpm"]
+
+
+def test_the_worker_brings_cue_flags_up_to_the_current_rules(store, processed_track):
+    """R117: the flags follow the cues the track has, without a re-pick; a confirmed track
+    keeps the flags it has."""
+    from trackprep.agreement import cue_flags
+    track_id, _ = processed_track
+    t = store.get_track(track_id)
+    want = cue_flags(store.get_cues(track_id), t["analysis"].bpm)
+    store.set_flags(track_id, ["Cues marked ? are a guess; nothing else heard a change there: Old."])
+    worker = Recuer(store, threading.Lock(), embedder=object())
+    assert worker._flag_one(set()) is True
+    assert store.get_track(track_id)["flags"] == want
+    assert worker._flag_one(set()) is False  # once a run
+
+
+def test_a_confirmed_track_keeps_its_flags(store, processed_track):
+    track_id, _ = processed_track
+    words, energy, _ = store.get_tags(track_id)
+    store.set_tags(track_id, words, energy, confirmed=True)
+    store.set_flags(track_id, ["Cues marked ? are a guess; nothing else heard a change there: Old."])
+    assert Recuer(store, threading.Lock(), embedder=object())._flag_one(set()) is False

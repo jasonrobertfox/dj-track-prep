@@ -16,12 +16,21 @@ _JUNK_PHRASES = sorted(
     [
         "official video", "official music video", "official audio", "official",
         "lyrics", "lyric video", "audio", "hq", "hd", "4k", "visualizer", "free download",
+        "music video", "video",
     ],
     key=len,
     reverse=True,
 )
 _JUNK_ALT = "|".join(re.escape(p) for p in _JUNK_PHRASES)
 _KBPS = r"\d+\s?kbps"
+# "(192k)": the bit rate a converter site leaves in brackets (R117). Only a whole bracket.
+_BRACKET_KBPS = re.compile(r"\d{2,3}\s?k", re.IGNORECASE)
+# An uploader's name: a label or channel, not the artist (R117). "Spinnin' Records",
+# "Bashtown Music", "Defected Records".
+_UPLOADER = re.compile(r"\b(?:records|recordings|music|official|tv|channel)$", re.IGNORECASE)
+# "Fatboy Slim 'Praise You'": the artist, then the title in quotes, as a label's channel
+# names an upload.
+_QUOTED_TITLE = re.compile(r"^(.+?)\s+['‘’\"“](.+?)['‘’\"”]\s*$")
 
 _JUNK_WORDS = re.compile(rf"\b(?:{_JUNK_ALT}|{_KBPS})\b", re.IGNORECASE)
 _BARE_KBPS = re.compile(rf"\b{_KBPS}\b", re.IGNORECASE)
@@ -62,7 +71,27 @@ def clean_name(filename: str, artist_tag: str | None, title_tag: str | None) -> 
     artist = artist or file_artist
     title = title or file_title
     version = version or file_version
+    artist, title = _without_uploader(artist, title)
     return TrackName(artist or UNKNOWN_ARTIST, title or UNKNOWN_TITLE, version)
+
+
+def _without_uploader(artist: str, title: str) -> tuple[str, str]:
+    """Undo what an uploader adds to a name (R117). "Song - Spinnin' Records" or "Song -
+    The Artist" loses the tail; "Defected Records" as the artist of "Fatboy Slim 'Praise
+    You'" (or "Fatboy Slim - Praise You") gives way to the artist in the title."""
+    if artist and _UPLOADER.search(artist):
+        quoted = _QUOTED_TITLE.match(title)
+        parts = _SEPARATOR.split(title, maxsplit=1)
+        if quoted:
+            return _clean_field(quoted.group(1)), _clean_field(quoted.group(2))
+        if len(parts) == 2:
+            return _clean_field(parts[0]), _clean_field(parts[1])
+    parts = _SEPARATOR.split(title)
+    if len(parts) > 1:
+        tail = parts[-1].strip()
+        if tail.casefold() == artist.casefold() or _UPLOADER.search(tail):
+            title = _clean_field(title[: title.rfind(parts[-1])].rstrip(_EDGE_PUNCT))
+    return artist, title
 
 
 def format_filename(name: TrackName) -> str:
@@ -124,6 +153,8 @@ def _extract_version(text: str) -> tuple[str, str | None]:
 
 def _is_junk(inner: str, square: bool) -> bool:
     if square and _DOMAIN.search(inner):
+        return True
+    if _BRACKET_KBPS.fullmatch(inner.strip()):
         return True
     return _JUNK_WORDS.sub("", inner).strip(_EDGE_PUNCT + ".") == ""
 
