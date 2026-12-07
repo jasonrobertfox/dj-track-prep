@@ -45,7 +45,9 @@ MIN_GAP_BARS = 4
 BEATS_PER_BAR = 4
 MAX_CUES = 8
 MAIN_PADS = 4  # the pads a small controller has
-STANDARD_BREAKDOWN_BARS = 32  # first breakdown to the drop out of it (R117)
+# First breakdown to the drop out of it: a phrase of 8, 16 or 32 bars passes (R117; Jason
+# chose these three over 32 alone, which flagged about 115 of his tracks).
+STANDARD_BREAKDOWN_BARS = (8, 16, 32)
 BREAKDOWN_SLACK_BARS = 1  # the section model can be a bar out either way
 # A first beat later than this means the track opens without one: the start cue goes to the
 # top of the file and the first bar gets a cue of its own.

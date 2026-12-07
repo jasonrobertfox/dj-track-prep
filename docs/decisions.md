@@ -1051,7 +1051,8 @@ Made with Jason in Claude Code, after the first build.
     whoever placed them. Anything more than a bar off 32 is flagged with the count. Measured
     on the library before the re-cue (without the second listeners): of 124 tracks with
     such a pair, 46 are 8 bars, 20 are 16, 9 are 32, the rest scattered. A strict 32 flags
-    about 115 tracks; Jason was asked whether 8 and 16 should pass too. The worker brings
+    about 115 tracks; Jason was asked whether 8 and 16 should pass too, and chose "8, 16 or
+  32 bars" (2026-12-07). The flag now reads "not 8, 16 or 32". The worker brings
     every track's cue flags up to the current rule once a run from the cues it has
     (`Recuer._flag_one`), so changing the rule needs only a restart. A confirmed track
     keeps its flags.

@@ -102,12 +102,12 @@ def unsure_names(cues: list[Cue]) -> list[str]:
 
 def cue_flags(cues: list[Cue], bpm: float = 0.0) -> list[str]:
     """The flags a track's cues earn: some are only the section model's word, or the first
-    breakdown to the drop out of it is not the standard 32 bars (R117)."""
+    breakdown to the drop out of it is not a phrase of 8, 16 or 32 bars (R117)."""
     from trackprep.flags import FLAG_BREAKDOWN_BARS, FLAG_UNSURE_CUES
     names = unsure_names(cues)
     found = [FLAG_UNSURE_CUES.format(names=", ".join(names))] if names else []
     bars = breakdown_bars(cues, bpm)
-    if bars is not None and abs(bars - STANDARD_BREAKDOWN_BARS) > BREAKDOWN_SLACK_BARS:
+    if bars is not None and all(abs(bars - n) > BREAKDOWN_SLACK_BARS for n in STANDARD_BREAKDOWN_BARS):
         found.append(FLAG_BREAKDOWN_BARS.format(bars=bars))
     return found
 

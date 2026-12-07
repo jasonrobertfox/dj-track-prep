@@ -53,7 +53,7 @@ reopened by adding a downloader, a ripper, or a hook into a converter website.
 - Cues, up to eight hot cues. Pads 1 to 4 (Jason's controller is a 4-pad DDJ-SB2) have
   jobs (R117): 1 Beat in where the kick first comes in, 2 the first Breakdown, 3 the Drop
   out of it, 4 the most useful of the rest; the rest on 5 to 8 in time order. A first
-  breakdown to drop that is not 32 bars is flagged. The Start is a marker of its own
+  breakdown to drop that is not 8, 16 or 32 bars is flagged. The Start is a marker of its own
   (pad 0 in the record, never a hot cue, R106); it is also kept in the file as the text
   tag `TXXX:TRACKPREP_START` (R107). Names come from one set of
   eight (`cues.NAMES`): Start, Beat in, Verse, Chorus, Drop, Breakdown, Outro, Cue. Do not

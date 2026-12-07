@@ -147,16 +147,19 @@ def test_the_pipeline_flags_unsure_cues_by_name():
     assert cue_flags(cues[:1]) == []
 
 
-def test_a_breakdown_that_is_not_32_bars_to_the_drop_is_flagged():
+def test_a_breakdown_that_is_not_8_16_or_32_bars_to_the_drop_is_flagged():
     from trackprep.agreement import with_cue_flags
     from trackprep.flags import BREAKDOWN_BARS_START, FLAG_BREAKDOWN_BARS
     start = Cue(0, 0.0, "Start", "#CCCCCC")
-    cues = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 96.0, "Drop", "#CC0000")]
-    assert cue_flags(cues, 120.0) == [FLAG_BREAKDOWN_BARS.format(bars=16)]  # 32 s at 120 bpm
+    cues = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 88.0, "Drop", "#CC0000")]
+    assert cue_flags(cues, 120.0) == [FLAG_BREAKDOWN_BARS.format(bars=12)]  # 24 s at 120 bpm
+    for phrase in (16.0, 32.0, 64.0):  # 8, 16 and 32 bars pass
+        ok = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 64.0 + phrase, "Drop", "#CC0000")]
+        assert cue_flags(ok, 120.0) == []
     standard = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 128.0, "Drop", "#CC0000")]
     assert cue_flags(standard, 120.0) == []
     near = [start, Cue(2, 64.0, "Breakdown", "#CC0000"), Cue(3, 130.0, "Drop", "#CC0000")]
     assert cue_flags(near, 120.0) == []  # 33 bars: the section model can be a bar out
     # Brought up to date: the old flag goes when the cues change, other flags stay.
-    flags = with_cue_flags(["Other.", FLAG_BREAKDOWN_BARS.format(bars=16)], standard, 120.0)
+    flags = with_cue_flags(["Other.", FLAG_BREAKDOWN_BARS.format(bars=12)], standard, 120.0)
     assert flags == ["Other."] and not any(f.startswith(BREAKDOWN_BARS_START) for f in flags)
