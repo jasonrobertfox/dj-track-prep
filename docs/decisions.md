@@ -1066,8 +1066,10 @@ Made with Jason in Claude Code, after the first build.
   puts Beat in early. The 32-bar flag could swamp the flagged list.
 - **R118 (2026-12-07): a countdown to the next cue, and the duplicates out.** Jason: "include
   a beat/bar countdown to the next cue point".
-  - On the review page's deck, beside the time: "Next D Drop: 7 bars 3 beats", counted on
-    the track's beat grid, four beats to the bar, bright in the last bar. It reads the cues
+  - On the review page's deck, beside the time: "D in 28", the beats left on the track's
+    beat grid, bright in the last bar. First built as bars and beats; Jason: "should just
+    be beats total ... next to the time not bouncing around everywhere cause of line
+    breaks", so it is beats only, short, and held on the time's line at a fixed width. It reads the cues
     off the row's pads, so a cue he has just moved counts at once. Without a beat grid it
     counts seconds. Not in Serato: the tool cannot add to Serato's own display.
   - Duplicates: seven songs were in twice ("(2)"). Each pair was checked to be the same

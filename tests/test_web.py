@@ -690,10 +690,11 @@ def test_the_deck_can_switch_stems_on_and_off(client, track):
     assert "loadStems" in page and "setStem" in page  # the exact player mixes them
 
 
-def test_the_deck_counts_down_to_the_next_cue_in_bars_and_beats(client, track):
-    """R118: beside the time, "Next D Drop: 7 bars 3 beats", read off the row's pads."""
+def test_the_deck_counts_down_to_the_next_cue_in_beats(client, track):
+    """R118: beside the time, "D in 28", read off the row's pads."""
     page = client.get("/").text
-    assert 'class="next"' in page and "function countdown(" in page
+    assert '<span class="clock"><span class="at">' in page and 'class="next"' in page
+    assert "function countdown(" in page
     assert "button.cue:not(.empty)" in page  # what it reads: the pads
 
 
