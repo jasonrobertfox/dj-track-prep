@@ -533,7 +533,7 @@ function showDeck() {
   const live = Exact.loaded === d.id && Exact.loop;
   if (d.loop && !live) d.loop = null;
   else if (live && !d.loop) Exact.clearLoop();
-  box.querySelector(".loopfrom").textContent = d.sel !== null ? "from " + d.name + ":" : "from the line:";
+  box.querySelector(".loopfrom").textContent = "from the line:";
   box.querySelector(".loopsave").hidden = !d.loop || d.loop.slot !== null;
   box.querySelector(".loopoff").hidden = !d.loop;
   for (const b of box.querySelectorAll(".loopshift")) b.hidden = !d.loop;
@@ -766,16 +766,17 @@ function wireDeck(d) {
       return;
     }
     if (b.dataset.loop && g) {
-      // A loop of that many bars, from the cue being worked on or else from the line. Its
-      // length is that many bars of this track's own beats, so it comes round on the beat.
+      // A loop of that many bars from wherever the line is (R119; it was from the cue being
+      // worked on, R108; Jason: "should just be from wherever"). Its length is that many bars
+      // of this track's own beats, so it comes round on the beat.
       const going = d.loop && Exact.loaded === d.id && Exact.loop ? d.loop : null;
       // With a loop going round, the count changes that loop: same start, new length.
-      const from = going ? going.a : d.sel !== null ? (d.pending === null ? d.from : d.pending) : deckPos();
+      const from = going ? going.a : deckPos();
       const beats = g.beats, count = Math.round(4 * +b.dataset.loop);  // four beats to the bar
       if (beats.length < 2) { loopNote(d, "No beats were found in this track, so a loop cannot be counted in bars."); return; }
       let i = 0;
       for (let k = 1; k < beats.length; k++) if (Math.abs(beats[k] - from) < Math.abs(beats[i] - from)) i = k;
-      const a = going ? going.a : d.sel === null && snap ? beats[i] : from;
+      const a = going ? going.a : snap ? beats[i] : from;
       // The grid's very first beat may be one pulled in to 0:00, so the gap after it can
       // be short: the length is measured from the second beat then.
       const j = i === 0 && count + 1 < beats.length ? 1 : i;

@@ -1078,6 +1078,11 @@ Made with Jason in Claude Code, after the first build.
     page's Remove; the copy kept lost its "(2)".
   - Loops were not changed (Jason asked why they had been): a loop of any length is In then
     Out, with Snap to beat off for one that is not on a beat (R112).
+- **R119 (2026-12-07): a counted loop starts from the line.** Jason: "loop from drop or
+  whatever cue seems new that should just be from wherever". Since R108 a bar count started
+  the loop at the cue selected on the deck, and the deck opens on a cue when one is tapped,
+  so the loop jumped there. Now it starts where the line is (on the nearest beat with Snap
+  on), cue selected or not. A loop going round still keeps its start when the count changes.
 
 Not done yet, agreed or proposed in the same session:
 
