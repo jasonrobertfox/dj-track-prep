@@ -122,6 +122,9 @@
   .deck { margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
   .deck .what { font-size: .9em; flex-basis: 100%; }
   .deck .at { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 5.5em; }
+  /* The countdown to the next cue, in bars and beats (R118); brighter in its last bar. */
+  .deck .next { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 11em; }
+  .deck .next.soon { color: var(--accent); font-weight: bold; }
   .deck .tip { color: var(--muted); font-size: .85em; margin: 8px 0 0; }
   .deck .shut { margin-left: auto; }
   .deck .stem { border-color: var(--accent); background: var(--accent); color: #000; font-weight: 600; }
@@ -379,7 +382,7 @@ const ZOOMS = [2, 4, 8, 16, 32];  // bars across the close-up
 const DECK_HTML =
   '<canvas class="zoom"></canvas>' +
   '<div class="lyric" aria-live="off"></div>' +
-  '<div class="moves"><button type="button" class="pp" aria-label="Play or pause">&#9654;</button><span class="at">0:00.00</span>' +
+  '<div class="moves"><button type="button" class="pp" aria-label="Play or pause">&#9654;</button><span class="at">0:00.00</span><span class="next" title="Bars and beats to the next cue"></span>' +
   '<button type="button" data-zoom="1" aria-label="Zoom out">&minus;</button><button type="button" data-zoom="-1" aria-label="Zoom in">+</button>' +
   '<label><input type="checkbox" class="snap" checked> Snap to beat</label>' +
   '<label title="A blip on every beat the tool found, higher on bar lines, to hear whether its beats sit on the music"><input type="checkbox" class="click"> Beat click</label>' +
@@ -414,6 +417,29 @@ function deckPos() {
   if (deck.scrub !== null) return deck.scrub;
   if (deck.src === "audio") return audio.currentTime || 0;
   return Exact.loaded === deck.id ? Exact.time() : (deck.sel !== null ? deck.from : 0);
+}
+// "Next D Drop: 7 bars 3 beats": the next cue after `pos` and the beats of the grid left until
+// it, four to the bar (R118). The cues are read off the row's pads, so a cue just moved
+// counts at once. Without beats, seconds. [text, true in its last bar].
+function countdown(g, row, pos) {
+  if (!g || !row) return ["", false];
+  const ahead = [...row.querySelectorAll("button.cue:not(.empty)")]
+    .map(b => ({seconds: +b.dataset.seconds, name: b.dataset.name || "", letter: b.dataset.short || ""}))
+    .filter(c => Number.isFinite(c.seconds) && c.seconds > pos + 0.03)
+    .sort((a, b) => a.seconds - b.seconds);
+  if (!ahead.length) return ["", false];
+  const c = ahead[0], label = "Next " + c.letter + " " + c.name + ": ";
+  if (!g.beats || g.beats.length < 2) {
+    const s = c.seconds - pos;
+    return [label + s.toFixed(1) + " s", s < 2];
+  }
+  let left = 0;
+  for (const b of g.beats) if (b > pos + 0.03 && b <= c.seconds + 0.03) left++;
+  const bars = Math.floor(left / 4), beats = left % 4;
+  const parts = [];
+  if (bars) parts.push(bars + (bars === 1 ? " bar" : " bars"));
+  if (beats || !bars) parts.push(beats + (beats === 1 ? " beat" : " beats"));
+  return [label + parts.join(" "), left <= 4];
 }
 function deckPlaying() { return deck.src === "audio" ? !audio.paused && playing === deck.id : Exact.playing && Exact.loaded === deck.id; }
 function nearestIn(list, t) { let best = t, gap = Infinity; for (const v of list) { const d = Math.abs(v - t); if (d < gap) { gap = d; best = v; } } return best; }
@@ -466,6 +492,12 @@ function showDeck() {
   const d = deck, box = d.box;
   box.querySelector(".pp").innerHTML = deckPlaying() ? "&#10074;&#10074;" : "&#9654;";
   box.querySelector(".at").textContent = stamp(deckPos());
+  const next = box.querySelector(".next");
+  if (next) {  // a deck drawn before this was added has no countdown
+    const [text, soon] = countdown(d.grid, d.row, deckPos());
+    if (next.textContent !== text) next.textContent = text;
+    next.classList.toggle("soon", soon);
+  }
   const bar = box.querySelector(".cuebar");
   bar.hidden = d.sel === null;
   box.querySelector(".tip").hidden = d.sel !== null || !!d.adding;

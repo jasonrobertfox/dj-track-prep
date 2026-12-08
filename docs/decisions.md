@@ -1064,6 +1064,18 @@ Made with Jason in Claude Code, after the first build.
     review page's own rename.
   *If wrong:* the kick measure is the bass band, so a bassline that comes in before the kick
   puts Beat in early. The 32-bar flag could swamp the flagged list.
+- **R118 (2026-12-07): a countdown to the next cue, and the duplicates out.** Jason: "include
+  a beat/bar countdown to the next cue point".
+  - On the review page's deck, beside the time: "Next D Drop: 7 bars 3 beats", counted on
+    the track's beat grid, four beats to the bar, bright in the last bar. It reads the cues
+    off the row's pads, so a cue he has just moved counts at once. Without a beat grid it
+    counts seconds. Not in Serato: the tool cannot add to Serato's own display.
+  - Duplicates: seven songs were in twice ("(2)"). Each pair was checked to be the same
+    recording (the audio matches at 99% or more at 30, 90 and 150 seconds), and none had a
+    cue of his. The lower bit rate copy of each went to `Needs attention` through the
+    page's Remove; the copy kept lost its "(2)".
+  - Loops were not changed (Jason asked why they had been): a loop of any length is In then
+    Out, with Snap to beat off for one that is not on a beat (R112).
 
 Not done yet, agreed or proposed in the same session:
 
